@@ -855,12 +855,10 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
     ) {
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().nestedScroll(revealPull)) {
         item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(headerTint(tint, 0.25f), com.music.spotui.ui.theme.PageFade)))
-                    .statusBarsPadding()
-            ) {
+            val motionWindow = com.music.spotui.ui.components.windowSize()
+            val motion = if (p.type == "album" && !motionWindow.large && !motionWindow.shortAndWide)
+                com.music.spotui.ui.components.rememberAlbumMotion(p.name, p.ownerName) else null
+            val backButton: @Composable () -> Unit = {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -872,6 +870,19 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.accessibility_navigate_back), tint = AppText)
                 }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        if (motion != null) Brush.verticalGradient(listOf(com.music.spotui.ui.theme.AppBackground, com.music.spotui.ui.theme.AppBackground))
+                        else Brush.verticalGradient(listOf(headerTint(tint, 0.25f), com.music.spotui.ui.theme.PageFade)),
+                    )
+                    .then(if (motion != null) Modifier else Modifier.statusBarsPadding())
+            ) {
+                if (motion != null) com.music.spotui.ui.components.AlbumMotionHero(motion, p.coverUri, com.music.spotui.ui.theme.AppBackground) {
+                    Box(Modifier.statusBarsPadding()) { backButton() }
+                } else backButton()
                 // The cover: two thirds of the width as on phones, but never more than 40 % of the
                 // window's height nor 360 dp (it grew to 686 dp on a landscape tablet, the whole
                 // first screen). Large windows put it beside the title, details and actions.
@@ -1154,8 +1165,10 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                             if (!actionsBeside) actions()
                         }
                     } else Column(Modifier.fillMaxWidth()) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth()) { cover(side) }
-                        Spacer(Modifier.height(20.dp))
+                        if (motion == null) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth()) { cover(side) }
+                            Spacer(Modifier.height(20.dp))
+                        }
                         details()
                         actions()
                     }

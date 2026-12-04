@@ -106,6 +106,7 @@ internal fun ArtistBackdrop(
     artHeight: Dp,
     listState: LazyListState,
     modifier: Modifier = Modifier,
+    motionUrl: String? = null,
 ) {
     val model = spotifyImageUrl(imageUrl)
     val artHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) { artHeight.toPx() }
@@ -144,6 +145,7 @@ internal fun ArtistBackdrop(
                     )
                 }
             }
+            if (motionUrl != null) com.music.spotui.ui.components.MotionVideo(motionUrl, Modifier.matchParentSize())
             // Ends on the page colour at full strength, so there is no edge left where the artwork
             // stops. Eased rather than run straight: a gradient that changes slope at a stop shows
             // a line at that stop, however close the colours either side of it are. The darkening

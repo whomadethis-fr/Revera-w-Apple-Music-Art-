@@ -85,7 +85,33 @@ object AppleCatalog {
         }
     }
 
-    /** The album's moving cover (an HLS loop), tall before square, or null. */
+    /** The artist's moving portrait (an HLS loop), or null: Apple has one for few artists. */
+    suspend fun artistMotion(context: Context, name: String): String? {
+        if (name.isBlank()) return null
+        return cached("artist-motion/${name.lowercase()}") {
+            // Some storefronts lack videos that the US one has.
+            listOf(storefront(), "us").distinct().firstNotNullOfOrNull { front -> artistMotionIn(context, name, front) }
+        }
+    }
+
+    private suspend fun artistMotionIn(context: Context, name: String, front: String): String? {
+        val bearer = token(context)
+        val found = get(context, "$API/$front/search?term=${java.net.URLEncoder.encode(name, "UTF-8")}&types=artists&limit=25", bearer)
+        val results = Json.parseToJsonElement(found).jsonObject["results"] as? JsonObject
+        val rows = (results?.get("artists") as? JsonObject)?.get("data")?.jsonArray ?: return null
+        val id = rows.map { it.jsonObject }
+            .firstOrNull { (it["attributes"] as? JsonObject)?.text("name").equals(name, ignoreCase = true) }
+            ?.text("id")?.ifBlank { null } ?: return null
+        // The videos are on the artist's own entry, not in a search.
+        val entry = get(context, "$API/$front/artists/$id?extend=editorialVideo", bearer)
+        val attributes = Json.parseToJsonElement(entry).jsonObject["data"]?.jsonArray
+            ?.firstOrNull()?.jsonObject?.get("attributes") as? JsonObject
+        val videos = attributes?.get("editorialVideo") as? JsonObject ?: return null
+        return listOf("motionArtistSquare1x1", "motionArtistFullscreen16x9", "motionArtistWide16x9")
+            .firstNotNullOfOrNull { (videos[it] as? JsonObject)?.text("video")?.ifBlank { null } }
+    }
+
+    /** The album's full-screen (tall) moving cover, an HLS loop, or null. */
     suspend fun motionCover(context: Context, album: String, artist: String): String? {
         if (album.isBlank() || artist.isBlank()) return null
         return cached("motion/${artist.lowercase()}/${album.lowercase()}") {
@@ -111,7 +137,8 @@ object AppleCatalog {
 
     private fun motionOf(album: JsonObject): String? {
         val videos = album["editorialVideo"] as? JsonObject ?: return null
-        return listOf("motionDetailTall", "motionTallVideo3x4", "motionDetailSquare", "motionSquareVideo1x1")
+        // Tall only: a square one cropped to fill a phone loses half the picture.
+        return listOf("motionDetailTall", "motionTallVideo3x4")
             .firstNotNullOfOrNull { (videos[it] as? JsonObject)?.text("video")?.ifBlank { null } }
     }
 

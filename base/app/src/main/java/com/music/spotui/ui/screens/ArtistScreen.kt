@@ -228,6 +228,9 @@ private fun ArtistOverviewContent(
                     loading = placeholder(R.drawable.placeholder),
                     contentDescription = "",
                 )
+                com.music.spotui.ui.components.rememberArtistMotion(displayName)?.let {
+                    com.music.spotui.ui.components.MotionVideo(it, Modifier.fillMaxSize())
+                }
                 Box(modifier = Modifier
                     .fillMaxSize()
                     .background(

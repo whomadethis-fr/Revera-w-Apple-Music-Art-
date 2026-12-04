@@ -753,14 +753,22 @@ private fun ContextHeader(
     onMove: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    // An album with Apple's tall moving cover opens full screen with it instead of the sleeve.
+    val window = com.music.spotui.ui.components.windowSize()
+    val motion = if (p.type == "album" && !window.large && !window.shortAndWide)
+        com.music.spotui.ui.components.rememberAlbumMotion(p.name, p.ownerName) else null
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(lerp(tint, Color.Black, 0.3f), Immersive.PageFade)))
-            .padding(top = immersiveTopContentPadding(), bottom = 18.dp),
+            .background(
+                if (motion != null) Brush.verticalGradient(listOf(Immersive.Page, Immersive.Page))
+                else Brush.verticalGradient(listOf(lerp(tint, Color.Black, 0.3f), Immersive.PageFade)),
+            )
+            .padding(top = if (motion != null) 0.dp else immersiveTopContentPadding(), bottom = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.size(sleeve).shadow(SleeveShadow, SleeveShape)) {
+        if (motion != null) com.music.spotui.ui.components.AlbumMotionHero(motion, p.coverUri, Immersive.Page)
+        else Box(Modifier.size(sleeve).shadow(SleeveShadow, SleeveShape)) {
             if (isLiked) LikedSleeve(Modifier.matchParentSize())
             else ImmersiveCover(
                 url = p.coverUri,

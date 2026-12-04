@@ -325,6 +325,7 @@ private fun ArtistOverviewContent(
             artHeight = artHeight,
             listState = listState,
             modifier = Modifier.matchParentSize(),
+            motionUrl = com.music.spotui.ui.components.rememberArtistMotion(displayName),
         )
         LazyColumn(
             state = listState,
