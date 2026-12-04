@@ -222,7 +222,7 @@ private fun ArtistOverviewContent(
             ) {
                 GlideImage(
                     modifier = Modifier.fillMaxSize(),
-                    model = overview.headerImage.ifBlank { overview.avatarImage },
+                    model = com.music.spotui.ui.components.rememberArtistPhoto(displayName, overview.headerImage.ifBlank { overview.avatarImage }),
                     contentScale = ContentScale.Crop,
                     failure = placeholder(R.drawable.placeholder),
                     loading = placeholder(R.drawable.placeholder),

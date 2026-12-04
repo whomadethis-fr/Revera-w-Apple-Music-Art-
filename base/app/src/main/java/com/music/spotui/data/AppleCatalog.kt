@@ -60,6 +60,31 @@ object AppleCatalog {
         }
     }
 
+    /** Apple Music's portrait of the artist, the tall editorial one first, or null. */
+    suspend fun artistPhoto(context: Context, name: String): String? {
+        if (name.isBlank()) return null
+        return cached("photo/${name.lowercase()}") {
+            val match = search(context, name, "artists", storefront())
+                .firstOrNull { it.text("name").equals(name, ignoreCase = true) }
+                ?: return@cached null
+            val editorial = match["editorialArtwork"] as? JsonObject
+            val art = editorial?.get("superHeroTall") as? JsonObject
+                ?: editorial?.get("staticDetailTall") as? JsonObject
+                ?: match["artwork"] as? JsonObject
+                ?: return@cached null
+            // At the picture's own proportions, so nothing is cut here.
+            val width = art.text("width").toIntOrNull()?.takeIf { it > 0 } ?: 1
+            val height = art.text("height").toIntOrNull()?.takeIf { it > 0 } ?: width
+            val h = (1440L * height / width).coerceAtLeast(1)
+            art.text("url")
+                .replace("{w}", "1440")
+                .replace("{h}", h.toString())
+                .replace("{c}", "bb")
+                .replace("{f}", "jpg")
+                .ifBlank { null }
+        }
+    }
+
     /** The album's moving cover (an HLS loop), tall before square, or null. */
     suspend fun motionCover(context: Context, album: String, artist: String): String? {
         if (album.isBlank() || artist.isBlank()) return null

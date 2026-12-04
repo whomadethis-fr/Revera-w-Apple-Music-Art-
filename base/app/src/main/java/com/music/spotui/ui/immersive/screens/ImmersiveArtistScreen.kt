@@ -321,7 +321,7 @@ private fun ArtistOverviewContent(
         // The photo is drawn behind the list rather than in it, so both agree on its height
         // (artHeight) without being able to ask each other.
         ArtistBackdrop(
-            imageUrl = overview.headerImage.ifBlank { overview.avatarImage },
+            imageUrl = com.music.spotui.ui.components.rememberArtistPhoto(displayName, overview.headerImage.ifBlank { overview.avatarImage }),
             artHeight = artHeight,
             listState = listState,
             modifier = Modifier.matchParentSize(),
