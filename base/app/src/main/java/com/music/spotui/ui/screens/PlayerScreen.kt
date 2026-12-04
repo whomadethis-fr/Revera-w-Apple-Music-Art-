@@ -1,5 +1,6 @@
 package com.music.spotui.ui.screens
 
+import com.music.spotui.ui.components.appleBlend
 import com.music.spotui.ui.components.artworkLoop
 
 import com.music.spotui.ui.components.mixBeat
@@ -428,7 +429,8 @@ fun PlayerScreen(navController: NavController) {
                 playing = songPlayingState && !showLyrics && !audioBuffering,
                 // Read in the layer: the fade then changes the alpha only, without recomposing
                 // the whole player for each of its frames.
-                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = canvasProgress.value },
+                modifier = (if (com.music.spotui.ui.components.isAppleMotion(canvasUrl) && pageHeight > maxWidth) Modifier.appleBlend()
+                    else Modifier.fillMaxSize()).graphicsLayer { alpha = canvasProgress.value },
             )
             // Darker than the clip itself while the player shows over it, so the text reads;
             // gone when the Canvas is shown alone.

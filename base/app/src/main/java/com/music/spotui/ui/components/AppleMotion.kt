@@ -68,6 +68,7 @@ fun MotionVideo(url: String, modifier: Modifier = Modifier) {
                 volume = 0f
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
                     .setMaxVideoSize(1080, 1440)
+                    .setForceHighestSupportedBitrate(true)
                     .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, true)
                     .build()
                 setMediaItem(androidx.media3.common.MediaItem.fromUri(url))

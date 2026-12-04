@@ -13,6 +13,7 @@
  */
 package com.music.spotui.ui.immersive.player
 
+import com.music.spotui.ui.components.appleBlend
 import com.music.spotui.ui.components.artworkLoop
 
 import androidx.activity.compose.BackHandler
@@ -680,11 +681,12 @@ fun ImmersivePlayer(
         val playerWidth = maxWidth
         PlayerBackdrop(palette, outgoingPalette, blend, state.coverUrl, shownCoverUrl, portrait = !landscape)
         if (canvasUrl != null) {
+            val blended = !landscape && com.music.spotui.ui.components.isAppleMotion(canvasUrl)
             com.music.spotui.ui.screens.CanvasVideo(
                 url = canvasUrl,
                 onFirstFrame = { canvasShown = true },
                 playing = PlayerSheet.open.value && state.playing && !state.buffering && panel == Panel.NONE,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
+                modifier = (if (blended) Modifier.appleBlend() else Modifier.fillMaxSize()).graphicsLayer {
                     val o = canvasOpen.value
                     alpha = o
                     val s = 1f + CANVAS_OPEN_ZOOM * (1f - o)
@@ -692,7 +694,7 @@ fun ImmersivePlayer(
                     scaleY = s
                 },
             )
-            Box(
+            if (!blended) Box(
                 Modifier.fillMaxSize().graphicsLayer { alpha = canvasOpen.value * (0.55f + 0.45f * collapse.value) }
                     .background(CanvasShade),
             )
