@@ -257,13 +257,28 @@ private fun ArtistOverviewContent(
                         .align(Alignment.BottomStart)
                         .padding(16.dp, 0.dp, 16.dp, 12.dp),
                 ) {
-                    com.music.spotui.ui.components.FitText(
-                        text = displayName,
-                        fontSize = 44.sp,
-                        minSize = 24.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 2,
-                    )
+                    val logo = com.music.spotui.ui.components.rememberArtistLogo(displayName)
+                    val serifName: @Composable () -> Unit = {
+                        com.music.spotui.ui.components.FitText(
+                            text = displayName,
+                            fontSize = 52.sp,
+                            minSize = 28.sp,
+                            fontFamily = com.music.spotui.ui.components.InstrumentSerif,
+                            maxLines = 2,
+                        )
+                    }
+                    when {
+                        !logo.done -> Spacer(Modifier.height(80.dp))
+                        logo.url == null -> serifName()
+                        else -> GlideImage(
+                            model = logo.url,
+                            contentDescription = displayName,
+                            contentScale = ContentScale.Fit,
+                            alignment = Alignment.BottomStart,
+                            failure = placeholder { serifName() },
+                            modifier = Modifier.fillMaxWidth(0.82f).height(80.dp),
+                        )
+                    }
                     if (overview.verified) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
                         Box(
                             contentAlignment = Alignment.Center,

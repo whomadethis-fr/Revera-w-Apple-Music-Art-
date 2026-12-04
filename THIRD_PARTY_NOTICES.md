@@ -114,6 +114,14 @@ The Immersive look's typeface (`base/app/src/main/res/font/inter.ttf`), Copyrigh
 Project Authors. Cut down to Latin with its weight axis only. Licence text in
 `base/licenses/Inter-OFL.txt`.
 
+## Square — GPL-3.0
+
+`data/AppleCatalog.kt` is adapted from [Square](https://github.com/Lelonio/Square).
+
+## Instrument Serif — SIL Open Font License 1.1
+
+The artist name face; see `base/licenses/InstrumentSerif-OFL.txt`.
+
 ## Chromium `cast_channel.proto` — BSD-3-Clause
 https://chromium.googlesource.com/chromium/src/+/main/components/cast_channel/proto/cast_channel.proto
 

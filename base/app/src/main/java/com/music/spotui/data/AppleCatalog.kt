@@ -1,0 +1,166 @@
+/*
+ * Adapted from AppleCatalog.kt in Square (https://github.com/Lelonio/Square), GPL-3.0.
+ * Reduced to the artist logo and the album motion cover.
+ */
+package com.music.spotui.data
+
+import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
+
+/**
+ * Apple Music artwork, read with the public web player's developer token. Not a published
+ * API: every failure ends as null, and the caller shows what it showed before.
+ */
+object AppleCatalog {
+    private const val SITE = "https://beta.music.apple.com"
+    private const val API = "https://amp-api.music.apple.com/v1/catalog"
+    private const val PREFS = "apple-catalog"
+
+    private val client by lazy {
+        OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
+    }
+    private val tokenLock = Mutex()
+    private var token: String? = null
+
+    /** Answers for this run, misses ("") included. Failed requests are not kept. */
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** The artist's name as Apple draws it (transparent PNG), or null. */
+    suspend fun artistLogo(context: Context, name: String): String? {
+        if (name.isBlank()) return null
+        return cached("logo/${name.lowercase()}") {
+            val match = search(context, name, "artists", storefront())
+                .firstOrNull { it.text("name").equals(name, ignoreCase = true) }
+                ?: return@cached null
+            val editorial = match["editorialArtwork"] as? JsonObject
+            val logo = listOf("musicContentColorLogoTrimmed", "brandLogo", "logo")
+                .firstNotNullOfOrNull { editorial?.get(it) as? JsonObject }
+                ?: return@cached null
+            val width = logo.text("width").toIntOrNull()?.takeIf { it > 0 } ?: 1200
+            val height = logo.text("height").toIntOrNull()?.takeIf { it > 0 } ?: 400
+            logo.text("url")
+                .replace("{w}", "1200")
+                .replace("{h}", (1200L * height / width).coerceAtLeast(1).toString())
+                .replace("{c}", "sr")
+                .replace("{f}", "png")
+                .ifBlank { null }
+        }
+    }
+
+    /** The album's moving cover (an HLS loop), tall before square, or null. */
+    suspend fun motionCover(context: Context, album: String, artist: String): String? {
+        if (album.isBlank() || artist.isBlank()) return null
+        return cached("motion/${artist.lowercase()}/${album.lowercase()}") {
+            val credited = artist.split(",", "&", "feat.").map { it.trim() }.filter { it.isNotEmpty() }
+            val lead = credited.firstOrNull() ?: artist
+            val local = storefront()
+            // Some storefronts lack videos that the US one has.
+            listOf(local, "us").distinct().firstNotNullOfOrNull { front ->
+                search(context, "$lead $album", "albums", front)
+                    .filter { plain(it.text("name")) == plain(album) }
+                    .filter { row ->
+                        val filed = row.text("artistName")
+                        filed.isNotBlank() && credited.any {
+                            filed.contains(it, ignoreCase = true) || it.contains(filed, ignoreCase = true)
+                        }
+                    }
+                    // The exact edition first.
+                    .sortedByDescending { it.text("name").equals(album, ignoreCase = true) }
+                    .firstNotNullOfOrNull { motionOf(it) }
+            }
+        }
+    }
+
+    private fun motionOf(album: JsonObject): String? {
+        val videos = album["editorialVideo"] as? JsonObject ?: return null
+        return listOf("motionDetailTall", "motionTallVideo3x4", "motionDetailSquare", "motionSquareVideo1x1")
+            .firstNotNullOfOrNull { (videos[it] as? JsonObject)?.text("video")?.ifBlank { null } }
+    }
+
+    private suspend fun cached(key: String, lookUp: suspend () -> String?): String? {
+        cache[key]?.let { return it.ifEmpty { null } }
+        return try {
+            withContext(Dispatchers.IO) { lookUp() }.also { cache[key] = it.orEmpty() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w("AppleCatalog", "lookup failed: ${failure.message}")
+            null
+        }
+    }
+
+    private suspend fun search(context: Context, term: String, type: String, front: String): List<JsonObject> {
+        val url = "$API/$front/search?term=${java.net.URLEncoder.encode(term, "UTF-8")}" +
+            "&types=$type&limit=25&extend=editorialArtwork,editorialVideo"
+        val body = get(context, url, token(context))
+        val results = Json.parseToJsonElement(body).jsonObject["results"] as? JsonObject
+        val data = (results?.get(type) as? JsonObject)?.get("data")?.jsonArray ?: return emptyList()
+        return data.mapNotNull { it.jsonObject["attributes"] as? JsonObject }
+    }
+
+    /** The web player's token, kept on the phone until it expires: finding it costs megabytes. */
+    private suspend fun token(context: Context): String = tokenLock.withLock {
+        token?.let { return it }
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val kept = prefs.getString("token", null)
+        if (kept != null && expiry(kept) > System.currentTimeMillis() + 60_000) {
+            token = kept
+            return kept
+        }
+        val page = get(context, SITE, null)
+        val script = Regex("""/assets/[^"']*index[^"']*\.js""").find(page)?.value ?: error("no player script")
+        val bundle = get(context, "$SITE$script", null)
+        val jwt = Regex("""eyJ[\w-]+\.[\w-]+\.[\w-]+""").find(bundle)?.value ?: error("no token")
+        token = jwt
+        prefs.edit().putString("token", jwt).apply()
+        jwt
+    }
+
+    private fun expiry(jwt: String): Long = runCatching {
+        val flags = android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING
+        val claims = String(android.util.Base64.decode(jwt.split('.')[1], flags))
+        Regex("\"exp\"\\s*:\\s*(\\d+)").find(claims)!!.groupValues[1].toLong() * 1000
+    }.getOrDefault(0L)
+
+    private fun get(context: Context, url: String, bearer: String?): String {
+        val request = Request.Builder().url(url).apply {
+            if (bearer != null) {
+                header("Authorization", "Bearer $bearer")
+                header("Origin", "https://music.apple.com")
+                header("Referer", "https://music.apple.com/")
+            }
+        }.build()
+        client.newCall(request).execute().use { response ->
+            if (response.code == 401 || response.code == 403) {
+                token = null
+                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("token").apply()
+            }
+            if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code}")
+            return response.body?.string() ?: throw java.io.IOException("empty answer")
+        }
+    }
+
+    private fun JsonObject.text(key: String): String =
+        runCatching { get(key)?.jsonPrimitive?.content }.getOrNull().orEmpty()
+
+    /** A title without "(Deluxe)", "- Remastered" and punctuation. */
+    private fun plain(title: String): String = title
+        .replace(Regex("\\([^)]*\\)|\\[[^]]*]"), " ")
+        .substringBefore(" - ")
+        .replace(Regex("[^\\p{L}\\p{N}]"), "")
+        .lowercase()
+
+    private fun storefront(): String = java.util.Locale.getDefault().country.lowercase().ifBlank { "us" }
+}

@@ -1069,7 +1069,11 @@ private fun rememberImmersiveCanvas(state: ImmersivePlayerState): String? {
     val canvas = vm.canvasState.value
     // Known already (looked up when the song started): this very frame, not one later.
     val known = remember(trackId) { com.music.spotui.di.Graph.api.knownCanvas(trackId)?.getOrNull() }
-    return (if (canvas.trackId == trackId) canvas.url else known).takeIf { allowed && trackId.isNotBlank() && !state.adPlaying }
+    val show = allowed && trackId.isNotBlank() && !state.adPlaying
+    // Apple Music's moving cover wins; the Canvas waits for Apple's answer so one never replaces the other.
+    val apple = com.music.spotui.ui.components.rememberMotionCover(state.album, state.artist, show)
+    if (!show || !apple.done) return null
+    return apple.url ?: if (canvas.trackId == trackId) canvas.url else known
 }
 
 @OptIn(ExperimentalGlideComposeApi::class)
