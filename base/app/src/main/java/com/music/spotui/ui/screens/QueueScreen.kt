@@ -311,7 +311,7 @@ private fun QueueRow(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) { onClick() }
-            .padding(16.dp, 8.dp)
+            .padding(12.dp, 8.dp)
     ) {
         GlideImage(
             modifier = Modifier
