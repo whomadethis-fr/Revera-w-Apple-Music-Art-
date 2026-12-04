@@ -8,7 +8,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import com.music.spotui.R
+import app.myspoti.engine.R
 import com.music.spotui.data.AppleCatalog
 import kotlinx.coroutines.withTimeoutOrNull
 

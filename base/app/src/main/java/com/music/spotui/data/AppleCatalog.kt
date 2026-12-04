@@ -55,6 +55,7 @@ object AppleCatalog {
                 .replace("{h}", (1200L * height / width).coerceAtLeast(1).toString())
                 .replace("{c}", "sr")
                 .replace("{f}", "png")
+                .replace(Regex("/\\d+x\\d+[a-z]{2}\\.(jpg|png|webp)$"), "/1200x${(1200L * height / width).coerceAtLeast(1)}sr.png")
                 .ifBlank { null }
         }
     }
