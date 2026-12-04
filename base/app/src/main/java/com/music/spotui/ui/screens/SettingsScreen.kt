@@ -481,6 +481,12 @@ fun SettingsScreen(navController: NavController) {
                 onChecked = { canvasWifiOnly = it; com.music.spotui.data.preferences.setCanvasWifiOnly(ctx, it) },
             )
             OptionRow(
+                label = "Apple Music artwork",
+                detail = "Artist logos and photos, moving portraits and animated album covers. Moving ones also follow your Canvas data and battery settings.",
+                checked = com.music.spotui.data.preferences.AppleArtworkPref.on,
+                onChecked = { com.music.spotui.data.preferences.AppleArtworkPref.set(ctx, it) },
+            )
+            OptionRow(
                 label = stringResource(R.string.settings_music_video_title),
                 detail = stringResource(R.string.settings_music_video_detail),
                 checked = com.music.spotui.data.preferences.MusicVideoPref.on,

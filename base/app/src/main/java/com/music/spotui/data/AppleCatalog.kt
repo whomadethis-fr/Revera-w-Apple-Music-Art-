@@ -143,6 +143,8 @@ object AppleCatalog {
     }
 
     private suspend fun cached(key: String, lookUp: suspend () -> String?): String? {
+        // Settings, "Apple Music artwork" off: nothing is asked or shown.
+        if (!com.music.spotui.data.preferences.AppleArtworkPref.on) return null
         cache[key]?.let { return it.ifEmpty { null } }
         return try {
             withContext(Dispatchers.IO) { lookUp() }.also { cache[key] = it.orEmpty() }

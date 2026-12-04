@@ -34,7 +34,7 @@ private fun motionAllowed(): Boolean {
 fun rememberArtistMotion(name: String): String? {
     val context = LocalContext.current.applicationContext
     val allowed = motionAllowed()
-    return key(name, allowed) {
+    return key(name, allowed, com.music.spotui.data.preferences.AppleArtworkPref.on) {
         val url by produceState<String?>(null) {
             if (allowed) value = withTimeoutOrNull(8000) { AppleCatalog.artistMotion(context, name) }
         }
@@ -45,7 +45,7 @@ fun rememberArtistMotion(name: String): String? {
 @Composable
 fun rememberAlbumMotion(album: String, artist: String): String? {
     val allowed = motionAllowed()
-    return rememberMotionCover(album, artist, allowed).url.takeIf { allowed }
+    return rememberMotionCover(album, artist, allowed).url.takeIf { allowed && com.music.spotui.data.preferences.AppleArtworkPref.on }
 }
 
 /**

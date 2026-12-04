@@ -282,6 +282,17 @@ object TransitionPref {
     }
 }
 
+object AppleArtworkPref {
+    private const val KEY = "apple_artwork_enabled"
+    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+        private set
+
+    fun set(c: Context, value: Boolean) {
+        on = value
+        prefs(c).edit().putBoolean(KEY, value).apply()
+    }
+}
+
 /**
  * "Music videos": the video button in the player, the lookup behind it and a clip that starts
  * by itself on the next song. On by default; off, the player is audio (and Canvas) only.

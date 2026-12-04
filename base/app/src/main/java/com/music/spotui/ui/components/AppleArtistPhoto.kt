@@ -12,7 +12,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 @Composable
 fun rememberArtistPhoto(name: String, fallback: String): String {
     val context = LocalContext.current.applicationContext
-    val apple = key(name) {
+    val apple = key(name, com.music.spotui.data.preferences.AppleArtworkPref.on) {
         val result by produceState(AppleLookup(false)) {
             value = AppleLookup(true, withTimeoutOrNull(8000) { AppleCatalog.artistPhoto(context, name) })
         }

@@ -1139,6 +1139,10 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                     detail = stringResource(R.string.canvas_wifi_only_detail))
             }
             row {
+                ImmersiveSwitchRow("Apple Music artwork", checked = com.music.spotui.data.preferences.AppleArtworkPref.on,
+                    onChecked = { com.music.spotui.data.preferences.AppleArtworkPref.set(ctx, it) }, detail = "Artist logos and photos, moving portraits and animated album covers. Moving ones also follow your Canvas data and battery settings.")
+            }
+            row {
                 ImmersiveSwitchRow(stringResource(R.string.settings_music_video_title), checked = com.music.spotui.data.preferences.MusicVideoPref.on,
                     onChecked = { com.music.spotui.data.preferences.MusicVideoPref.set(ctx, it) }, detail = stringResource(R.string.settings_music_video_detail))
             }

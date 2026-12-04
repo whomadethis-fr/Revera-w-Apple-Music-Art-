@@ -21,7 +21,7 @@ data class AppleLookup(val done: Boolean, val url: String? = null)
 @Composable
 fun rememberArtistLogo(name: String): AppleLookup {
     val context = LocalContext.current.applicationContext
-    return key(name) {
+    return key(name, com.music.spotui.data.preferences.AppleArtworkPref.on) {
         val result by produceState(AppleLookup(false)) {
             value = AppleLookup(true, withTimeoutOrNull(8000) { AppleCatalog.artistLogo(context, name) })
         }
@@ -33,7 +33,7 @@ fun rememberArtistLogo(name: String): AppleLookup {
 @Composable
 fun rememberMotionCover(album: String, artist: String, allowed: Boolean): AppleLookup {
     val context = LocalContext.current.applicationContext
-    return key(album, artist, allowed) {
+    return key(album, artist, allowed, com.music.spotui.data.preferences.AppleArtworkPref.on) {
         val result by produceState(AppleLookup(!allowed)) {
             if (allowed) value = AppleLookup(true, withTimeoutOrNull(8000) { AppleCatalog.motionCover(context, album, artist) })
         }
