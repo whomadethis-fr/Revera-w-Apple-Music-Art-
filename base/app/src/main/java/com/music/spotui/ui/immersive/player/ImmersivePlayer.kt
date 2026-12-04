@@ -779,7 +779,10 @@ fun ImmersivePlayer(
                             .graphicsLayer { alpha = panelAlpha() },
                         label = "playerPanel",
                     ) { shown ->
-                        val inset = PaddingValues(start = left, end = left, top = 12.dp, bottom = 12.dp)
+                        // The queue list adds Immersive.Gutter itself, so only the remainder goes here;
+                        // otherwise its rows sit a gutter further in than the title and the seek bar.
+                        val queueSide = (left - Immersive.Gutter).coerceAtLeast(0.dp)
+                        val inset = PaddingValues(start = queueSide, end = queueSide, top = 12.dp, bottom = 12.dp)
                         when (shown) {
                             Panel.LYRICS -> {
                                 val side = (left - Immersive.Gutter).coerceAtLeast(0.dp)
