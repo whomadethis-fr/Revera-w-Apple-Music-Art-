@@ -779,7 +779,10 @@ fun ImmersivePlayer(
                     ) { shown ->
                         val inset = PaddingValues(start = left, end = left, top = 12.dp, bottom = 12.dp)
                         when (shown) {
-                            Panel.LYRICS -> lyricsContent(inset)
+                            Panel.LYRICS -> {
+                                val side = (left - Immersive.Gutter).coerceAtLeast(0.dp)
+                                lyricsContent(PaddingValues(start = side, end = side, top = 12.dp, bottom = 12.dp))
+                            }
                             Panel.QUEUE -> ImmersiveQueuePanel(Modifier.fillMaxSize(), inset)
                             else -> Box(Modifier.fillMaxSize())
                         }
@@ -921,7 +924,8 @@ fun ImmersivePlayer(
                         onOpenLyrics = { panel = Panel.LYRICS },
                         modifier = Modifier
                             .zIndex(2f)
-                            .offset { IntOffset(left.roundToPx(), (titleTop() - stripHeight).roundToPx()) }
+                            // Under the title and artist, above the seek bar.
+                            .offset { IntOffset(left.roundToPx(), (titleTop() - stripHeight + HEADER_HEIGHT).roundToPx()) }
                             .width(contentWidth),
                     )
                     Row(
@@ -930,7 +934,8 @@ fun ImmersivePlayer(
                             .offset {
                                 IntOffset(
                                     left.roundToPx(),
-                                    (titleTop() - lerp(0.dp, (HEADER_HEIGHT - THUMB_SIZE) / 2, p())).roundToPx(),
+                                    // Raised by the lyric line's height while expanded; back in place as the header.
+                                    (titleTop() - lerp(if (lyricPreview) stripHeight else 0.dp, (HEADER_HEIGHT - THUMB_SIZE) / 2, p())).roundToPx(),
                                 )
                             }
                             .width(contentWidth)

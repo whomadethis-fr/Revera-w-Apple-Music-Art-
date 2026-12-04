@@ -229,7 +229,7 @@ fun ImmersiveLyricsPanel(
                         // The translation the song options sheet turned on, line for line with the source's.
                         LyricsList(
                             shown, trackKey,
-                            Modifier.fillMaxSize().padding(end = if (controlsVisible) 48.dp else 0.dp),
+                            Modifier.fillMaxSize(),
                             contentPadding, vm,
                             translations = current.translations.takeIf { live && current.showTranslation },
                             romanizing = LyricsRomanizationPref.on && shown.hasRomanization,
