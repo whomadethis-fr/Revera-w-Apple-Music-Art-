@@ -349,6 +349,14 @@ fun SettingsScreen(navController: NavController) {
                     com.music.spotui.data.api.LyricsApi.forgetAll()
                 },
             )
+            var spicyEditing by remember { mutableStateOf(false) }
+            OptionRow(
+                label = stringResource(R.string.spicy_title),
+                detail = stringResource(if (com.music.spotui.data.preferences.SpicyLyricsPref.key.isEmpty()) R.string.spicy_off else R.string.spicy_on),
+                checked = com.music.spotui.data.preferences.SpicyLyricsPref.key.isNotEmpty(),
+                onChecked = { spicyEditing = true },
+            )
+            if (spicyEditing) com.music.spotui.ui.components.SpicyKeyDialog(immersive = false) { spicyEditing = false }
             // NetEase and Genius after Spotify and LRCLIB (also in the lyrics' own menu).
             var lyricsExtra by remember { mutableStateOf(com.music.spotui.data.preferences.isLyricsExtraSources(ctx)) }
             OptionRow(
@@ -472,6 +480,12 @@ fun SettingsScreen(navController: NavController) {
                 checked = energy.canvasEnabled && !energy.policy.saverEnabled,
                 enabled = !energy.policy.saverEnabled,
                 onChecked = app.myspoti.power.EnergySettings::setCanvasEnabled,
+            )
+            OptionRow(
+                label = stringResource(R.string.apple_art_title),
+                detail = stringResource(R.string.apple_art_detail),
+                checked = com.music.spotui.data.preferences.AppleArtPref.on,
+                onChecked = { com.music.spotui.data.preferences.AppleArtPref.set(ctx, it); com.music.spotui.di.Graph.api.forgetCanvases() },
             )
             var canvasWifiOnly by remember { mutableStateOf(com.music.spotui.data.preferences.isCanvasWifiOnly(ctx)) }
             OptionRow(

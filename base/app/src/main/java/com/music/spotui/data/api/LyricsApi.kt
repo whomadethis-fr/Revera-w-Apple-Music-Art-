@@ -84,6 +84,10 @@ object LyricsApi {
     /** Genius on in the settings ([com.music.spotui.data.preferences.GeniusPref]): off, it is never asked. */
     private val geniusOn get() = com.music.spotui.data.preferences.GeniusPref.on
 
+    /** The listener's Spicy Lyrics key, "" when none (or no app, in unit tests). */
+    private val spicyKey: String get() =
+        runCatching { com.music.spotui.data.preferences.SpicyLyricsPref.key }.getOrDefault("").takeIf(SpicyLyrics::usableKey).orEmpty()
+
     /** Set by the settings: lyrics timed word by word first (karaoke), line by line otherwise. */
     @Volatile var wordSync: Boolean = true
 
@@ -219,6 +223,7 @@ object LyricsApi {
     /** The providers that can be tried for [track], in the order the resolver prefers them; the extensions giving lyrics come last (`ext:<id>`). */
     fun sources(track: Track): List<Source> = buildList {
         if (track.trackId.isNotBlank()) add(Source("spotify", "Spotify", words = true))
+        if (spicyKey.isNotEmpty() && SpicyLyrics.url(track.trackId) != null) add(Source("spicy", SpicyLyrics.PROVIDER, true, allSetAside("spicy")))
         if (track.trackId.isNotBlank()) add(Source("amll", "AMLL TTML DB", true, allSetAside("amll")))
         add(Source("betterlyrics", "BetterLyrics", true, allSetAside("betterlyrics")))
         add(Source("lyricsplus", "LyricsPlus", true, allSetAside(*LYRICS_PLUS.toTypedArray())))
@@ -235,6 +240,7 @@ object LyricsApi {
     fun sourceOf(lyrics: Lyrics): String? {
         val p = lyrics.provider.orEmpty().lowercase()
         return when {
+            "spicy lyrics" in p -> "spicy"
             "amll" in p -> "amll"
             "betterlyrics" in p -> "betterlyrics"
             "lyricsplus" in p -> "lyricsplus"
@@ -264,6 +270,7 @@ object LyricsApi {
         val found = try {
             when {
                 sourceId == "spotify" -> fromSpotify(track)
+                sourceId == "spicy" -> byHand { fromSpicy(track) }
                 sourceId.startsWith("ext:") -> com.music.spotui.extensions.Extensions.lyricsFromExtension(
                     sourceId.removePrefix("ext:"), track.trackId, track.title, track.artist, track.album, durationMs, track.coverUrl)
                 sourceId == "amll" -> byHand { fromAmll(track.trackId) }
@@ -324,7 +331,9 @@ object LyricsApi {
                 com.music.spotui.extensions.Extensions.lyricsFor(track.trackId, track.title, track.artist, track.album, track.durationMs, track.coverUrl)
             }
         } else null
-        val own = if (wordSync) wordFirst(track) else fromSpotify(track) ?: lineFallbacks(track)
+        val own = if (wordSync) wordFirst(track)
+            else within(WORD_WAIT_MS) { asking("spicy", track) { fromSpicy(track) } }?.takeIf { it.synced }
+                ?: fromSpotify(track) ?: lineFallbacks(track)
         val answer = when {
             ext == null -> null
             own != null && com.music.spotui.extensions.LyricsMerge.level(own) == 3 && com.music.spotui.extensions.LyricsMerge.isSpotifyComplete(own) &&
@@ -409,6 +418,9 @@ object LyricsApi {
         fun encode(l: Lyrics) = JSONObject()
             .put("synced", l.synced).put("language", l.language).put("provider", l.provider)
             .put("trl", l.translationLanguage)
+            .put("credits", JSONArray().also { a ->
+                l.credits.forEach { a.put(JSONArray().put(it.role.name).put(it.name).put(it.url ?: "")) }
+            })
             .put("colors", l.colors?.let { JSONArray(listOf(it.background, it.text, it.highlight)) })
             .put("lines", JSONArray().also { arr ->
                 l.lines.forEach { line ->
@@ -441,7 +453,14 @@ object LyricsApi {
             }
             return Lyrics(lines, o.getBoolean("synced"), o.optString("language").takeIf { it.isNotEmpty() && it != "null" },
                 o.optString("provider").takeIf { it.isNotEmpty() && it != "null" }, colors,
-                translationLanguage = o.optString("trl").takeIf { it.isNotEmpty() && it != "null" })
+                translationLanguage = o.optString("trl").takeIf { it.isNotEmpty() && it != "null" },
+                credits = o.optJSONArray("credits")?.let { a ->
+                    List(a.length()) { i ->
+                        val c = a.getJSONArray(i)
+                        com.music.spotui.data.entity.LyricsCredit(
+                            com.music.spotui.data.entity.LyricsCredit.Role.valueOf(c.getString(0)), c.getString(1), c.getString(2).ifEmpty { null })
+                    }
+                }.orEmpty())
         }
     }
 
@@ -459,7 +478,7 @@ object LyricsApi {
     }
 
     /** What can be kept with a download: lyrics with lines, not a Free account's cut-short preview. */
-    internal fun keepable(lyrics: Lyrics): Boolean = !lyrics.isEmpty && lyrics.uncapped
+    internal fun keepable(lyrics: Lyrics): Boolean = !lyrics.isEmpty && lyrics.uncapped && !SpicyLyrics.isFrom(lyrics)
 
     private fun keep(track: Track, lyrics: Lyrics) {
         if (!keepable(lyrics)) return
@@ -536,6 +555,8 @@ object LyricsApi {
         val artist = track.artist.substringBefore(",").trim()
         val durationMs = track.durationMs
         val spotify = async { fromSpotify(track) }
+        // Asked only with the listener's own key; its word timings then come before every other.
+        val spicy = async { within(WORD_WAIT_MS) { asking("spicy", track) { fromSpicy(track) } } }
         val better = async { within(WORD_WAIT_MS) { asking("betterlyrics", track) { fromBetterLyrics(asked, artist, durationMs) } } }
         val plus = async { within(WORD_WAIT_MS) { asking("lyricsplus", track) { fromLyricsPlus(asked, title, artist, durationMs) } } }
         val red = async { within(WORD_WAIT_MS) { asking("lrcred", track) { fromLrcRed(asked, title, artist, durationMs) } } }
@@ -546,6 +567,11 @@ object LyricsApi {
         val sp = spotify.await()
         // Shown at once while the word timings or the backing vocals are looked for (reported: lyrics slow to come).
         if (sp != null) showEarly(track, sp)
+        val mine = spicy.await()
+        if (mine != null && mine.wordSynced) {
+            listOf(better, plus, red, kugou, amll, netease).forEach { it.cancel() }
+            return@coroutineScope mine.copy(colors = sp?.colors)
+        }
         if (sp != null && sp.wordSynced && sp.uncapped) {
             kugou.cancel(); netease.cancel()
             return@coroutineScope withBacks(sp, amll, better, plus, red)
@@ -556,7 +582,7 @@ object LyricsApi {
         when {
             words != null -> alignTo(words, sp)?.copy(colors = sp?.colors)?.let { withBacks(it, amll, better, plus, red) } ?: sp
             sp != null -> sp
-            else -> lineFallbacks(track)
+            else -> mine?.takeIf { it.synced } ?: lineFallbacks(track)
         }
     }
 
@@ -625,6 +651,14 @@ object LyricsApi {
                 ne != null && ne.synced -> ne
                 else -> asking("kugou", track) { fromKugou(title, artist, track.durationMs) } ?: lrclib ?: ne ?: genius?.await()
             }
+    }
+
+    // ── Spicy Lyrics (the listener's own key), found by the Spotify id ──
+    private fun fromSpicy(track: Track): Lyrics? {
+        val key = spicyKey.ifEmpty { return null }
+        val url = SpicyLyrics.url(track.trackId) ?: return null
+        val body = httpGet(url, provider = "spicy", headers = mapOf("Authorization" to "Bearer $key")) ?: return null
+        return runCatching { SpicyLyrics.parse(JSONObject(body)) }.getOrNull()
     }
 
     // ── 1. Spotify color-lyrics ──
@@ -1178,7 +1212,7 @@ object LyricsApi {
      * 429 or an exception counts against it, any other answer (a 404 too) is an answer; a provider
      * set aside is not asked at all, unless asked for by hand ([fetchFrom]).
      */
-    private fun httpGet(spec: String, timeoutMs: Int = 5000, provider: String? = null): String? {
+    private fun httpGet(spec: String, timeoutMs: Int = 5000, provider: String? = null, headers: Map<String, String> = emptyMap()): String? {
         if (provider != null && bypass.get() != true) health.reason(provider)?.let {
             Log.d("LyricsApi", "$provider set aside ($it)")
             health.skipped()
@@ -1192,6 +1226,7 @@ object LyricsApi {
                 readTimeout = timeoutMs
                 setRequestProperty("User-Agent", UA)
                 setRequestProperty("Accept", "application/json, text/html;q=0.9, */*;q=0.8")
+                headers.forEach { (k, v) -> setRequestProperty(k, v) }
             }
             try {
                 val code = conn.responseCode

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="apple_art_title">Apple Music motion artwork</string>
+    <string name="apple_art_detail">Animated album art behind the player when Apple Music has it, Spotify Canvas otherwise. Needs Canvas on.</string>
+    <string name="spicy_title">Spicy Lyrics</string>
+    <string name="spicy_off">Off. Add your own key to use it.</string>
+    <string name="spicy_on">On, with your key</string>
+    <string name="spicy_help">Create a client key at developers.spicylyrics.org and allow requests with no Origin header. Only publishable keys (sl_pk_…) work here. Leave empty to turn off.</string>
+    <string name="spicy_key_label">Publishable key</string>
+    <string name="lyrics_credit_maker">Synced by %1$s</string>
+    <string name="lyrics_credit_uploader">Uploaded by %1$s</string>
+</resources>

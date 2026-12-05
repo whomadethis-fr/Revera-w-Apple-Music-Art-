@@ -1186,10 +1186,25 @@ class Api constructor(
         if (trackId.isBlank()) return null
         CanvasCache.map[trackId]?.let { return it.value }
         if (!ready()) return null
-        val url = runCatching { api.extras.canvas("spotify:track:$trackId")?.videoUrl }.getOrNull()
+        val url = appleArt(trackId)
+            ?: runCatching { api.extras.canvas("spotify:track:$trackId")?.videoUrl }.getOrNull()
         CanvasCache.map[trackId] = CanvasCache.Entry(url)
         return url
     }
+
+    /** Apple Music's motion artwork for the song (the setting on), or null. */
+    private suspend fun appleArt(trackId: String): String? {
+        if (!com.music.spotui.data.preferences.AppleArtPref.on) return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val t = api.catalog.track("spotify:track:$trackId")
+                AppleMusicArt.find(t.name, t.artists.joinToString(", ") { it.name }, t.album?.name)
+            }.getOrNull()
+        }
+    }
+
+    /** The setting changed: every song's clip is looked up again. */
+    fun forgetCanvases() = CanvasCache.map.clear()
 
     /** The Canvas already looked up for [trackId]: null when never asked, else its url (or none). */
     fun knownCanvas(trackId: String): Result<String?>? = CanvasCache.map[trackId]?.let { Result.success(it.value) }

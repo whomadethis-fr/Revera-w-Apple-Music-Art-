@@ -134,6 +134,12 @@ private const val GROW_HEADROOM = 3f
 val LINE_FALLOFF_ALPHA = floatArrayOf(1f, 0.8f, 0.7f, 0.58f, 0.46f)
 val LINE_FALLOFF_BLUR = arrayOf(0.dp, 1.dp, 1.dp, 1.7.dp, 2.4.dp)
 
+/**
+ * The same falloff on a phone, where the sung line is read from the top with the whole stack under
+ * it: steeper and one row longer (BitChord's PlayerLyrics.kt).
+ */
+val LINE_FALLOFF_ALPHA_PHONE = floatArrayOf(1f, 0.74f, 0.6f, 0.48f, 0.4f, 0.34f)
+
 /** The playing line sits at 1; the rest sit fractionally back from it. */
 const val INACTIVE_SCALE = 0.98f
 

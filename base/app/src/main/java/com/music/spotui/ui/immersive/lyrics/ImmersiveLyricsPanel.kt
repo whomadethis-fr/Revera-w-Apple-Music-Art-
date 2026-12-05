@@ -111,6 +111,7 @@ import com.music.spotui.ui.look.GLOW_ALPHA
 import com.music.spotui.ui.look.GLOW_ROOM
 import com.music.spotui.ui.look.INACTIVE_SCALE
 import com.music.spotui.ui.look.LINE_FALLOFF_ALPHA
+import com.music.spotui.ui.look.LINE_FALLOFF_ALPHA_PHONE
 import com.music.spotui.ui.look.LINE_FALLOFF_BLUR
 import com.music.spotui.ui.look.LYRIC_EASING
 import com.music.spotui.ui.look.LYRIC_SETTLE_MS
@@ -672,6 +673,13 @@ private fun LyricsList(
                 },
             )
         }
+        // Spicy Lyrics asks for its name, and a community sync's authors, with the lyrics.
+        if (com.music.spotui.data.api.SpicyLyrics.isFrom(lyrics)) item {
+            Column(Modifier.padding(horizontal = GLOW_ROOM, vertical = 24.dp)) {
+                Text(stringResource(R.string.lyrics_credential_note, lyrics.provider.orEmpty()), color = Immersive.TextSecondary, fontSize = 12.sp)
+                com.music.spotui.ui.components.LyricsCreditLines(lyrics.credits, Immersive.TextSecondary)
+            }
+        }
     }
 }
 
@@ -718,7 +726,8 @@ private fun PanelRow(
     val isActive = synced && index == activeRow
     // Symmetric either side of the playing line, and shallow: the two rows around it stay
     // readable, and everything past that recedes to the same floor rather than fading to nothing.
-    val step = abs(offset).coerceAtMost(LINE_FALLOFF_ALPHA.lastIndex)
+    val falloff = if (com.music.spotui.ui.components.windowSize().large) LINE_FALLOFF_ALPHA else LINE_FALLOFF_ALPHA_PHONE
+    val step = abs(offset).coerceAtMost(falloff.lastIndex)
     // Blur follows the line switch (focusLine), not the first word's start: the new line
     // clears and the old one blurs back in the same short tween. Reduce motion drops blur.
     val focusStep = (if (focusLine < 0) 0 else abs(index - focusLine))
@@ -739,7 +748,7 @@ private fun PanelRow(
             isActive || selected -> 1f
             // Reading by hand is not following along: the stack flattens to one brightness.
             browsing -> BROWSING_ALPHA
-            else -> LINE_FALLOFF_ALPHA[step]
+            else -> falloff[step]
         },
         animationSpec = tween(LYRIC_SETTLE_MS, easing = LYRIC_EASING),
         label = "lyricAlpha",

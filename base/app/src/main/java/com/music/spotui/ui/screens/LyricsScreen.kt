@@ -700,6 +700,7 @@ fun LyricsScreen(
                                     // With the lines, in and out: alone it stayed up through the close, then vanished.
                                     modifier = Modifier.padding(top = 24.dp).revealIn(reveal, 0.71f, 22f),
                                 )
+                                com.music.spotui.ui.components.LyricsCreditLines(l.credits, palette.highlight.copy(alpha = 0.8f))
                             }
                         }
                     }

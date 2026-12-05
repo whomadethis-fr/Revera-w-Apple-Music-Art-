@@ -580,6 +580,15 @@ internal fun LyricsPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                     )
                 }
             }
+            row {
+                var editing by remember { mutableStateOf(false) }
+                ImmersiveGroupRow(
+                    title = stringResource(R.string.spicy_title),
+                    detail = stringResource(if (com.music.spotui.data.preferences.SpicyLyricsPref.key.isEmpty()) R.string.spicy_off else R.string.spicy_on),
+                    onClick = { editing = true },
+                )
+                if (editing) com.music.spotui.ui.components.SpicyKeyDialog(immersive = true) { editing = false }
+            }
             // NetEase and Genius after Spotify and LRCLIB (also in the lyrics' own menu).
             row {
                 ImmersiveSwitchRow(
@@ -1132,6 +1141,11 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                     enabled = !energy.policy.saverEnabled,
                     onChecked = app.myspoti.power.EnergySettings::setCanvasEnabled,
                     detail = stringResource(if (energy.policy.saverEnabled) R.string.energy_saver_summary else R.string.video_settings_canvas_subtitle))
+            }
+            row {
+                ImmersiveSwitchRow(stringResource(R.string.apple_art_title), checked = com.music.spotui.data.preferences.AppleArtPref.on,
+                    onChecked = { com.music.spotui.data.preferences.AppleArtPref.set(ctx, it); com.music.spotui.di.Graph.api.forgetCanvases() },
+                    detail = stringResource(R.string.apple_art_detail))
             }
             row {
                 ImmersiveSwitchRow(stringResource(R.string.canvas_wifi_only), checked = canvasWifiOnly,

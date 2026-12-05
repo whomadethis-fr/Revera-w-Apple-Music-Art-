@@ -27,6 +27,11 @@ data class LyricLine(
     val backgroundWords: List<LyricWord>? = null,
 )
 
+/** A person to credit for a community sync, with their page. */
+data class LyricsCredit(val role: Role, val name: String, val url: String? = null) {
+    enum class Role { MAKER, UPLOADER }
+}
+
 /** Spotify's per-track lyrics colours (color-lyrics `colors`), ARGB ints. */
 data class LyricsColors(
     val background: Int,
@@ -50,6 +55,8 @@ data class Lyrics(
     val uncapped: Boolean = true,
     /** The language of the lines' [LyricLine.translation] (as the source says it: "en", "zh"), null when unknown. */
     val translationLanguage: String? = null,
+    /** Who to thank, when the source asks for it (Spicy Lyrics' community syncs). */
+    val credits: List<LyricsCredit> = emptyList(),
 ) {
     val isEmpty: Boolean get() = lines.isEmpty()
     val wordSynced: Boolean get() = lines.any { line -> line.words?.any { it.text.isNotBlank() } == true }

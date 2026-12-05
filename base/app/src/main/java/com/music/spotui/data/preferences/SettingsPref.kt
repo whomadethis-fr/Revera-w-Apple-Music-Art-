@@ -74,6 +74,30 @@ object LyricsBlurPref {
     }
 }
 
+/** Apple Music's motion artwork behind the player, before Spotify's Canvas (on by default). */
+object AppleArtPref {
+    private const val KEY = "apple_motion_art"
+    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+        private set
+
+    fun set(c: Context, value: Boolean) {
+        on = value
+        prefs(c).edit().putBoolean(KEY, value).apply()
+    }
+}
+
+/** The listener's own Spicy Lyrics publishable key; empty: Spicy Lyrics is not asked. */
+object SpicyLyricsPref {
+    private const val KEY = "spicy_lyrics_key"
+    var key by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getString(KEY, "").orEmpty())
+        private set
+
+    fun set(c: Context, value: String) {
+        key = value.trim()
+        prefs(c).edit().putString(KEY, key).apply()
+    }
+}
+
 object LyricsTranslateButtonPref {
     private const val KEY = "lyrics_translate_button_visible"
     var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))

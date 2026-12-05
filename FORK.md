@@ -16,3 +16,9 @@ Modifications in this fork:
 - Immersive regular cover sizing (maximum 45% of the former expansion range) with a separate full-screen switch, and Russian display/thermal-setting translations.
 
 Upstream license (GPL-3.0) and credits are kept unchanged.
+
+Added December 2026:
+
+- Apple Music motion artwork behind the player, before Spotify Canvas (adapted from [BitChord](https://github.com/kushagrasinghx/BitChord), GPL-3.0). Uses the Apple Music web player's anonymous token, an unofficial route.
+- Spicy Lyrics as a lyrics source with the listener's own publishable key, credits shown with the lyrics (response parsing adapted from [Square](https://github.com/Lelonio/Square), GPL-3.0). Not kept with downloads.
+- Immersive lyrics on phones fade with BitChord's steeper falloff.
