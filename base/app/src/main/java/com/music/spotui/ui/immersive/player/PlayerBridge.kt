@@ -176,7 +176,8 @@ fun rememberImmersivePlayer(navController: NavController): ImmersivePlayerBridge
         repeatMode = repeat,
         liked = liked,
         isEpisode = episode,
-        explicit = np.explicit,
+        // The queue knows the current track's flag when the now-playing record does not (as in the queue rows).
+        explicit = np.explicit || SongPlayer.engineQueue.value.current?.explicit == true,
         adPlaying = adPlaying,
         contextName = np.contextName.ifBlank { SongPlayer.knownContextName(np.contextUri) }.ifBlank { album },
         deviceName = device,
