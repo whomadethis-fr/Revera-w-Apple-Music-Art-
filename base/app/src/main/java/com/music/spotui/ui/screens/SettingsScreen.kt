@@ -357,6 +357,14 @@ fun SettingsScreen(navController: NavController) {
                 onChecked = { spicyEditing = true },
             )
             if (spicyEditing) com.music.spotui.ui.components.SpicyKeyDialog(immersive = false) { spicyEditing = false }
+            var soloistOpen by remember { mutableStateOf(false) }
+            OptionRow(
+                label = "Soloist",
+                detail = "Spotify's own player on this phone (beta)",
+                checked = com.music.spotui.soloist.SoloistEngine.state.value.running,
+                onChecked = { soloistOpen = true },
+            )
+            if (soloistOpen) com.music.spotui.ui.components.SoloistDialog { soloistOpen = false }
             // NetEase and Genius after Spotify and LRCLIB (also in the lyrics' own menu).
             var lyricsExtra by remember { mutableStateOf(com.music.spotui.data.preferences.isLyricsExtraSources(ctx)) }
             OptionRow(

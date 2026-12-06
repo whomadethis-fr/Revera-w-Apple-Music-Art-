@@ -589,6 +589,15 @@ internal fun LyricsPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                 )
                 if (editing) com.music.spotui.ui.components.SpicyKeyDialog(immersive = true) { editing = false }
             }
+            row {
+                var soloist by remember { mutableStateOf(false) }
+                ImmersiveGroupRow(
+                    title = "Soloist",
+                    detail = "Spotify's own player on this phone (beta)",
+                    onClick = { soloist = true },
+                )
+                if (soloist) com.music.spotui.ui.components.SoloistDialog { soloist = false }
+            }
             // NetEase and Genius after Spotify and LRCLIB (also in the lyrics' own menu).
             row {
                 ImmersiveSwitchRow(

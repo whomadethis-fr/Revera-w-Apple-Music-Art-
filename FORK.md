@@ -22,3 +22,11 @@ Added December 2026:
 - Apple Music motion artwork behind the player, before Spotify Canvas (adapted from [BitChord](https://github.com/kushagrasinghx/BitChord), GPL-3.0). Uses the Apple Music web player's anonymous token, an unofficial route.
 - Spicy Lyrics as a lyrics source with the listener's own publishable key, credits shown with the lyrics (response parsing adapted from [Square](https://github.com/Lelonio/Square), GPL-3.0). Not kept with downloads.
 - Immersive lyrics on phones fade with BitChord's steeper falloff.
+
+## Soloist (stage 1)
+
+The Soloist runtime (`base/soloist/`, `base/app/src/soloist/jniLibs/`) and the Kotlin in
+`com.music.spotui.soloist` come from Square (https://github.com/Lelonio/Square, GPL-3.0).
+The glibc libraries are Debian's glibc 2.41 (LGPL-2.1+) with byte patches; libgcc/libatomic
+are GPL-3.0 with the GCC Runtime Library Exception. Soloist itself is Spotify's: never
+shipped, downloaded on the device and used with the user's own key. See `base/soloist/README.md`.
