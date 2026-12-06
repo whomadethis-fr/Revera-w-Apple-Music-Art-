@@ -2,7 +2,6 @@ package com.music.spotui.ui.components
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
@@ -57,7 +56,13 @@ fun SoloistDialog(onDismiss: () -> Unit) {
                 state.error?.let { Text("Error: $it") }
                 state.account?.let { Text("Signed in as $it") }
                 state.expiresInDays?.let { Text("Build expires in $it days") }
-                Text(state.log.takeLast(40).joinToString("\n"), modifier = Modifier.heightIn(max = 240.dp))
+                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                TextButton(onClick = {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(state.log.joinToString("\n")))
+                }) { Text("Copy log (${state.log.size} lines)") }
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(state.log.takeLast(60).joinToString("\n"), style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                }
             }
         },
     )
