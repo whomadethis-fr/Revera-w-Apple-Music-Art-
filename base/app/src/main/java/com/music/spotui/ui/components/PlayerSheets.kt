@@ -148,6 +148,14 @@ fun playingSourceLabel(): String {
     // A source picked in the quality sheet for this session: said, discreetly, at the line's end.
     val temporary = com.music.spotui.extensions.Extensions.sessionSource.collectAsState().value?.let { stringResource(R.string.source_pick_tag) }
     if (SongPlayer.routing) return ""
+    val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
+    if (!com.music.spotui.di.LocalPlayer.active.value &&
+        SongPlayer.activeDevice.value == null &&
+        soloistState.running && soloistState.loggedIn && (soloistState.active || soloistState.playing)
+    ) {
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        return com.music.spotui.soloist.SoloistEngine.qualityLabel(ctx)
+    }
     val label = if (!com.music.spotui.di.LocalPlayer.active.value) spotifyQualityLabel(uri) else remember(uri, answers, downloaded) {
         com.music.spotui.di.LocalPlayer.current()?.let { com.music.spotui.extensions.ExtensionAudio.sourceLabel(it, downloaded) }.orEmpty()
     }
@@ -227,8 +235,11 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(activeDeviceLabel(), color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
+                        val soloistActive = soloistState.running && soloistState.loggedIn && (soloistState.active || soloistState.playing)
                         if (remote == null) Text(
-                            stringResource(streamingLabel(com.music.spotui.data.preferences.getStreamingQuality(context, com.music.spotui.data.DataSaver.metered))),
+                            if (soloistActive) com.music.spotui.soloist.SoloistEngine.qualityLabel(context)
+                            else stringResource(streamingLabel(com.music.spotui.data.preferences.getStreamingQuality(context, com.music.spotui.data.DataSaver.metered))),
                             color = Color(0xFFDDDDDD), fontSize = 12.sp, fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF4A4A4A))
                                 .clickable { quality = true }.padding(horizontal = 6.dp, vertical = 2.dp),

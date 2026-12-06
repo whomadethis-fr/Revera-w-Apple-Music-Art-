@@ -10,6 +10,9 @@ import com.music.spotui.ui.immersive.sheets.ImmersiveAlertDialog
 import com.music.spotui.ui.immersive.sheets.ImmersiveGlassSheet
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -490,6 +493,10 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
     }
 
     val refreshing by vm.refreshing
+    val appleAlbumBio = if (p.type == "album") {
+        com.music.spotui.ui.components.rememberAlbumBio(p.name, p.ownerName)
+            ?: p.description.takeIf { it.isNotBlank() }
+    } else null
     Box(Modifier.fillMaxSize()) {
       // Pull down to read the page again, as in the Classic look.
       androidx.compose.material3.pulltorefresh.PullToRefreshBox(
@@ -532,6 +539,9 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                     moving = moving.takeIf { canMove },
                     onMove = { moving = !moving },
                 )
+            }
+            if (p.type == "album" && !appleAlbumBio.isNullOrBlank()) item(key = "about-album") {
+                AboutAlbumSection(bio = appleAlbumBio)
             }
             if (p.type == "liked" && p.complete && all.isNotEmpty()) item(key = "liked-genres") {
                 com.music.spotui.ui.components.LikedGenreChips(all, genreState, selectedGenre, { genre ->
@@ -753,14 +763,22 @@ private fun ContextHeader(
     onMove: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    // An album with Apple's tall moving cover opens full screen with it instead of the sleeve.
+    val window = com.music.spotui.ui.components.windowSize()
+    val motion = if (p.type == "album" && !window.large && !window.shortAndWide)
+        com.music.spotui.ui.components.rememberAlbumMotion(p.name, p.ownerName) else null
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(lerp(tint, Color.Black, 0.3f), Immersive.PageFade)))
-            .padding(top = immersiveTopContentPadding(), bottom = 18.dp),
+            .background(
+                if (motion != null) Brush.verticalGradient(listOf(Immersive.Page, Immersive.Page))
+                else Brush.verticalGradient(listOf(lerp(tint, Color.Black, 0.3f), Immersive.PageFade)),
+            )
+            .padding(top = if (motion != null) 0.dp else immersiveTopContentPadding(), bottom = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.size(sleeve).shadow(SleeveShadow, SleeveShape)) {
+        if (motion != null) com.music.spotui.ui.components.AlbumMotionHero(motion, p.coverUri, Immersive.Page)
+        else Box(Modifier.size(sleeve).shadow(SleeveShadow, SleeveShape)) {
             if (isLiked) LikedSleeve(Modifier.matchParentSize())
             else ImmersiveCover(
                 url = p.coverUri,
@@ -778,7 +796,7 @@ private fun ContextHeader(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = HeaderGutter),
         )
-        if (p.description.isNotBlank()) {
+        if (p.description.isNotBlank() && p.type != "album") {
             Spacer(Modifier.height(6.dp))
             Text(
                 text = com.music.spotui.ui.components.rememberLinkedText(p.description, Immersive.Accent),
@@ -936,6 +954,68 @@ private fun ContextHeader(
                 contentDescription = stringResource(R.string.context_menu_share),
                 onClick = onShare,
                 tint = Immersive.Text,
+            )
+        }
+    }
+}
+
+/**
+ * Apple Music editorial album bio styled after BitChord's AboutSection: sits right below the
+ * album header, clipped to two lines with a smooth spring expansion and an accent "More"/"Less"
+ * toggle.
+ */
+@Composable
+private fun AboutAlbumSection(bio: String) {
+    var expanded by remember(bio) { mutableStateOf(false) }
+    var clipped by remember(bio) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp, bottom = 12.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.about_album),
+            style = Immersive.Headline.copy(
+                fontSize = 18.sp,
+                lineHeight = 23.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Immersive.Text,
+            ),
+            modifier = Modifier.padding(start = Immersive.Gutter, end = Immersive.Gutter, top = 2.dp, bottom = 6.dp),
+        )
+        Text(
+            text = bio,
+            style = Immersive.Subhead.copy(
+                fontSize = 15.sp,
+                lineHeight = 21.sp,
+                fontWeight = FontWeight.Medium,
+                color = Immersive.TextSecondary,
+            ),
+            maxLines = if (expanded) Int.MAX_VALUE else 2,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { result -> if (!expanded) clipped = result.hasVisualOverflow },
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = 360f,
+                    ),
+                )
+                .padding(horizontal = Immersive.Gutter)
+                .let { m -> if (clipped || expanded) m.clickable { expanded = !expanded } else m },
+        )
+        if (clipped || expanded) {
+            Text(
+                text = stringResource(if (expanded) R.string.album_bio_less else R.string.album_bio_more),
+                style = Immersive.Subhead.copy(
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Immersive.Accent,
+                ),
+                modifier = Modifier
+                    .padding(horizontal = Immersive.Gutter, vertical = 4.dp)
+                    .clickable { expanded = !expanded },
             )
         }
     }

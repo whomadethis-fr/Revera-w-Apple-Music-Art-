@@ -20,6 +20,8 @@ object Graph {
         // Spotify page opened), and never while the data saver holds the network.
         val saver = com.music.spotui.data.DataSaver.active
         MyspotiRuntime.start(application, loadPage = !saver && com.music.spotui.data.preferences.AccountProviderPref.id == AccountProviders.SPOTIFY, held = saver)
+        // Spotify Lossless (Soloist): auto-run on app launch once configured and enabled.
+        com.music.spotui.soloist.SoloistEngine.autoStartIfConfigured(application)
         // Metadata (searches, albums, artists) from the providers in the user's order, Spotify among them when signed in.
         com.music.spotui.data.catalog.CatalogRuntime.install()
         // The account provider other than Spotify the user chose (YouTube Music): its hidden page, once signed in.

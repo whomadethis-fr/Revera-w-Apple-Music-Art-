@@ -83,9 +83,40 @@ internal object NerdStats {
     /** What is read, for both players; on the main thread (ExoPlayer's), with one call into the page. */
     suspend fun read(context: Context): List<NerdSection> = buildList {
         val local = LocalPlayer.active.value
+        if (!local && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
+            add(soloistSection(context))
+        }
         if (local) add(exoSection(context))
         if (local) RadioNerdStats.section(context)?.let { add(it) }
         add(spotifySection(context, local))
+    }
+
+    private fun soloistSection(c: Context): NerdSection {
+        val s = com.music.spotui.soloist.SoloistEngine.state.value
+        val rows = ArrayList<Pair<String, String>>()
+        rows += c.getString(R.string.nerd_device) to com.music.spotui.soloist.SoloistNames.connectName(c)
+        rows += c.getString(R.string.nerd_codec) to (s.codec?.uppercase() ?: "FLAC")
+        s.bitrateKbps?.let { rows += c.getString(R.string.nerd_bitrate) to c.getString(R.string.nerd_bitrate_value, it) }
+        com.music.spotui.soloist.SoloistAudio.sampleRateHz.takeIf { it > 0 }?.let {
+            rows += c.getString(R.string.nerd_sample_rate) to khz(it)
+        }
+        if (com.music.spotui.soloist.SoloistAudio.sampleRateHz > 0) {
+            rows += c.getString(R.string.nerd_bit_depth) to if (com.music.spotui.soloist.SoloistAudio.isFloatPcm) {
+                c.getString(R.string.nerd_bit_depth_float)
+            } else {
+                c.getString(R.string.nerd_bit_depth_value, 16)
+            }
+            com.music.spotui.soloist.SoloistAudio.channelCount.takeIf { it > 0 }?.let {
+                rows += c.getString(R.string.nerd_channels) to it.toString()
+            }
+        }
+        com.music.spotui.soloist.SoloistAudio.aheadMs.takeIf { it > 0 }?.let {
+            rows += c.getString(R.string.nerd_buffer) to c.getString(R.string.nerd_buffer_value, it / 1000.0)
+        }
+        rows += outputRows(c, null)
+        val note = s.expiresInDays?.let { "In-app Soloist lossless engine · build expires in $it days" }
+            ?: "In-app Soloist lossless engine"
+        return NerdSection("Spotify Lossless (Soloist)", rows, note)
     }
 
     private fun exoSection(c: Context): NerdSection {

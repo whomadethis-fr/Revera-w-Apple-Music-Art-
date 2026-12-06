@@ -282,6 +282,17 @@ object TransitionPref {
     }
 }
 
+object AppleArtworkPref {
+    private const val KEY = "apple_artwork_enabled"
+    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+        private set
+
+    fun set(c: Context, value: Boolean) {
+        on = value
+        prefs(c).edit().putBoolean(KEY, value).apply()
+    }
+}
+
 /**
  * "Music videos": the video button in the player, the lookup behind it and a clip that starts
  * by itself on the next song. On by default; off, the player is audio (and Canvas) only.
@@ -559,3 +570,128 @@ object SongPipPref {
         prefs(c).edit().putBoolean(KEY, value).apply()
     }
 }
+
+/**
+ * User-configurable 1–9 lyrics source priority order, per-source enable/disable toggles, and
+ * whether word-by-word synced sources take precedence over higher-ranked line-synced sources.
+ * Changing any setting clears [com.music.spotui.data.api.LyricsApi]'s cache so the next lookup
+ * immediately honors the new tier list.
+ */
+object LyricsSourceOrderPref {
+    private const val KEY_ORDER = "lyrics_source_order_v1"
+    private const val KEY_DISABLED = "lyrics_source_disabled_v1"
+    private const val KEY_WORD_PRIORITY = "lyrics_source_prioritize_word_sync_v1"
+
+    val DEFAULT_ORDER: List<String> = listOf(
+        "spotify",
+        "amll",
+        "betterlyrics",
+        "lyricsplus",
+        "lrcred",
+        "kugou",
+        "lrclib",
+        "netease",
+        "genius",
+    )
+
+    private fun appPrefs(): android.content.SharedPreferences? =
+        runCatching { prefs(com.music.spotui.di.Graph.app) }.getOrNull()
+
+    private fun normalizeOrder(raw: String?): List<String> {
+        val parsed = raw.orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it in DEFAULT_ORDER }
+            .distinct()
+        return parsed + DEFAULT_ORDER.filter { it !in parsed }
+    }
+
+    private fun parseDisabled(raw: String?): Set<String> {
+        val parsed = raw.orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it in DEFAULT_ORDER }
+            .toSet()
+        // Never allow all 9 sources to be disabled at once.
+        return if (parsed.size >= DEFAULT_ORDER.size) emptySet() else parsed
+    }
+
+    var order by androidx.compose.runtime.mutableStateOf(
+        normalizeOrder(appPrefs()?.getString(KEY_ORDER, null)),
+    )
+        private set
+
+    var disabled by androidx.compose.runtime.mutableStateOf(
+        parseDisabled(appPrefs()?.getString(KEY_DISABLED, null)),
+    )
+        private set
+
+    var prioritizeWordSync by androidx.compose.runtime.mutableStateOf(
+        appPrefs()?.getBoolean(KEY_WORD_PRIORITY, true) ?: true,
+    )
+        private set
+
+    fun isEnabled(id: String): Boolean = id !in disabled
+
+    fun enabledOrder(): List<String> = order.filter { it !in disabled }.ifEmpty { DEFAULT_ORDER }
+
+    fun rankOf(id: String): Int = order.indexOf(id).let { if (it >= 0) it else DEFAULT_ORDER.size }
+
+    fun move(c: Context, from: Int, to: Int) {
+        val current = order
+        if (from !in current.indices || to !in current.indices || from == to) return
+        val next = current.toMutableList().apply { add(to, removeAt(from)) }
+        order = next
+        prefs(c).edit().putString(KEY_ORDER, next.joinToString(",")).apply()
+        runCatching { com.music.spotui.data.api.LyricsApi.forgetAll() }
+    }
+
+    fun setEnabled(c: Context, id: String, on: Boolean) {
+        if (id !in DEFAULT_ORDER) return
+        val next = if (on) disabled - id else {
+            val candidate = disabled + id
+            if (candidate.size >= DEFAULT_ORDER.size) return
+            candidate
+        }
+        disabled = next
+        prefs(c).edit().putString(KEY_DISABLED, next.joinToString(",")).apply()
+        runCatching { com.music.spotui.data.api.LyricsApi.forgetAll() }
+    }
+
+    fun setPrioritizeWordSync(c: Context, on: Boolean) {
+        prioritizeWordSync = on
+        prefs(c).edit().putBoolean(KEY_WORD_PRIORITY, on).apply()
+        runCatching { com.music.spotui.data.api.LyricsApi.forgetAll() }
+    }
+
+    fun reset(c: Context) {
+        order = DEFAULT_ORDER
+        disabled = emptySet()
+        prioritizeWordSync = true
+        prefs(c).edit()
+            .remove(KEY_ORDER)
+            .remove(KEY_DISABLED)
+            .putBoolean(KEY_WORD_PRIORITY, true)
+            .apply()
+        runCatching { com.music.spotui.data.api.LyricsApi.forgetAll() }
+    }
+
+    fun displayName(id: String): String = when (id) {
+        "spotify" -> "Spotify"
+        "amll" -> "AMLL TTML DB"
+        "betterlyrics" -> "BetterLyrics"
+        "lyricsplus" -> "LyricsPlus"
+        "lrcred" -> "lrc.red"
+        "kugou" -> "Kugou"
+        "lrclib" -> "LRCLIB"
+        "netease" -> "NetEase"
+        "genius" -> "Genius"
+        else -> id
+    }
+
+    fun summaryTopThree(): String = enabledOrder()
+        .take(3)
+        .mapIndexed { idx, id -> "${idx + 1}. ${displayName(id)}" }
+        .joinToString(" · ")
+}
+

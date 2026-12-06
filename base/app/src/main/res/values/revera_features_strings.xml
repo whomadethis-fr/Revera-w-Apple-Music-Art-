@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Apple Music album editorial bio (BitChord AboutSection style) -->
+    <string name="about_album">About</string>
+    <string name="album_bio_more">More</string>
+    <string name="album_bio_less">Less</string>
+
+    <!-- Spotify Lossless via Soloist (in-app PCM playback) -->
+    <string name="soloist_section_header">Lossless Audio</string>
+    <string name="soloist_title">Spotify Lossless (Soloist)</string>
+    <string name="soloist_settings_detail">Plays FLAC lossless inside Revera as %1$s and auto-starts on launch.</string>
+    <string name="soloist_search_detail">FLAC lossless audio via Spotify Connect in-app playback and auto-start.</string>
+    <string name="soloist_row_ready">Ready</string>
+    <string name="soloist_row_autostart">Auto-start on</string>
+    <string name="soloist_row_setup">Set up</string>
+    <string name="soloist_arm64_only">Soloist lossless audio requires a 64-bit ARM (arm64-v8a) device.</string>
+    <string name="soloist_enable_title">Use Spotify Lossless</string>
+    <string name="soloist_enable_detail">Route Spotify playback through %1$s inside Revera.</string>
+    <string name="soloist_autostart_title">Auto-start when Revera opens</string>
+    <string name="soloist_autostart_detail">Start the lossless engine automatically on launch once paired.</string>
+    <string name="soloist_normalise_title">Volume normalisation</string>
+    <string name="soloist_normalise_detail">Match loudness across tracks via Soloist.</string>
+    <string name="soloist_status_playing">Playing · %1$s</string>
+    <string name="soloist_status_ready">Ready · %1$s</string>
+    <string name="soloist_status_waiting_pair">Waiting to pair · %1$s</string>
+    <string name="soloist_status_stopped_paired">Stopped · Paired as %1$s</string>
+    <string name="soloist_status_stopped">Not running</string>
+    <string name="soloist_signed_in_as">Signed in as %1$s</string>
+    <string name="soloist_expires_days">Soloist build expires in %1$d days</string>
+    <string name="soloist_start">Start</string>
+    <string name="soloist_restart">Restart</string>
+    <string name="soloist_stop">Stop</string>
+    <string name="soloist_quality_title">Stream Quality</string>
+    <string name="soloist_quality_lossless">Lossless (FLAC)</string>
+    <string name="soloist_quality_lossless_detail">Up to 24-bit / 44.1 kHz FLAC (~1,411 kbps)</string>
+    <string name="soloist_quality_very_high">Very High</string>
+    <string name="soloist_quality_very_high_detail">320 kbps Ogg Vorbis</string>
+    <string name="soloist_quality_high">High</string>
+    <string name="soloist_quality_high_detail">160 kbps Ogg Vorbis</string>
+    <string name="soloist_quality_normal">Normal</string>
+    <string name="soloist_quality_normal_detail">96 kbps Ogg Vorbis</string>
+    <string name="soloist_step1_title">1. Add your Soloist key</string>
+    <string name="soloist_step1_detail">Paste your Spotify Developer Soloist key (client ID + secret) from the Spotify Developer portal.</string>
+    <string name="soloist_key_label">Soloist key</string>
+    <string name="soloist_save_key">Save key</string>
+    <string name="soloist_get_key">Get key</string>
+    <string name="soloist_step2_title">2. Download Soloist engine</string>
+    <string name="soloist_step2_detail">Fetches Spotify\'s official arm64 Soloist binary so Revera can decode FLAC locally.</string>
+    <string name="soloist_download_binary">Download Soloist</string>
+    <string name="soloist_update_binary">Re-download / Update</string>
+    <string name="soloist_step3_title">3. Pair once with Spotify</string>
+    <string name="soloist_step3_detail">Start pairing, then open Spotify and select \"%1$s\" in Devices. After pairing once, Revera connects and plays lossless audio inside the app automatically.</string>
+    <string name="soloist_start_pairing">Start pairing</string>
+    <string name="soloist_open_spotify">Open Spotify</string>
+
+    <!-- Preferred lyrics sources tier (1–9) -->
+    <string name="lyrics_sources_tier_header">Sources</string>
+    <string name="lyrics_sources_tier_title">Lyrics source priority (1–9)</string>
+    <string name="lyrics_sources_tier_hint">Drag or tap arrows to set the order Revera pulls lyrics from.</string>
+    <string name="lyrics_sources_reset">Reset</string>
+    <string name="lyrics_sources_prioritize_word_title">Prioritize word-by-word sync</string>
+    <string name="lyrics_sources_prioritize_word_detail">Prefer word-synced sources in your 1–9 order before line-synced sources.</string>
+    <string name="lyrics_sources_move_up">Move up</string>
+    <string name="lyrics_sources_move_down">Move down</string>
+    <string name="lyrics_sources_drag_handle">Drag to reorder</string>
+    <string name="lyrics_source_desc_spotify">Word &amp; line synced · Native colors</string>
+    <string name="lyrics_source_desc_amll">Word-synced · Community TTML database</string>
+    <string name="lyrics_source_desc_betterlyrics">Word-synced · Apple Music timing</string>
+    <string name="lyrics_source_desc_lyricsplus">Word-synced · Backing vocals &amp; multi-catalog</string>
+    <string name="lyrics_source_desc_lrcred">Word-synced · Apple Music mirror</string>
+    <string name="lyrics_source_desc_kugou">Word-synced · Kugou catalog</string>
+    <string name="lyrics_source_desc_lrclib">Line-synced · Open community database</string>
+    <string name="lyrics_source_desc_netease">Word &amp; line synced · Translations</string>
+    <string name="lyrics_source_desc_genius">Plain text · Fallback lyrics</string>
+</resources>

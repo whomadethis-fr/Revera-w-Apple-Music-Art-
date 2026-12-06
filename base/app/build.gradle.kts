@@ -149,8 +149,13 @@ android {
             isUniversalApk = true
         }
     }
+    // Soloist's runtime (glibc and shims, from Square: see base/soloist/README.md) ships as native
+    // libraries, extracted at install so the app can execute them (useLegacyPackaging).
+    sourceSets["main"].jniLibs.srcDir("src/soloist/jniLibs")
     packaging {
         jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += "**/libsq*.so"
             if ((findProperty("abis") as String?)?.split(",")?.contains("x86_64") != true) {
                 excludes += "lib/x86_64/**"
             }

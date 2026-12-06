@@ -1,5 +1,6 @@
 package com.music.spotui.ui.screens
 
+import com.music.spotui.ui.components.appleBlend
 import com.music.spotui.ui.components.artworkLoop
 
 import com.music.spotui.ui.components.mixBeat
@@ -309,8 +310,12 @@ fun PlayerScreen(navController: NavController) {
     val knownCanvas = remember(displayedTrackId) { com.music.spotui.di.Graph.api.knownCanvas(displayedTrackId)?.getOrNull() }
     val canvasAllowed = energy.policy.allowCanvas && !com.music.spotui.data.DataSaver.active &&
             !(com.music.spotui.data.DataSaver.metered && com.music.spotui.data.preferences.isCanvasWifiOnly(context))
-    val canvasUrl = (if (canvas.trackId == displayedTrackId) canvas.url else knownCanvas).takeIf {
-        canvasAllowed && displayedTrackId.isNotBlank()
+    // Apple Music's moving cover wins; the Canvas waits for Apple's answer so one never replaces the other.
+    val apple = com.music.spotui.ui.components.rememberMotionCover(
+        playerViewModel.currentSongAlbum.value, songSinger, canvasAllowed && displayedTrackId.isNotBlank(),
+    )
+    val canvasUrl = (apple.url ?: if (canvas.trackId == displayedTrackId) canvas.url else knownCanvas).takeIf {
+        canvasAllowed && apple.done && displayedTrackId.isNotBlank()
     }
     // The cover stays until the Canvas has drawn its first frame: hiding it earlier showed
     // the bare background for a moment (a flash) between the cover and the clip.
@@ -322,8 +327,8 @@ fun PlayerScreen(navController: NavController) {
     // The immersive view is the Canvas's, but a skip must not collapse it while the next clip
     // loads: it is left only once the new song is known to have no Canvas (lookup done with no
     // url, or Canvases off). A lookup that never answers gives up after a few seconds.
-    LaunchedEffect(immersive, canvasUrl, canvasAllowed, displayedTrackId) {
-        if (!immersive || canvasUrl != null || displayedTrackId.isBlank()) return@LaunchedEffect
+    LaunchedEffect(immersive, canvasUrl, canvasAllowed, displayedTrackId, apple.done) {
+        if (!apple.done || !immersive || canvasUrl != null || displayedTrackId.isBlank()) return@LaunchedEffect
         kotlinx.coroutines.withTimeoutOrNull(8000) {
             while (canvasAllowed && com.music.spotui.di.Graph.api.knownCanvas(displayedTrackId) == null) kotlinx.coroutines.delay(250)
         }
@@ -424,7 +429,8 @@ fun PlayerScreen(navController: NavController) {
                 playing = songPlayingState && !showLyrics && !audioBuffering,
                 // Read in the layer: the fade then changes the alpha only, without recomposing
                 // the whole player for each of its frames.
-                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = canvasProgress.value },
+                modifier = (if (com.music.spotui.ui.components.isAppleMotion(canvasUrl) && pageHeight > maxWidth) Modifier.appleBlend()
+                    else Modifier.fillMaxSize()).graphicsLayer { alpha = canvasProgress.value },
             )
             // Darker than the clip itself while the player shows over it, so the text reads;
             // gone when the Canvas is shown alone.

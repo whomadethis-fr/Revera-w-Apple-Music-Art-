@@ -771,14 +771,14 @@ fun LibraryGridScreen(
 
     LazyVerticalGrid(
         state = gridState,
-        columns = GridCells.Fixed(com.music.spotui.ui.components.windowSize().columns(3, 170.dp)),
+        columns = GridCells.Fixed(com.music.spotui.ui.components.windowSize().columns(2, 180.dp)),
         modifier = Modifier
             .fillMaxSize()
             .padding(padding)
             .background(com.music.spotui.ui.theme.PageFill),
         contentPadding = PaddingValues(16.dp, 10.dp, 16.dp, com.music.spotui.ui.components.bottomBarsSpace()),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         itemsIndexed(rows, key = { _, e -> LibraryOrder.key(e) }) { index, entry ->
             val key = LibraryOrder.key(entry)

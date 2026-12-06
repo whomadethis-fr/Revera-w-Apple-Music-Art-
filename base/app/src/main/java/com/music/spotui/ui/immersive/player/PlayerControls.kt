@@ -294,10 +294,41 @@ private data class ActiveInlineLyric(
     val swept: SweptLine?,
     val prevText: String?,
     val nextText: String?,
+    val startMs: Long,
+    val sungEndMs: Long,
+    val nextStartMs: Long?,
+    val hasSilenceAfter: Boolean,
 )
+
+private const val NOW_PLAYING_SILENCE_HOLD_MS = 2_000L
+private const val NOW_PLAYING_SILENCE_FADE_MS = 700L
+private const val NOW_PLAYING_LINE_FADE_FRACTION = 0.18f
+private const val NOW_PLAYING_LINE_FADE_MIN_MS = 180f
+private const val NOW_PLAYING_LINE_FADE_MAX_MS = 380f
 
 private fun previewLineTextOrNull(raw: String?): String? =
     raw?.trim()?.takeUnless { it.isBlank() || it == "♪" || it == "•••" || it == "..." }
+
+private fun estimateSungEndMs(
+    line: com.music.spotui.data.entity.LyricLine,
+    nextLine: com.music.spotui.data.entity.LyricLine?,
+): Long {
+    val words = line.words
+    if (!words.isNullOrEmpty()) {
+        val lastWordEnd = words.maxOf { w -> if (w.endMs > w.startMs) w.endMs else w.startMs + 450L }
+        return maxOf(line.timeMs + 400L, lastWordEnd)
+    }
+    val nextMs = nextLine?.timeMs
+    if (nextLine != null && previewLineTextOrNull(nextLine.text) == null) {
+        return nextLine.timeMs.coerceAtLeast(line.timeMs + 400L)
+    }
+    val estDuration = (line.text.trim().length * 95L).coerceIn(2_400L, 5_800L)
+    return if (nextMs == null || nextMs - line.timeMs > 7_000L) {
+        line.timeMs + estDuration
+    } else {
+        nextMs
+    }
+}
 
 @Composable
 internal fun CurrentLyricLine(
@@ -312,14 +343,16 @@ internal fun CurrentLyricLine(
         Spacer(modifier.height(lyricPreviewHeight()))
         return
     }
-    val frame = rememberFrameClock(playing && lyricsState is LyricsViewModel.State.Loaded, fps = 8)
+    val frame = rememberFrameClock(playing && lyricsState is LyricsViewModel.State.Loaded, fps = 10)
     val currentPosition by androidx.compose.runtime.rememberUpdatedState(position)
     val loadedLyrics = (lyricsState as? LyricsViewModel.State.Loaded)?.lyrics
     val wordMode = remember(loadedLyrics) { loadedLyrics?.lines?.any { !it.words.isNullOrEmpty() } == true }
+    val synced = loadedLyrics?.synced == true && !loadedLyrics.lines.isEmpty()
     val clock = remember { mutableLongStateOf(currentPosition().coerceAtLeast(0L)) }
-    LaunchedEffect(playing, wordMode, loadedLyrics) {
+    // Smooth 60fps playhead clock in draw phase for word sweep and BitChord-style post-singing fade-out.
+    LaunchedEffect(playing, synced, loadedLyrics) {
         clock.longValue = currentPosition().coerceAtLeast(0L)
-        if (!playing || !wordMode) return@LaunchedEffect
+        if (!playing || !synced) return@LaunchedEffect
         while (true) {
             withFrameMillis {
                 clock.longValue = currentPosition().coerceAtLeast(0L)
@@ -330,13 +363,32 @@ internal fun CurrentLyricLine(
         derivedStateOf {
             frame.value
             val pos = currentPosition().coerceAtLeast(0L)
-            if (!playing || !wordMode) clock.longValue = pos
+            if (!playing || !synced) clock.longValue = pos
             val lyrics = loadedLyrics ?: return@derivedStateOf -1
             if (!lyrics.synced || lyrics.lines.isEmpty()) return@derivedStateOf -1
             val idx = lyrics.lines.indexOfLast { it.timeMs <= pos + 180L }
             if (idx < 0) return@derivedStateOf -1
-            val text = lyrics.lines[idx].text.trim()
-            if (text.isBlank() || text == "♪" || text == "•••" || text == "...") -1 else idx
+            val cur = lyrics.lines[idx]
+            val candidateIdx = if (previewLineTextOrNull(cur.text) != null) {
+                idx
+            } else {
+                // Explicit silence/instrumental marker line: keep the just-finished sung line
+                // alive during its 2-3s post-singing fade-out window, then clear cleanly.
+                (idx - 1).takeIf { it >= 0 && previewLineTextOrNull(lyrics.lines[it].text) != null }
+                    ?: return@derivedStateOf -1
+            }
+            val line = lyrics.lines[candidateIdx]
+            val next = lyrics.lines.getOrNull(candidateIdx + 1)
+            val sungEnd = estimateSungEndMs(line, next)
+            val nextSung = (candidateIdx + 1 until lyrics.lines.size)
+                .firstOrNull { previewLineTextOrNull(lyrics.lines[it].text) != null }
+                ?.let { lyrics.lines[it].timeMs }
+            val hasSilence = nextSung == null || (nextSung - sungEnd >= NOW_PLAYING_SILENCE_HOLD_MS + 300L)
+            if (hasSilence && pos > sungEnd + NOW_PLAYING_SILENCE_HOLD_MS + NOW_PLAYING_SILENCE_FADE_MS + 120L) {
+                -1
+            } else {
+                candidateIdx
+            }
         }
     }
     val activeLine = remember(loadedLyrics, activeIndex, wordMode) {
@@ -344,14 +396,24 @@ internal fun CurrentLyricLine(
         if (lyrics == null || activeIndex !in lyrics.lines.indices) null
         else {
             val line = lyrics.lines[activeIndex]
-            val nextMs = lyrics.lines.getOrNull(activeIndex + 1)?.timeMs
+            val nextLine = lyrics.lines.getOrNull(activeIndex + 1)
+            val nextMs = nextLine?.timeMs
+            val nextSungMs = (activeIndex + 1 until lyrics.lines.size)
+                .firstOrNull { previewLineTextOrNull(lyrics.lines[it].text) != null }
+                ?.let { lyrics.lines[it].timeMs }
+            val sungEnd = estimateSungEndMs(line, nextLine)
+            val hasSilence = nextSungMs == null || (nextSungMs - sungEnd >= NOW_PLAYING_SILENCE_HOLD_MS + 300L)
             val swept = if (wordMode && !line.words.isNullOrEmpty()) line.toSwept(nextMs).takeIf { it.words.isNotEmpty() } else null
             ActiveInlineLyric(
                 index = activeIndex,
                 text = line.text.trim(),
                 swept = swept,
                 prevText = previewLineTextOrNull(lyrics.lines.getOrNull(activeIndex - 1)?.text),
-                nextText = previewLineTextOrNull(lyrics.lines.getOrNull(activeIndex + 1)?.text),
+                nextText = previewLineTextOrNull(nextLine?.text),
+                startMs = line.timeMs,
+                sungEndMs = sungEnd,
+                nextStartMs = nextSungMs,
+                hasSilenceAfter = hasSilence,
             )
         }
     }
@@ -383,21 +445,54 @@ internal fun CurrentLyricLine(
             transitionSpec = {
                 val from = initialState
                 val to = targetState
-                if (previewMaxLines >= 2 && from != null && to != null) {
-                    val direction = to.index - from.index
-                    if (kotlin.math.abs(direction) == 1) {
-                        (fadeIn(tween(260)) + slideInVertically(tween(260)) { direction * it / previewMaxLines })
-                            .togetherWith(fadeOut(tween(260)) + slideOutVertically(tween(260)) { -direction * it / previewMaxLines })
-                    } else fadeIn(tween(150)).togetherWith(fadeOut(tween(150)))
-                } else (fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 3 })
-                    .togetherWith(fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 3 })
+                when {
+                    to == null -> fadeIn(tween(180)).togetherWith(fadeOut(tween(420, easing = FastOutSlowInEasing)))
+                    from == null -> (fadeIn(tween(300, easing = FastOutSlowInEasing)) + slideInVertically(tween(300, easing = FastOutSlowInEasing)) { (it * 0.35f).toInt() })
+                        .togetherWith(fadeOut(tween(180)))
+                    previewMaxLines >= 2 -> {
+                        val direction = to.index - from.index
+                        if (kotlin.math.abs(direction) == 1) {
+                            (fadeIn(tween(320, easing = FastOutSlowInEasing)) + slideInVertically(tween(320, easing = FastOutSlowInEasing)) { direction * it / previewMaxLines })
+                                .togetherWith(fadeOut(tween(280, easing = FastOutSlowInEasing)) + slideOutVertically(tween(280, easing = FastOutSlowInEasing)) { -direction * it / previewMaxLines })
+                        } else fadeIn(tween(180)).togetherWith(fadeOut(tween(180)))
+                    }
+                    else -> {
+                        // BitChord-style smooth upward reveal & fade-out.
+                        (fadeIn(tween(280, easing = FastOutSlowInEasing)) + slideInVertically(tween(340, easing = FastOutSlowInEasing)) { (it * 0.35f).toInt() })
+                            .togetherWith(fadeOut(tween(300, easing = FastOutSlowInEasing)) + slideOutVertically(tween(340, easing = FastOutSlowInEasing)) { -(it * 0.35f).toInt() })
+                    }
+                }
             },
             label = "currentLyricStrip",
         ) { item ->
             if (item != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            val nowMs = clock.longValue
+                            val lineAlpha = if (item.hasSilenceAfter) {
+                                // Artist stopped singing: hold gently ~2s, then fade out smoothly over 700ms (~2.7s total).
+                                val fadeStart = item.sungEndMs + NOW_PLAYING_SILENCE_HOLD_MS
+                                if (nowMs <= fadeStart) {
+                                    1f
+                                } else {
+                                    val t = ((nowMs - fadeStart).toFloat() / NOW_PLAYING_SILENCE_FADE_MS).coerceIn(0f, 1f)
+                                    val eased = 1f - t * t * (3f - 2f * t)
+                                    eased
+                                }
+                            } else {
+                                // Continuous singing: BitChord-style subtle tail fade right before the next line arrives.
+                                val end = item.nextStartMs ?: (item.startMs + 4_000L)
+                                val fade = ((end - item.startMs) * NOW_PLAYING_LINE_FADE_FRACTION)
+                                    .coerceIn(NOW_PLAYING_LINE_FADE_MIN_MS, NOW_PLAYING_LINE_FADE_MAX_MS)
+                                val remaining = (end - nowMs).toFloat()
+                                (remaining / fade).coerceIn(0f, 1f)
+                            }
+                            alpha = lineAlpha
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                        },
                 ) {
                     val multiLineWindow = previewMaxLines >= 3
                     val showNext = (previewMaxLines == 2 && item.nextText != null) || multiLineWindow

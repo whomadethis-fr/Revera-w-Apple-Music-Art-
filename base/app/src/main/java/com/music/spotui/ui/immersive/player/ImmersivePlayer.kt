@@ -13,6 +13,7 @@
  */
 package com.music.spotui.ui.immersive.player
 
+import com.music.spotui.ui.components.appleBlend
 import com.music.spotui.ui.components.artworkLoop
 
 import androidx.activity.compose.BackHandler
@@ -150,11 +151,18 @@ import com.music.spotui.ui.components.mixWave
 import com.music.spotui.ui.components.titleMarquee
 import com.music.spotui.ui.look.rememberArtworkColors
 import com.music.spotui.ui.look.rememberPauseScale
+import androidx.compose.foundation.gestures.detectTapGestures
+import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeInputScale
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sign
 
 // Sizes and gaps of the portrait layout, as the player this follows has them.
@@ -585,10 +593,13 @@ fun ImmersivePlayer(
     val queueOpen = panel == Panel.QUEUE
 
 
-    // 0 with the full player, 1 with the cover in the header. Read at measure, placement and draw.
+    // 0 with the full player, 1 with the cover in the header. Critically damped spring for BitChord smoothness.
     val collapse = animateFloatAsState(
         targetValue = if (panel == Panel.NONE) 0f else 1f,
-        animationSpec = tween(PANEL_TRAVEL_MS, easing = FastOutSlowInEasing),
+        animationSpec = if (reduceMotion) tween(0) else spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = 320f,
+        ),
         label = "playerCollapse",
     )
     val pauseScale = rememberPauseScale(state.playing)
@@ -678,29 +689,97 @@ fun ImmersivePlayer(
         val landscape = window.playerSideBySide(maxWidth, maxHeight)
         val sidePane = window.large && maxWidth >= SIDE_PANE_MIN_WIDTH
         val playerWidth = maxWidth
+        val isAppleCanvas = canvasUrl != null && !landscape && com.music.spotui.ui.components.isAppleMotion(canvasUrl)
+        val isSpotifyCanvas = canvasUrl != null && !landscape && !isAppleCanvas
+        val spotifyCanvasActive = canvasOn && isSpotifyCanvas
+        // BitChord-style Spotify Canvas presentation:
+        // - Lower deck uses progressive frosted blur + blurred artwork blend just like Apple Music full-screen art.
+        // - Tapping anywhere above the media controls toggles showing song name, artist name, like song, and three-dot menu (+ controls).
+        var canvasControlsOpen by remember(canvasUrl) { mutableStateOf(true) }
+        val autoHideCanvas = com.music.spotui.data.preferences.ImmersiveChromePref.canvas
+        LaunchedEffect(spotifyCanvasActive, canvasControlsOpen, autoHideCanvas, state.playing, panel, showMenu, showDevices, showQuality, showNerd) {
+            if (!spotifyCanvasActive || !canvasControlsOpen || !autoHideCanvas || !state.playing ||
+                panel != Panel.NONE || showMenu || showDevices || showQuality || showNerd
+            ) return@LaunchedEffect
+            delay(SPOTIFY_CANVAS_AUTO_HIDE_MS)
+            canvasControlsOpen = false
+        }
+        LaunchedEffect(spotifyCanvasActive, panel) {
+            if (spotifyCanvasActive && panel != Panel.NONE) canvasControlsOpen = true
+        }
+        val canvasChromeAlpha = animateFloatAsState(
+            targetValue = if (!spotifyCanvasActive || canvasControlsOpen) 1f else 0f,
+            animationSpec = tween(
+                durationMillis = if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS,
+                easing = FastOutSlowInEasing,
+            ),
+            label = "spotifyCanvasChromeAlpha",
+        )
+        val canvasDimAlpha = animateFloatAsState(
+            targetValue = if (spotifyCanvasActive && canvasControlsOpen) 0.44f else 0f,
+            animationSpec = tween(
+                durationMillis = if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS,
+                easing = FastOutSlowInEasing,
+            ),
+            label = "spotifyCanvasDimAlpha",
+        )
+        val canvasHaze = remember { HazeState() }
+
         PlayerBackdrop(palette, outgoingPalette, blend, state.coverUrl, shownCoverUrl, portrait = !landscape)
         if (canvasUrl != null) {
-            com.music.spotui.ui.screens.CanvasVideo(
-                url = canvasUrl,
-                onFirstFrame = { canvasShown = true },
-                playing = PlayerSheet.open.value && state.playing && !state.buffering && panel == Panel.NONE,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    val o = canvasOpen.value
-                    alpha = o
-                    val s = 1f + CANVAS_OPEN_ZOOM * (1f - o)
-                    scaleX = s
-                    scaleY = s
-                },
-            )
             Box(
-                Modifier.fillMaxSize().graphicsLayer { alpha = canvasOpen.value * (0.55f + 0.45f * collapse.value) }
-                    .background(CanvasShade),
-            )
+                Modifier
+                    .fillMaxSize()
+                    .then(if (isSpotifyCanvas) Modifier.hazeSource(canvasHaze) else Modifier),
+            ) {
+                com.music.spotui.ui.screens.CanvasVideo(
+                    url = canvasUrl,
+                    onFirstFrame = { canvasShown = true },
+                    playing = PlayerSheet.open.value && state.playing && !state.buffering && panel == Panel.NONE,
+                    modifier = (if (isAppleCanvas) Modifier.appleBlend() else Modifier.fillMaxSize()).graphicsLayer {
+                        val o = canvasOpen.value
+                        alpha = o
+                        val s = 1f + CANVAS_OPEN_ZOOM * (1f - o)
+                        scaleX = s
+                        scaleY = s
+                    },
+                )
+            }
+            if (isSpotifyCanvas) {
+                // Apple Music full-screen art blur + BitChord frosted glass deck on Spotify Canvas.
+                // Progressive vertical feather from transparent top into live Haze blur + soft cover blur
+                // behind the lower credits & controls, sliding/fading cleanly when collapsed.
+                AnimatedVisibility(
+                    visible = spotifyCanvasActive && canvasControlsOpen,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.58f),
+                    enter = fadeIn(tween(if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS, easing = FastOutSlowInEasing)) { it / 4 },
+                    exit = fadeOut(tween(if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS, easing = FastOutSlowInEasing)) +
+                        slideOutVertically(tween(if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS, easing = FastOutSlowInEasing)) { it / 4 },
+                ) {
+                    SpotifyCanvasBlurDeck(
+                        hazeState = canvasHaze,
+                        coverUrl = shownCoverUrl,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                // Subtle whole-canvas dim while controls are open; read in draw phase (zero recompositions).
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = canvasOpen.value * canvasDimAlpha.value }
+                        .background(Color.Black),
+                )
+            } else if (!isAppleCanvas) {
+                Box(
+                    Modifier.fillMaxSize().graphicsLayer { alpha = canvasOpen.value * (0.55f + 0.45f * collapse.value) }
+                        .background(CanvasShade),
+                )
+            }
         }
-        var canvasControls by remember(canvasOn, canvasUrl, com.music.spotui.data.preferences.ImmersiveChromePref.canvas) { mutableStateOf(false) }
-        if (canvasOn && com.music.spotui.data.preferences.ImmersiveChromePref.canvas && !canvasControls) {
-            Box(Modifier.fillMaxSize().clickable(onClickLabel = stringResource(R.string.chrome_canvas_detail)) { canvasControls = true })
-        } else {
         Box(Modifier.fillMaxSize().mixSqueeze(mixMotion)) {
         CompositionLocalProvider(LocalPlayerTint provides tint) {
             if (landscape) LandscapePlayer(
@@ -777,9 +856,15 @@ fun ImmersivePlayer(
                             .graphicsLayer { alpha = panelAlpha() },
                         label = "playerPanel",
                     ) { shown ->
-                        val inset = PaddingValues(start = left, end = left, top = 12.dp, bottom = 12.dp)
+                        // The queue list adds Immersive.Gutter itself, so only the remainder goes here;
+                        // otherwise its rows sit a gutter further in than the title and the seek bar.
+                        val queueSide = (left - Immersive.Gutter).coerceAtLeast(0.dp)
+                        val inset = PaddingValues(start = queueSide, end = queueSide, top = 12.dp, bottom = 12.dp)
                         when (shown) {
-                            Panel.LYRICS -> lyricsContent(inset)
+                            Panel.LYRICS -> {
+                                val side = (left - Immersive.Gutter).coerceAtLeast(0.dp)
+                                lyricsContent(PaddingValues(start = side, end = side, top = 12.dp, bottom = 12.dp))
+                            }
                             Panel.QUEUE -> ImmersiveQueuePanel(Modifier.fillMaxSize(), inset)
                             else -> Box(Modifier.fillMaxSize())
                         }
@@ -828,7 +913,10 @@ fun ImmersivePlayer(
                                 nextCoverUrl = nextCoverUrl,
                             )
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                if (panel != Panel.NONE) panel = Panel.NONE
+                                when {
+                                    panel != Panel.NONE -> panel = Panel.NONE
+                                    spotifyCanvasActive -> canvasControlsOpen = !canvasControlsOpen
+                                }
                             },
                     ) {
                         val peekUrl = coverSwipe.incomingCoverUrl
@@ -915,54 +1003,79 @@ fun ImmersivePlayer(
                         }
                     }
 
+                    // Tap target above the media controls on full-screen Spotify Canvas:
+                    // tapping reveals/hides song name, artist name, like song, three-dot menu & controls.
+                    if (spotifyCanvasActive && panel == Panel.NONE) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .zIndex(1.5f)
+                                .dragToClose()
+                                .pointerInput(Unit) {
+                                    detectTapGestures(onTap = { canvasControlsOpen = !canvasControlsOpen })
+                                },
+                        )
+                    }
+
                     CurrentLyricStrip(
                         state = state,
-                        visible = lyricPreview && panel == Panel.NONE && scrolls,
+                        visible = lyricPreview && panel == Panel.NONE && scrolls && (!spotifyCanvasActive || canvasControlsOpen),
                         onOpenLyrics = { panel = Panel.LYRICS },
                         modifier = Modifier
                             .zIndex(2f)
-                            .offset { IntOffset(left.roundToPx(), (titleTop() - stripHeight).roundToPx()) }
-                            .width(contentWidth),
-                    )
-                    Row(
-                        modifier = Modifier
-                            .zIndex(2f)
-                            .offset {
-                                IntOffset(
-                                    left.roundToPx(),
-                                    (titleTop() - lerp(0.dp, (HEADER_HEIGHT - THUMB_SIZE) / 2, p())).roundToPx(),
-                                )
-                            }
+                            // Under the title and artist, above the seek bar.
+                            .offset { IntOffset(left.roundToPx(), (titleTop() - stripHeight + HEADER_HEIGHT).roundToPx()) }
                             .width(contentWidth)
-                            .layout { measurable, constraints ->
-                                val start = titleStart().roundToPx()
-                                val placeable = measurable.measure(constraints.offset(horizontal = -start))
-                                layout(
-                                    constraints.constrainWidth(placeable.width + start),
-                                    constraints.constrainHeight(placeable.height),
-                                ) { placeable.placeRelative(start, 0) }
-                            }
-                            .height(HEADER_HEIGHT)
-                            .dragToClose(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        PlayerCredits(
-                            state = state, actions = actions, tint = tint, scrolls = scrolls, collapse = { p() },
-                            coverSwipe = coverSwipe,
-                            onMore = if (navController != null && state.song != null) ({ showMenu = true }) else null,
-                            onCollapseLyrics = if (lyricsFullscreen && lyricsOpen) ({ lyricsFullscreen = false }) else null,
-                        )
+                            .graphicsLayer {
+                                alpha = canvasChromeAlpha.value
+                                compositingStrategy = CompositingStrategy.ModulateAlpha
+                            },
+                    )
+                    if (!spotifyCanvasActive || canvasControlsOpen || canvasChromeAlpha.value > 0.01f) {
+                        Row(
+                            modifier = Modifier
+                                .zIndex(2f)
+                                .offset {
+                                    IntOffset(
+                                        left.roundToPx(),
+                                        // Raised by the lyric line's height while expanded; back in place as the header.
+                                        (titleTop() - lerp(if (lyricPreview) stripHeight else 0.dp, (HEADER_HEIGHT - THUMB_SIZE) / 2, p())).roundToPx(),
+                                    )
+                                }
+                                .width(contentWidth)
+                                .layout { measurable, constraints ->
+                                    val start = titleStart().roundToPx()
+                                    val placeable = measurable.measure(constraints.offset(horizontal = -start))
+                                    layout(
+                                        constraints.constrainWidth(placeable.width + start),
+                                        constraints.constrainHeight(placeable.height),
+                                    ) { placeable.placeRelative(start, 0) }
+                                }
+                                .height(HEADER_HEIGHT)
+                                .graphicsLayer {
+                                    alpha = canvasChromeAlpha.value
+                                    translationY = (1f - canvasChromeAlpha.value) * 18.dp.toPx()
+                                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                                }
+                                .dragToClose(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PlayerCredits(
+                                state = state, actions = actions, tint = tint, scrolls = scrolls, collapse = { p() },
+                                coverSwipe = coverSwipe,
+                                onMore = if (navController != null && state.song != null) ({ showMenu = true }) else null,
+                                onCollapseLyrics = if (lyricsFullscreen && lyricsOpen) ({ lyricsFullscreen = false }) else null,
+                            )
+                        }
                     }
                 }
 
-                AnimatedVisibility(
-                    visible = !lyricsFullscreen || !lyricsOpen,
-                    enter = fadeIn(tween(lyricsMotionMs)) + expandVertically(
-                        tween(lyricsMotionMs, easing = FastOutSlowInEasing), expandFrom = Alignment.Bottom,
-                    ) + slideInVertically(tween(lyricsMotionMs, easing = FastOutSlowInEasing)) { it / 2 },
-                    exit = fadeOut(tween(lyricsMotionMs / 2)) + shrinkVertically(
-                        tween(lyricsMotionMs, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Bottom,
-                    ) + slideOutVertically(tween(lyricsMotionMs, easing = FastOutSlowInEasing)) { it / 2 },
+                val deckVisible = (!lyricsFullscreen || !lyricsOpen) && (!spotifyCanvasActive || canvasControlsOpen)
+                val deckReveal = remember { Animatable(if (deckVisible) 1f else 0f) }
+                SlidingPlayerDeck(
+                    visible = deckVisible,
+                    reveal = deckReveal,
+                    durationMs = if (reduceMotion) 0 else if (spotifyCanvasActive) SPOTIFY_CANVAS_CONTROLS_MS else lyricsMotionMs,
                     modifier = Modifier.align(Alignment.CenterHorizontally).zIndex(2f),
                 ) {
                 Column(
@@ -1001,8 +1114,7 @@ fun ImmersivePlayer(
                 }
             }
         }
-        }
-        if (com.music.spotui.data.preferences.ImmersiveChromePref.stats && panel == Panel.NONE) {
+        if (com.music.spotui.data.preferences.ImmersiveChromePref.stats && panel == Panel.NONE && (!spotifyCanvasActive || canvasControlsOpen)) {
             androidx.compose.material3.IconButton(onClick = { showNerd = true }, modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 4.dp)) {
                 androidx.compose.material3.Icon(Icons.Rounded.Equalizer, stringResource(R.string.nerd_title), tint = tint)
             }
@@ -1030,6 +1142,9 @@ fun ImmersivePlayer(
 
 /** The cover opening into the Canvas, and the clip's fade in. */
 private const val CANVAS_OPEN_MS = 720
+/** BitChord's smooth controls reveal/collapse duration on full-screen Spotify Canvas. */
+private const val SPOTIFY_CANVAS_CONTROLS_MS = 420
+private const val SPOTIFY_CANVAS_AUTO_HIDE_MS = 4_500L
 /** How much closer the clip starts as it opens. */
 private const val CANVAS_OPEN_ZOOM = 0.08f
 /** How much the sleeve grows as it opens into the clip. */
@@ -1037,6 +1152,112 @@ private const val CANVAS_COVER_GROW = 0.12f
 private val CanvasShade = Brush.verticalGradient(
     listOf(Color.Black.copy(alpha = 0.45f), Color.Black.copy(alpha = 0.05f), Color.Black.copy(alpha = 0.35f), Color.Black.copy(alpha = 0.8f)),
 )
+
+private val SpotifyCanvasDeckMask = Brush.verticalGradient(
+    0.00f to Color.Transparent,
+    0.34f to Color.Black,
+    1.00f to Color.Black,
+)
+
+private val SpotifyCanvasDeckScrim = Brush.verticalGradient(
+    0.00f to Color.Transparent,
+    0.36f to Color.Black.copy(alpha = 0.34f),
+    1.00f to Color.Black.copy(alpha = 0.62f),
+)
+
+/**
+ * Progressive lower-deck blur over full-screen Spotify Canvas, matching Apple Music full-screen
+ * art and BitChord's frosted Canvas deck: combines live Haze frosted blur with a softly blurred
+ * artwork tone masked smoothly from transparent top to solid bottom.
+ */
+@OptIn(ExperimentalHazeApi::class, ExperimentalGlideComposeApi::class)
+@Composable
+private fun SpotifyCanvasBlurDeck(
+    hazeState: HazeState,
+    coverUrl: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                drawRect(brush = SpotifyCanvasDeckMask, blendMode = BlendMode.DstIn)
+            },
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .hazeEffect(hazeState) {
+                    inputScale = HazeInputScale.Fixed(0.22f)
+                    backgroundColor = Color.Transparent
+                    tints = emptyList()
+                    blurRadius = 44.dp
+                    noiseFactor = 0f
+                },
+        )
+        if (coverUrl.isNotBlank()) {
+            GlideImage(
+                model = coverUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = 1.35f
+                        scaleY = -1.35f
+                        alpha = 0.56f
+                    },
+                requestBuilderTransform = { it.override(96).transform(BackdropBlurTransformation) },
+            )
+        }
+        Box(Modifier.fillMaxSize().background(SpotifyCanvasDeckScrim))
+    }
+}
+
+/**
+ * BitChord-style layout-phase sliding control deck: animates height via [reveal] in `.layout`
+ * and alpha via `CompositingStrategy.ModulateAlpha` so toggling controls never recomposes children.
+ */
+@Composable
+private fun SlidingPlayerDeck(
+    visible: Boolean,
+    reveal: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
+    durationMs: Int,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    var mounted by remember { mutableStateOf(visible) }
+    LaunchedEffect(visible, durationMs) {
+        if (visible) {
+            mounted = true
+            reveal.animateTo(1f, tween(durationMs, easing = FastOutSlowInEasing))
+        } else {
+            reveal.animateTo(0f, tween(durationMs, easing = FastOutSlowInEasing))
+            mounted = false
+        }
+    }
+    if (mounted) {
+        Box(
+            modifier = modifier
+                .graphicsLayer {
+                    alpha = reveal.value.coerceIn(0f, 1f)
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                }
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints.copy(minHeight = 0))
+                    val animatedHeight = (placeable.height * reveal.value)
+                        .roundToInt()
+                        .coerceIn(constraints.minHeight, constraints.maxHeight)
+                    layout(placeable.width, animatedHeight) {
+                        placeable.placeRelative(0, 0)
+                    }
+                },
+        ) {
+            content()
+        }
+    }
+}
 
 private val TopHeroScrim = Brush.verticalGradient(
     0.00f to Color.Black.copy(alpha = 0.38f),
@@ -1069,7 +1290,11 @@ private fun rememberImmersiveCanvas(state: ImmersivePlayerState): String? {
     val canvas = vm.canvasState.value
     // Known already (looked up when the song started): this very frame, not one later.
     val known = remember(trackId) { com.music.spotui.di.Graph.api.knownCanvas(trackId)?.getOrNull() }
-    return (if (canvas.trackId == trackId) canvas.url else known).takeIf { allowed && trackId.isNotBlank() && !state.adPlaying }
+    val show = allowed && trackId.isNotBlank() && !state.adPlaying
+    // Apple Music's moving cover wins; the Canvas waits for Apple's answer so one never replaces the other.
+    val apple = com.music.spotui.ui.components.rememberMotionCover(state.album, state.artist, show)
+    if (!show || !apple.done) return null
+    return apple.url ?: if (canvas.trackId == trackId) canvas.url else known
 }
 
 @OptIn(ExperimentalGlideComposeApi::class)

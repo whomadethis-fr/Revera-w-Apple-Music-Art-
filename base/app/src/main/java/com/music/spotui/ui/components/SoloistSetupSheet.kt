@@ -1,0 +1,621 @@
+// Adapted from Square (https://github.com/Lelonio/Square), GPL-3.0.
+// Myspoti / Revera (https://github.com/kota-zo/myspoti), GPL-3.0.
+package com.music.spotui.ui.components
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.myspoti.engine.R
+import com.music.spotui.soloist.SoloistAudio
+import com.music.spotui.soloist.SoloistDownload
+import com.music.spotui.soloist.SoloistEngine
+import com.music.spotui.soloist.SoloistNames
+import com.music.spotui.soloist.SoloistRuntime
+import com.music.spotui.ui.immersive.Immersive
+import com.music.spotui.ui.theme.AppAccent
+import com.music.spotui.ui.theme.AppMuted
+import com.music.spotui.ui.theme.AppText
+import com.music.spotui.ui.theme.tone
+import kotlinx.coroutines.launch
+
+/**
+ * Guided setup & settings sheet for Spotify Lossless via Soloist (in-app FLAC audio).
+ *
+ * Works in both Immersive and Standard looks:
+ *  - Master enable toggle + Auto-start on launch toggle (defaults ON)
+ *  - Stream quality selector (Lossless FLAC / Very High / High / Normal) + Normalisation
+ *  - 3-step setup: Soloist key -> ARM64 download -> Connect "<Phone> (Revera)" in Spotify
+ *  - Live engine status, audio stats, Start/Restart/Stop, and copyable diagnostics log
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SoloistSetupSheet(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val immersive = com.music.spotui.ui.navigation.isImmersive()
+
+    val state by SoloistEngine.state.collectAsState()
+    val downloadProgress by SoloistDownload.progress.collectAsState()
+
+    val supported = remember { SoloistEngine.supported(context) }
+    val connectName = remember { SoloistNames.connectName(context) }
+
+    var enabled by remember { mutableStateOf(SoloistEngine.isEnabled(context)) }
+    var autoStart by remember { mutableStateOf(SoloistEngine.isAutoStart(context)) }
+    var quality by remember { mutableIntStateOf(SoloistEngine.quality(context)) }
+    var normalise by remember { mutableStateOf(SoloistEngine.isNormalise(context)) }
+    var keyInput by remember { mutableStateOf(SoloistRuntime.key(context)) }
+    var keySaved by remember { mutableStateOf(SoloistRuntime.key(context).isNotEmpty()) }
+    var showLog by remember { mutableStateOf(false) }
+
+    val binaryInstalled = SoloistRuntime.isInstalled(context) || downloadProgress is SoloistDownload.Progress.Done
+    val pairedAccount = state.account ?: SoloistEngine.signedInAccount(context)
+
+    val accent = if (immersive) Immersive.Accent else AppAccent
+    val cardBg = if (immersive) Immersive.Raised.copy(alpha = 0.92f) else tone(0xFF282828)
+    val sheetBg = if (immersive) Color(0xFF141418) else tone(0xFF1C1C1E)
+    val ink = if (immersive) Immersive.Text else AppText
+    val muted = if (immersive) Immersive.TextSecondary else AppMuted
+
+    LookSheet(onDismissRequest = onDismiss, containerColor = sheetBg) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.soloist_title),
+                        color = ink,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = connectName,
+                        color = accent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                StatusDot(
+                    running = state.running,
+                    active = state.active || state.playing,
+                    loggedIn = state.loggedIn,
+                    accent = accent,
+                )
+            }
+
+            if (!supported) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(cardBg)
+                        .padding(14.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.soloist_arm64_only),
+                        color = muted,
+                        fontSize = 13.sp,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                return@Column
+            }
+
+            // Master controls card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(cardBg)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SoloistSwitchRow(
+                    title = stringResource(R.string.soloist_enable_title),
+                    subtitle = stringResource(R.string.soloist_enable_detail, connectName),
+                    checked = enabled,
+                    accent = accent,
+                    ink = ink,
+                    muted = muted,
+                    onCheckedChange = { on ->
+                        enabled = on
+                        SoloistEngine.setEnabled(context, on)
+                    },
+                )
+                Box(Modifier.fillMaxWidth().height(0.5.dp).background(Color.White.copy(alpha = 0.08f)))
+                SoloistSwitchRow(
+                    title = stringResource(R.string.soloist_autostart_title),
+                    subtitle = stringResource(R.string.soloist_autostart_detail),
+                    checked = autoStart,
+                    accent = accent,
+                    ink = ink,
+                    muted = muted,
+                    onCheckedChange = { on ->
+                        autoStart = on
+                        SoloistEngine.setAutoStart(context, on)
+                    },
+                )
+                Box(Modifier.fillMaxWidth().height(0.5.dp).background(Color.White.copy(alpha = 0.08f)))
+                SoloistSwitchRow(
+                    title = stringResource(R.string.soloist_normalise_title),
+                    subtitle = stringResource(R.string.soloist_normalise_detail),
+                    checked = normalise,
+                    accent = accent,
+                    ink = ink,
+                    muted = muted,
+                    onCheckedChange = { on ->
+                        normalise = on
+                        SoloistEngine.setNormalise(context, on)
+                    },
+                )
+            }
+
+            // Live stream status
+            if (state.running || state.error != null || pairedAccount != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(cardBg)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val statusText = when {
+                        state.error != null -> state.error!!
+                        state.active || state.playing -> stringResource(R.string.soloist_status_playing, SoloistEngine.qualityLabel(context))
+                        state.running && state.loggedIn -> stringResource(R.string.soloist_status_ready, connectName)
+                        state.running -> stringResource(R.string.soloist_status_waiting_pair, connectName)
+                        pairedAccount != null -> stringResource(R.string.soloist_status_stopped_paired, pairedAccount)
+                        else -> stringResource(R.string.soloist_status_stopped)
+                    }
+                    Text(
+                        text = statusText,
+                        color = if (state.error != null) Color(0xFFFF6B6B) else ink,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (pairedAccount != null) {
+                        Text(
+                            text = stringResource(R.string.soloist_signed_in_as, pairedAccount),
+                            color = muted,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    if (SoloistAudio.sampleRateHz > 0) {
+                        val khz = if (SoloistAudio.sampleRateHz % 1000 == 0) {
+                            "${SoloistAudio.sampleRateHz / 1000} kHz"
+                        } else {
+                            "%.1f kHz".format(java.util.Locale.US, SoloistAudio.sampleRateHz / 1000.0)
+                        }
+                        val pcm = if (SoloistAudio.isFloatPcm) "32-bit float PCM" else "16-bit PCM"
+                        Text(
+                            text = "In-app AudioTrack · $khz · $pcm",
+                            color = muted,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    state.expiresInDays?.let { days ->
+                        Text(
+                            text = stringResource(R.string.soloist_expires_days, days),
+                            color = if (days <= 14) Color(0xFFFFB74D) else muted,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (state.running) {
+                            OutlinedButton(onClick = { SoloistEngine.restart(context) }) {
+                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.soloist_restart))
+                            }
+                            OutlinedButton(onClick = { SoloistEngine.stop() }) {
+                                Icon(Icons.Rounded.Stop, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.soloist_stop))
+                            }
+                        } else if (keySaved && binaryInstalled) {
+                            Button(
+                                onClick = {
+                                    enabled = true
+                                    SoloistEngine.setEnabled(context, true)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.soloist_start))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Stream quality selector
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(cardBg),
+            ) {
+                Text(
+                    text = stringResource(R.string.soloist_quality_title),
+                    color = muted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
+                )
+                val levels = listOf(
+                    Triple(SoloistEngine.QUALITY_LOSSLESS, R.string.soloist_quality_lossless, R.string.soloist_quality_lossless_detail),
+                    Triple(SoloistEngine.QUALITY_VERY_HIGH, R.string.soloist_quality_very_high, R.string.soloist_quality_very_high_detail),
+                    Triple(SoloistEngine.QUALITY_HIGH, R.string.soloist_quality_high, R.string.soloist_quality_high_detail),
+                    Triple(SoloistEngine.QUALITY_NORMAL, R.string.soloist_quality_normal, R.string.soloist_quality_normal_detail),
+                )
+                levels.forEachIndexed { idx, (level, titleRes, detailRes) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                quality = level
+                                SoloistEngine.setQuality(context, level)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(titleRes), color = ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text(stringResource(detailRes), color = muted, fontSize = 12.sp)
+                        }
+                        if (quality == level) {
+                            Icon(Icons.Rounded.Check, null, tint = accent, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    if (idx < levels.lastIndex) {
+                        Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(Color.White.copy(alpha = 0.08f)))
+                    }
+                }
+            }
+
+            // Step 1: Soloist Key
+            SetupStepCard(
+                stepNumber = 1,
+                title = stringResource(R.string.soloist_step1_title),
+                done = keySaved,
+                cardBg = cardBg,
+                accent = accent,
+                ink = ink,
+            ) {
+                Text(
+                    text = stringResource(R.string.soloist_step1_detail),
+                    color = muted,
+                    fontSize = 13.sp,
+                )
+                OutlinedTextField(
+                    value = keyInput,
+                    onValueChange = { keyInput = it.trim() },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.soloist_key_label)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = accent,
+                        focusedLabelColor = accent,
+                        focusedTextColor = ink,
+                        unfocusedTextColor = ink,
+                    ),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            SoloistRuntime.setKey(context, keyInput)
+                            keySaved = keyInput.isNotEmpty()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                    ) {
+                        Text(stringResource(R.string.soloist_save_key))
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://developer.spotify.com/dashboard"))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.soloist_get_key))
+                    }
+                }
+            }
+
+            // Step 2: Download Soloist binary
+            SetupStepCard(
+                stepNumber = 2,
+                title = stringResource(R.string.soloist_step2_title),
+                done = binaryInstalled,
+                cardBg = cardBg,
+                accent = accent,
+                ink = ink,
+            ) {
+                Text(
+                    text = stringResource(R.string.soloist_step2_detail),
+                    color = muted,
+                    fontSize = 13.sp,
+                )
+                when (val p = downloadProgress) {
+                    is SoloistDownload.Progress.Running -> {
+                        if (p.fraction != null) {
+                            LinearProgressIndicator(
+                                progress = { p.fraction },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = accent,
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = accent)
+                        }
+                    }
+                    is SoloistDownload.Progress.Failed -> {
+                        Text(p.message, color = Color(0xFFFF6B6B), fontSize = 12.sp)
+                    }
+                    else -> Unit
+                }
+                Button(
+                    onClick = { scope.launch { SoloistDownload.fetch(context, force = true) } },
+                    enabled = downloadProgress !is SoloistDownload.Progress.Running,
+                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                ) {
+                    Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        stringResource(
+                            if (binaryInstalled) R.string.soloist_update_binary else R.string.soloist_download_binary,
+                        ),
+                    )
+                }
+            }
+
+            // Step 3: Pair in Spotify Connect
+            SetupStepCard(
+                stepNumber = 3,
+                title = stringResource(R.string.soloist_step3_title),
+                done = pairedAccount != null,
+                cardBg = cardBg,
+                accent = accent,
+                ink = ink,
+            ) {
+                Text(
+                    text = stringResource(R.string.soloist_step3_detail, connectName),
+                    color = muted,
+                    fontSize = 13.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!state.running && keySaved && binaryInstalled) {
+                        Button(
+                            onClick = {
+                                enabled = true
+                                SoloistEngine.setEnabled(context, true)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                        ) {
+                            Text(stringResource(R.string.soloist_start_pairing))
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val launch = context.packageManager.getLaunchIntentForPackage("com.spotify.music")
+                                    ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com"))
+                                context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.soloist_open_spotify))
+                    }
+                }
+            }
+
+            // Expandable diagnostic log
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                TextButton(onClick = { showLog = !showLog }) {
+                    Text(
+                        text = if (showLog) "Hide log (${state.log.size})" else "Show log (${state.log.size})",
+                        color = muted,
+                    )
+                }
+                if (state.log.isNotEmpty()) {
+                    TextButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(state.log.joinToString("\n")))
+                        },
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, null, tint = accent, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Copy log", color = accent)
+                    }
+                }
+            }
+            AnimatedVisibility(visible = showLog) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .padding(12.dp),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = state.log.takeLast(80).joinToString("\n").ifEmpty { "No log output yet." },
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 15.sp,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun StatusDot(running: Boolean, active: Boolean, loggedIn: Boolean, accent: Color) {
+    val color = when {
+        active -> Color(0xFF34C759)
+        running && loggedIn -> accent
+        running -> Color(0xFFFFB74D)
+        else -> Color.White.copy(alpha = 0.25f)
+    }
+    Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+}
+
+@Composable
+private fun SoloistSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    accent: Color,
+    ink: Color,
+    muted: Color,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, color = ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = muted, fontSize = 12.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedTrackColor = accent, checkedThumbColor = Color.White),
+        )
+    }
+}
+
+@Composable
+private fun SetupStepCard(
+    stepNumber: Int,
+    title: String,
+    done: Boolean,
+    cardBg: Color,
+    accent: Color,
+    ink: Color,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(cardBg)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (done) {
+                Icon(Icons.Rounded.CheckCircle, null, tint = Color(0xFF34C759), modifier = Modifier.size(22.dp))
+            } else {
+                Box(
+                    modifier = Modifier.size(22.dp).clip(CircleShape).background(accent.copy(alpha = 0.2f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "$stepNumber",
+                        color = accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            Text(title, color = ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        }
+        content()
+    }
+}

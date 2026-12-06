@@ -354,7 +354,33 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
             if (premium == true) add(StreamingQuality.VERY_HIGH)
         }
     }
+    var showSoloistSetup by remember { mutableStateOf(false) }
+    val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
+    val soloistConnectName = remember(ctx) { com.music.spotui.soloist.SoloistNames.connectName(ctx) }
+    val soloistValue = when {
+        soloistState.active || soloistState.playing -> com.music.spotui.soloist.SoloistEngine.qualityLabel(ctx)
+        soloistState.running && soloistState.loggedIn -> stringResource(R.string.soloist_row_ready)
+        com.music.spotui.soloist.SoloistEngine.isEnabled(ctx) && com.music.spotui.soloist.SoloistEngine.canStart(ctx) ->
+            stringResource(R.string.soloist_row_autostart)
+        else -> stringResource(R.string.soloist_row_setup)
+    }
+    if (showSoloistSetup) {
+        com.music.spotui.ui.components.SoloistSetupSheet(onDismiss = { showSoloistSetup = false })
+    }
     ImmersivePage(title = stringResource(R.string.settings_section_playback), onBack = back) {
+        if (!com.music.spotui.di.YtmRuntime.chosen) {
+            immersiveGroup("soloist_lossless", headerRes = R.string.soloist_section_header) {
+                row {
+                    ImmersiveGroupRow(
+                        title = stringResource(R.string.soloist_title),
+                        detail = stringResource(R.string.soloist_settings_detail, soloistConnectName),
+                        value = soloistValue,
+                        chevron = true,
+                        onClick = { showSoloistSetup = true },
+                    )
+                }
+            }
+        }
         immersiveGroup("volume_playback") {
             row {
                 ImmersiveSwitchRow(
@@ -533,7 +559,21 @@ internal fun LyricsPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
     val ctx = LocalContext.current
     var wordSync by remember { mutableStateOf(com.music.spotui.data.preferences.isLyricsWordSync(ctx)) }
     var lyricsExtra by remember { mutableStateOf(com.music.spotui.data.preferences.isLyricsExtraSources(ctx)) }
+    var showSourcesSheet by remember { mutableStateOf(false) }
+    if (showSourcesSheet) {
+        com.music.spotui.ui.components.LyricsSourcesSheet(onDismiss = { showSourcesSheet = false })
+    }
     ImmersivePage(title = stringResource(R.string.settings_section_lyrics), onBack = back) {
+        immersiveGroup("lyrics_sources_tier", headerRes = R.string.lyrics_sources_tier_header) {
+            row {
+                ImmersiveGroupRow(
+                    title = stringResource(R.string.lyrics_sources_tier_title),
+                    detail = com.music.spotui.data.preferences.LyricsSourceOrderPref.summaryTopThree(),
+                    chevron = true,
+                    onClick = { showSourcesSheet = true },
+                )
+            }
+        }
         immersiveGroup("lyrics") {
             row { com.music.spotui.ui.components.LyricsAppearanceControls() }
             row {
@@ -1137,6 +1177,10 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                 ImmersiveSwitchRow(stringResource(R.string.canvas_wifi_only), checked = canvasWifiOnly,
                     onChecked = { canvasWifiOnly = it; com.music.spotui.data.preferences.setCanvasWifiOnly(ctx, it) },
                     detail = stringResource(R.string.canvas_wifi_only_detail))
+            }
+            row {
+                ImmersiveSwitchRow("Apple Music artwork", checked = com.music.spotui.data.preferences.AppleArtworkPref.on,
+                    onChecked = { com.music.spotui.data.preferences.AppleArtworkPref.set(ctx, it) }, detail = "Artist logos and photos, moving portraits and animated album covers. Moving ones also follow your Canvas data and battery settings.")
             }
             row {
                 ImmersiveSwitchRow(stringResource(R.string.settings_music_video_title), checked = com.music.spotui.data.preferences.MusicVideoPref.on,

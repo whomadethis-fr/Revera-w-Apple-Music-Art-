@@ -82,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
@@ -174,11 +175,14 @@ fun ImmersiveLibraryScreen(navController: NavController) {
     var creating by remember { mutableStateOf(false) }
     var sorting by remember { mutableStateOf(false) }
     var itemMenu by remember { mutableStateOf<LibraryEntry?>(null) }
-    // Rows or a grid of covers, persisted across runs.
+    // Rows or a 2-column Apple Music grid of covers, persisted across runs.
     var gridView by remember { mutableStateOf(isLibraryGridView(context)) }
+    // The Albums filter opens as a 2-column Apple Music grid by default, while still honoring the view toggle.
+    var albumsListOverride by rememberSaveable { mutableStateOf(false) }
     var searchActive by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableStateOf(LibraryChip.ALL) }
+    val showGrid = if (kind == LibraryChip.ALBUMS) !albumsListOverride else gridView
     val podcastsShown = com.music.spotui.data.api.Features.PODCASTS && !com.music.spotui.di.YtmRuntime.chosen
     LaunchedEffect(podcastsShown, kind, com.music.spotui.di.YtmRuntime.chosen) {
         if (!LibraryChips.supported(kind, com.music.spotui.di.YtmRuntime.chosen, podcastsShown)) kind = LibraryChip.ALL
@@ -229,10 +233,14 @@ fun ImmersiveLibraryScreen(navController: NavController) {
     val header: @Composable () -> Unit = {
         LibraryHeader(
             title = title,
-            gridView = gridView,
+            gridView = showGrid,
             onToggleGrid = {
-                gridView = !gridView
-                setLibraryGridView(context, gridView)
+                if (kind == LibraryChip.ALBUMS) {
+                    albumsListOverride = !albumsListOverride
+                } else {
+                    gridView = !gridView
+                    setLibraryGridView(context, gridView)
+                }
             },
             onSort = { sorting = true },
             searchActive = searchActive,
@@ -252,7 +260,7 @@ fun ImmersiveLibraryScreen(navController: NavController) {
         onRefresh = { vm.refresh() },
         modifier = Modifier.fillMaxSize(),
       ) {
-        if (gridView && !loading && !showsLoading) {
+        if (showGrid && !loading && !showsLoading) {
             LibraryGrid(
                 gridState = gridState,
                 header = header,
@@ -284,7 +292,7 @@ fun ImmersiveLibraryScreen(navController: NavController) {
             )
         }
       }
-        val collapse = if (gridView && !loading) gridCollapse(gridState) else rememberTopBarCollapse(listState)
+        val collapse = if (showGrid && !loading) gridCollapse(gridState) else rememberTopBarCollapse(listState)
         ImmersiveTopBar(title, collapse) {
             ImmersiveBarAction(
                 Icons.Rounded.Add,
@@ -316,9 +324,9 @@ fun ImmersiveLibraryScreen(navController: NavController) {
     }
 
     // Re-tap on the Library tab: an animated scroll back to the top of the rows already loaded.
-    LaunchedEffect(gridView, loading) {
+    LaunchedEffect(showGrid, loading) {
         TabReselect.library.collect {
-            if (gridView && !loading) {
+            if (showGrid && !loading) {
                 if (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0) gridState.animateScrollToItem(0)
             } else if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
                 listState.animateScrollToItem(0)
@@ -798,14 +806,15 @@ private fun LibraryGrid(
 
     LazyVerticalGrid(
         state = gridState,
-        columns = GridCells.Fixed(com.music.spotui.ui.components.windowSize().columns(3, 170.dp)),
+        // 1:1 Apple Music 2-column album grid on phones, expanding cleanly on tablets.
+        columns = GridCells.Fixed(com.music.spotui.ui.components.windowSize().columns(2, 180.dp)),
         modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),
         contentPadding = PaddingValues(
             start = Immersive.Gutter, end = Immersive.Gutter,
             top = immersiveTopContentPadding(), bottom = Immersive.BottomChrome,
         ),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item(key = "library:header", span = { GridItemSpan(maxLineSpan) }) {
             Box(Modifier.immersiveBleed(Immersive.Gutter)) { header() }
@@ -861,15 +870,27 @@ private fun LibraryGrid(
                     entry,
                     Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).background(Immersive.Raised).immersiveThumbnailBorder(shape),
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     text = entry.name,
-                    style = Immersive.Subhead.copy(color = Immersive.Text, fontWeight = FontWeight.Medium),
+                    style = Immersive.Subhead.copy(
+                        fontSize = 15.sp,
+                        lineHeight = 19.sp,
+                        color = Immersive.Text,
+                        fontWeight = FontWeight.Medium,
+                    ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (entry.subtitle.isNotBlank()) {
-                    Text(text = entry.subtitle, style = Immersive.Caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val subtitle = entry.artists.ifBlank { entry.subtitle }
+                if (subtitle.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        style = Immersive.Caption.copy(fontSize = 13.sp, lineHeight = 17.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

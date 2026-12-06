@@ -85,10 +85,16 @@ object CanvasPlayer {
         }
         // A blurred loop under the player: 720p at most, the energy saver's own cap below that
         // (EnergyPolicy.videoMaxHeight was never applied). Muted, it needs no audio track either.
-        val maxHeight = minOf(CANVAS_MAX_HEIGHT, app.myspoti.power.EnergySettings.state.value.policy.videoMaxHeight)
-        if (player.trackSelectionParameters.maxVideoHeight != maxHeight) {
+        val apple = isAppleMotion(url)
+        val energyCap = app.myspoti.power.EnergySettings.state.value.policy.videoMaxHeight
+        // The energy saver's lower cap holds for both; its normal 1080 does not limit Apple's tall video.
+        val maxHeight = if (apple && energyCap >= 1080) APPLE_MAX_HEIGHT else minOf(CANVAS_MAX_HEIGHT, energyCap)
+        if (player.trackSelectionParameters.maxVideoHeight != maxHeight ||
+            player.trackSelectionParameters.forceHighestSupportedBitrate != apple
+        ) {
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                 .setMaxVideoSize(Int.MAX_VALUE, maxHeight)
+                .setForceHighestSupportedBitrate(apple)
                 .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, true)
                 .build()
         }
@@ -119,3 +125,6 @@ object CanvasPlayer {
 
 /** The Canvas's tallest video (see CanvasPlayer.get). */
 private const val CANVAS_MAX_HEIGHT = 720
+
+/** Apple's tall covers are 3:4: 1440 high is 1080 wide. */
+private const val APPLE_MAX_HEIGHT = 1440

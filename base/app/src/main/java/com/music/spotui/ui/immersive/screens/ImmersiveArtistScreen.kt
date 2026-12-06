@@ -4,6 +4,10 @@
  */
 package com.music.spotui.ui.immersive.screens
 
+import androidx.compose.ui.layout.ContentScale
+import com.bumptech.glide.integration.compose.placeholder
+import com.bumptech.glide.integration.compose.GlideImage
+import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import android.annotation.SuppressLint
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -191,16 +195,43 @@ private fun ArtistNameHeader(
             modifier = Modifier.align(Alignment.BottomCenter),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                text = name,
-                style = Immersive.LargeTitle.copy(fontSize = 44.sp, lineHeight = 48.sp, fontWeight = FontWeight.ExtraBold),
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = Immersive.Gutter + 8.dp, end = Immersive.Gutter + 8.dp, top = 14.dp, bottom = 7.dp),
-            )
+            ArtistTitle(name)
             extra?.invoke()
         }
+    }
+}
+
+/** Apple Music's logo of the artist; their name in a serif when there is none. */
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun ArtistTitle(name: String) {
+    val logo = com.music.spotui.ui.components.rememberArtistLogo(name)
+    val padding = Modifier.padding(start = Immersive.Gutter + 8.dp, end = Immersive.Gutter + 8.dp, top = 14.dp, bottom = 7.dp)
+    val serifName: @Composable () -> Unit = {
+        Text(
+            text = name,
+            style = Immersive.LargeTitle.copy(
+                fontFamily = com.music.spotui.ui.components.InstrumentSerif,
+                fontSize = 52.sp,
+                lineHeight = 54.sp,
+                fontWeight = FontWeight.Normal,
+            ),
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = padding,
+        )
+    }
+    when {
+        !logo.done -> Spacer(padding.height(80.dp))
+        logo.url == null -> serifName()
+        else -> GlideImage(
+            model = logo.url,
+            contentDescription = name,
+            contentScale = ContentScale.Fit,
+            failure = placeholder { serifName() },
+            modifier = padding.fillMaxWidth().height(80.dp),
+        )
     }
 }
 
@@ -290,10 +321,11 @@ private fun ArtistOverviewContent(
         // The photo is drawn behind the list rather than in it, so both agree on its height
         // (artHeight) without being able to ask each other.
         ArtistBackdrop(
-            imageUrl = overview.headerImage.ifBlank { overview.avatarImage },
+            imageUrl = com.music.spotui.ui.components.rememberArtistPhoto(displayName, overview.headerImage.ifBlank { overview.avatarImage }),
             artHeight = artHeight,
             listState = listState,
             modifier = Modifier.matchParentSize(),
+            motionUrl = com.music.spotui.ui.components.rememberArtistMotion(displayName),
         )
         LazyColumn(
             state = listState,
@@ -507,7 +539,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.releaseShelf(
     item(key = "releases:$key") {
         ImmersiveShelf(
             title = stringResource(titleRes),
-            onSeeAll = if (releases.size > ARTIST_ROW_MAX_ITEMS) onSeeAll else null,
+            onSeeAll = if (releases.size > 1) onSeeAll else null,
         ) {
             items(releases.take(ARTIST_ROW_MAX_ITEMS)) { album ->
                 ImmersiveShelfCard(

@@ -1438,8 +1438,15 @@ object SongPlayer {
         }
         playedByHand = itemUri
         markPending(if (spoken) "" else trackId, itemUri)
-        transport(pullBack = _activeDevice.value == null) { isLatest ->
+        val useSoloist = !spoken && _activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify
+        transport(pullBack = _activeDevice.value == null && !useSoloist) { isLatest ->
             playChecked(itemUri, isLatest) {
+                if (useSoloist) {
+                    val soloistId = com.music.spotui.soloist.SoloistEngine.deviceId
+                    if (!soloistId.isNullOrBlank() && !com.music.spotui.soloist.SoloistEngine.state.value.active) {
+                        runCatching { api.devices.transfer(soloistId) }
+                    }
+                }
                 Log.d(TAG, "playing $itemUri in ${ctx ?: "no context"}: ${queueTag()}")
                 if (ctx != null) {
                     val sent = order?.takeIf { ctx == contextUri }
@@ -2278,7 +2285,20 @@ object SongPlayer {
         // Tapped on the restored mini player while the Web Player is still loading.
         if (!stateSeen) resumeWhenReady = true
         val uri = _nowPlaying.value.uri
-        transport(checkAfter = true) { api.player.resume() }
+        if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback && com.music.spotui.soloist.SoloistEngine.resume()) {
+            bufferingState.value = false
+        } else {
+            val useSoloist = _activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify
+            transport(pullBack = !useSoloist, checkAfter = true) {
+                if (useSoloist) {
+                    val soloistId = com.music.spotui.soloist.SoloistEngine.deviceId
+                    if (!soloistId.isNullOrBlank() && !com.music.spotui.soloist.SoloistEngine.state.value.active) {
+                        runCatching { api.devices.transfer(soloistId) }
+                    }
+                }
+                api.player.resume()
+            }
+        }
         jamFollowUp(wantPaused = false)
         // An episode ignored by a plain resume (the page's element stays paused, which is what
         // "the podcast stopped and the play button does nothing" was — B11) is asked for again
@@ -2314,6 +2334,7 @@ object SongPlayer {
             relaxCallFocus = relaxFocus
             LocalPlayer.refreshAudioFocus()
             NativeAudio.refreshAudioFocus()
+            com.music.spotui.soloist.SoloistAudio.setRelaxCallFocus(relaxFocus)
             AppLog.d("music during calls: ${if (relaxFocus) "call mode" else "normal focus"}")
         }
         if (LocalPlayer.holdsFocus || MyspotiRuntime.spotify.player.playsElsewhere.value ||
@@ -2344,7 +2365,13 @@ object SongPlayer {
         if (LocalPlayer.active.value) { YtmDownloadRadio.pause(); LocalPlayer.pause(); return }
         intendPaused()
         positionMs = getCurrentPosition(); positionAt = SystemClock.elapsedRealtime(); playing = false
-        if (send) { transport(pullBack = false) { api.player.pause() }; jamFollowUp(wantPaused = true) }
+        if (send) {
+            if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback && com.music.spotui.soloist.SoloistEngine.pause()) {
+                return
+            }
+            transport(pullBack = false) { api.player.pause() }
+            jamFollowUp(wantPaused = true)
+        }
     }
 
     /**
@@ -2428,6 +2455,17 @@ object SongPlayer {
         // burst of "next" commands left the Web Player out of step (state conflicts, then a
         // player stuck until reloaded), and each song skipped through asks for a licence.
         val now = SystemClock.elapsedRealtime()
+        if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback && com.music.spotui.soloist.SoloistEngine.next()) {
+            cancelBurst()
+            pendingSkip = 0
+            pendingTrackId = null
+            pendingItemUri = null
+            skipSentAt = now
+            positionMs = 0L
+            positionAt = now
+            showSkipTarget()
+            return
+        }
         if (NativeAudio.on && _activeDevice.value == null) {
             cancelBurst()
             pendingSkip = 0
@@ -2656,6 +2694,12 @@ object SongPlayer {
         skipSentAt = now
         positionMs = 0L
         positionAt = now
+        if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback && com.music.spotui.soloist.SoloistEngine.previous()) {
+            pendingSkip = 0
+            pendingTrackId = null
+            pendingItemUri = null
+            return
+        }
         if (NativeAudio.on && _activeDevice.value == null) {
             pendingSkip = 0
             pendingTrackId = null
@@ -3051,6 +3095,9 @@ object SongPlayer {
         // The newest seek only: a drag that ends while the last one is still on its way replaces it.
         val seq = ++seekSeq
         seekJob?.cancel()
+        if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback && com.music.spotui.soloist.SoloistEngine.seek(ms)) {
+            return
+        }
         seekJob = scope.launch {
             try {
                 // Sent once more when the page does not show it (busy, a slow network); after that
@@ -3263,7 +3310,8 @@ object SongPlayer {
         scope.launch {
             runCatching { api.devices.refresh() }
             val active = api.devices.devices.value.firstOrNull { it.active }
-            _activeDevice.value = active?.takeIf { !it.local }?.let { ConnectDevice(it.id, it.name, it.type, false, true) }
+            val activeIsOwn = active != null && (active.local || com.music.spotui.soloist.SoloistEngine.isOwnDevice(active.id, active.name))
+            _activeDevice.value = active?.takeIf { !activeIsOwn }?.let { ConnectDevice(it.id, it.name, it.type, false, true) }
             MyspotiRuntime.spotify.player.remoteControl = _activeDevice.value != null
             // A negative volume is a device with a fixed one (Web Player: disable_volume): not 0 %.
             // Nor the 0 of a device muted for an ad (RemoteAdMute): the bar keeps the user's level.
@@ -3273,7 +3321,7 @@ object SongPlayer {
             // back instead of leaving the screen on the last song (reported repeatedly with a
             // foreign Web Player). A transfer alone does not change play/pause, so this cannot
             // start music the user had paused.
-            if (_activeDevice.value != null && chosenRemote == null && NativeAudio.on &&
+            if (_activeDevice.value != null && chosenRemote == null && (NativeAudio.on || com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify) &&
                 SystemClock.elapsedRealtime() - lastAutoPullAt > AUTO_PULL_MS) {
                 lastAutoPullAt = SystemClock.elapsedRealtime()
                 takeBackPlayback()
@@ -3289,7 +3337,10 @@ object SongPlayer {
         // again. The answer is not known (no device test yet); bounded, and a page without it is fine.
         kotlinx.coroutines.withTimeoutOrNull(DISCOVERY_WAIT_MS) { runCatching { MyspotiRuntime.spotify.raw.service("ConnectDiscoveryAPI", "startActiveDiscovery") } }
         runCatching { api.devices.refresh() }
-        val list = api.devices.devices.value.map { ConnectDevice(it.id, it.name, it.type, it.local, it.active) }
+        val list = api.devices.devices.value.map {
+            val own = it.local || com.music.spotui.soloist.SoloistEngine.isOwnDevice(it.id, it.name)
+            ConnectDevice(it.id, it.name, it.type, own, it.active)
+        }
             .sortedWith(compareByDescending<ConnectDevice> { it.isSelf }.thenBy { it.name })
         _activeDevice.value = list.firstOrNull { it.isActive && !it.isSelf }
         // Kinds only (no names or ids): a report that says "no speaker" shows whether Spotify listed one.
@@ -3353,7 +3404,8 @@ object SongPlayer {
         kotlinx.coroutines.withTimeoutOrNull(DEVICES_WAIT_MS) { runCatching { api.devices.refresh() } }
         Log.i(TAG, "device list read in ${System.currentTimeMillis() - started} ms")
         val active = api.devices.devices.value.firstOrNull { it.active }
-        _activeDevice.value = active?.takeIf { !it.local }?.let { ConnectDevice(it.id, it.name, it.type, false, true) }
+        val activeIsOwn = active != null && (active.local || com.music.spotui.soloist.SoloistEngine.isOwnDevice(active.id, active.name))
+        _activeDevice.value = active?.takeIf { !activeIsOwn }?.let { ConnectDevice(it.id, it.name, it.type, false, true) }
         MyspotiRuntime.spotify.player.remoteControl = _activeDevice.value != null
         val remote = _activeDevice.value ?: return
         if (remote.id == chosenRemote) return
@@ -3372,7 +3424,13 @@ object SongPlayer {
         val before = api.player.state.value?.let { s -> s.item?.uri?.let { uri -> uri to s.positionAt(System.currentTimeMillis()) } }
         // Bounded: a transfer from a device that went away can leave the page's promise
         // pending for ever, and every later command waiting behind it.
-        val pulled = kotlinx.coroutines.withTimeoutOrNull(PULL_BACK_WAIT_MS) { runCatching { api.devices.pullHere() } }
+        val soloistId = com.music.spotui.soloist.SoloistEngine.deviceId.takeIf { com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify }
+        val pulled = kotlinx.coroutines.withTimeoutOrNull(PULL_BACK_WAIT_MS) {
+            runCatching {
+                if (!soloistId.isNullOrBlank()) api.devices.transfer(soloistId)
+                else api.devices.pullHere()
+            }
+        }
         // Whatever happened, the list just changed under us: read it again next time.
         devicesFreshUntil = 0L
         if (pulled?.isSuccess != true) Log.w(TAG, "pull here failed: ${pulled?.exceptionOrNull()?.message ?: "no answer"}")
@@ -3444,8 +3502,9 @@ object SongPlayer {
             return
         }
         val wanted = isPlaying()
+        val isSoloistTarget = com.music.spotui.soloist.SoloistEngine.isOwnDevice(device.id, device.name)
         command(onFailure = { transferFailed(device) }) {
-            if (device.isSelf) api.devices.pullHere() else {
+            if (device.isSelf && !isSoloistTarget) api.devices.pullHere() else {
                 api.devices.transfer(device.id)
                 // A Sonos may take the song and stay paused: its own play is pressed then.
                 com.music.spotui.connect.SonosLocal.afterTransfer(device.id, device.name, wanted)
