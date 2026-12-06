@@ -96,6 +96,8 @@ class Media3DrmPlayer(
     looper: Looper? = null,
     /** The phone app's call-scoped policy. Read on the player thread; Wear keeps normal focus. */
     private val relaxAudioFocus: () -> Boolean = { false },
+    /** Stages the phone app adds to the audio chain, after decoding and before the speed (none on Wear). */
+    private val audioProcessors: () -> Array<androidx.media3.common.audio.AudioProcessor> = { emptyArray() },
 ) : DrmPlayer {
     /**
      * The player paused itself (audio focus lost for good, headphones unplugged): the caller should
@@ -197,6 +199,16 @@ class Media3DrmPlayer(
 
     /** Media3's renderers, the audio one wrapped so a muted mirror is played without being decoded. */
     private inner class Renderers : DefaultRenderersFactory(app) {
+        override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink {
+            val stages = audioProcessors()
+            if (stages.isEmpty()) return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+            return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessors(stages)
+                .build()
+        }
+
         override fun buildAudioRenderers(
             context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector, enableDecoderFallback: Boolean,
             audioSink: AudioSink, eventHandler: Handler, eventListener: AudioRendererEventListener, out: ArrayList<Renderer>,

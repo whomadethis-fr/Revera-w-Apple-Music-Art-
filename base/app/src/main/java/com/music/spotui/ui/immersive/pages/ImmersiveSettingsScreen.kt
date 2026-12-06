@@ -368,7 +368,7 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
         com.music.spotui.ui.components.SoloistSetupSheet(onDismiss = { showSoloistSetup = false })
     }
     ImmersivePage(title = stringResource(R.string.settings_section_playback), onBack = back) {
-        if (!com.music.spotui.di.YtmRuntime.chosen) {
+        if (com.music.spotui.soloist.SoloistEngine.FEATURE_ENABLED && !com.music.spotui.di.YtmRuntime.chosen) {
             immersiveGroup("soloist_lossless", headerRes = R.string.soloist_section_header) {
                 row {
                     ImmersiveGroupRow(
@@ -382,6 +382,14 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
             }
         }
         immersiveGroup("volume_playback") {
+            if (com.music.spotui.di.MusicHaptics.supported()) row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.music_haptics_title),
+                    detail = stringResource(R.string.music_haptics_detail),
+                    checked = com.music.spotui.di.MusicHaptics.enabled,
+                    onChecked = { com.music.spotui.di.MusicHaptics.setEnabled(ctx, it) },
+                )
+            }
             row {
                 ImmersiveSwitchRow(
                     stringResource(R.string.volume_pause_zero_title),

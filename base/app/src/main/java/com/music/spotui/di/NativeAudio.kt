@@ -528,7 +528,8 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         val chromium = ChromiumHttp(context).also { http = it }
         val logged = LoggedHttp(chromium)
         val p = Media3DrmPlayer(context, chromium, log = ::log, forceL3 = forceL3,
-            relaxAudioFocus = { SongPlayer.relaxCallFocus }).also {
+            relaxAudioFocus = { SongPlayer.relaxCallFocus },
+            audioProcessors = { arrayOf(MusicHapticsProcessor()) }).also {
             player = it
             it.refreshAudioFocus()
         }

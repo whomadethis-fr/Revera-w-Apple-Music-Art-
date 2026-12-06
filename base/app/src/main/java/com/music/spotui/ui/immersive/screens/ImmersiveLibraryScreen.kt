@@ -196,7 +196,7 @@ fun ImmersiveLibraryScreen(navController: NavController) {
             onDismiss = { showAccount = false },
         )
     }
-    if (creating) LibraryCreateSheet(navController, onDismiss = { creating = false }, onLibraryChanged = { vm.load() })
+    if (creating) LibraryCreateSheet(navController, onDismiss = { creating = false }, onLibraryChanged = { vm.load() }, popover = true)
     if (sorting) ImmersiveLibrarySortSheet(onDismiss = { sorting = false })
     itemMenu?.let { LibraryItemSheet(it, onDismiss = { itemMenu = null }, onChanged = { vm.load() }) }
 

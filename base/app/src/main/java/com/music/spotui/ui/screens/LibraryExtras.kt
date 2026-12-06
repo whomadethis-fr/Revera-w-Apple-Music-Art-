@@ -154,7 +154,7 @@ private fun SheetRow(icon: ImageVector, label: String, detail: String? = null, o
 /** The Library's "+": a Spotify playlist, a Spotify folder, or a playlist on this phone. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryCreateSheet(navController: NavController, onDismiss: () -> Unit, onLibraryChanged: () -> Unit) {
+fun LibraryCreateSheet(navController: NavController, onDismiss: () -> Unit, onLibraryChanged: () -> Unit, popover: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var asking by remember { mutableStateOf<String?>(null) } // "playlist" | "folder" | "local"
@@ -181,7 +181,22 @@ fun LibraryCreateSheet(navController: NavController, onDismiss: () -> Unit, onLi
             navController.navigate(localPlaylistRoute(p.id))
         }
         "blend" -> BlendSheet(navController, onDismiss)
-        else -> com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = SheetColor) {
+        else -> if (popover) com.music.spotui.ui.immersive.sheets.ImmersivePopoverMenu(onDismiss = onDismiss, anchorTop = true) {
+            com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow(
+                Icons.AutoMirrored.Filled.PlaylistAdd, stringResource(R.string.assisted_curation_search_playlist),
+            ) { asking = "playlist" }
+            if (!com.music.spotui.di.YtmRuntime.chosen) {
+                com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow(
+                    Icons.Outlined.Group, stringResource(R.string.blend_title), subtitle = stringResource(R.string.blend_detail),
+                ) { asking = "blend" }
+                com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow(
+                    Icons.Outlined.CreateNewFolder, stringResource(R.string.create_menu_item_folder_title),
+                ) { asking = "folder" }
+            }
+            com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow(
+                Icons.Outlined.PhoneAndroid, stringResource(R.string.local_playlist_new), subtitle = stringResource(R.string.local_add_note),
+            ) { asking = "local" }
+        } else com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = SheetColor) {
             Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
                 SheetRow(Icons.AutoMirrored.Filled.PlaylistAdd, stringResource(R.string.assisted_curation_search_playlist)) { asking = "playlist" }
                 if (!com.music.spotui.di.YtmRuntime.chosen) {

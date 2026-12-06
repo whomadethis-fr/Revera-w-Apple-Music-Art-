@@ -166,4 +166,9 @@
     <string name="sleep_timer_custom_title">Custom duration</string>
     <string name="sleep_timer_start">Start</string>
     <string name="sleep_timer_fade_note">Audio fades out smoothly before stopping.</string>
+    <string name="album_meta_album">Album</string>
+    <string name="album_meta_tracks">%1$d Tracks</string>
+    <string name="album_meta_min">%1$d min</string>
+    <string name="music_haptics_title">Music Haptics</string>
+    <string name="music_haptics_detail">The phone taps along with the beat and bass of what plays.</string>
 </resources>

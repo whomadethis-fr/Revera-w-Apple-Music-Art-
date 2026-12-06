@@ -96,12 +96,19 @@ object SoloistEngine {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /**
+     * Master switch. Soloist is parked for now: with this false the engine never starts, never
+     * routes playback, and its settings are hidden. Flip to true to bring it back.
+     */
+    const val FEATURE_ENABLED = false
+
     /** Soloist is built for 64-bit ARM devices with libsqlaunch.so packaged. */
     fun supported(context: Context? = app): Boolean =
-        if (context != null) SoloistRuntime.isSupported(context)
+        if (!FEATURE_ENABLED) false
+        else if (context != null) SoloistRuntime.isSupported(context)
         else android.os.Build.SUPPORTED_64_BIT_ABIS.contains("arm64-v8a")
 
-    fun isEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, false)
+    fun isEnabled(context: Context): Boolean = FEATURE_ENABLED && prefs(context).getBoolean(KEY_ENABLED, false)
 
     fun setEnabled(context: Context, enabled: Boolean) {
         val ctx = context.applicationContext

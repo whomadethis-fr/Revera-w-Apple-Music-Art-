@@ -581,11 +581,6 @@ internal fun PlayerScrubber(
                 )
             },
         )
-        com.music.spotui.ui.components.PlaybackSpeedNote(
-            LocalPlayerTint.current.copy(alpha = 0.8f),
-            Immersive.Accent,
-            Modifier.align(Alignment.CenterHorizontally),
-        )
         val ab by com.music.spotui.di.SongPlayer.abLoop
         if (ab.aMs != null) {
             val aStr = com.music.spotui.ui.components.formatAbMs(ab.aMs!!)

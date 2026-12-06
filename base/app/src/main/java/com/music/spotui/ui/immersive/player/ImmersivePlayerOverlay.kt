@@ -33,6 +33,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -51,12 +52,27 @@ import kotlinx.coroutines.launch
 /** A release faster than this (px/s) decides the sheet on its own, either way. */
 private const val FLING_VELOCITY = 1_000f
 
-/** Critically damped BitChord spring for fluid artwork-to-mini-player flight. */
+/**
+ * Critically damped BitChord spring for fluid artwork-to-mini-player flight. It counts as arrived a
+ * few px short of the end: Float's default threshold (0.01 px) held the sheet on screen, and the
+ * page under it out of reach, for the spring's whole invisible tail (about a second).
+ */
 private fun flightSpec(reduce: Boolean) = if (reduce) {
     snap<Float>()
 } else {
-    spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 220f)
+    spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 220f, visibilityThreshold = 4f)
 }
+
+/**
+ * Takes the content out of touch testing while keeping it drawn: Compose only reaches a child
+ * inside its parent's bounds, so a parent that reports no size passes every touch to what lies
+ * beneath. Used while the player sinks into the mini-player (the fade does not stop touches).
+ */
+private fun Modifier.touchesPassThrough(pass: Boolean): Modifier =
+    if (!pass) this else layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        layout(0, 0) { placeable.place(0, 0) }
+    }
 
 /**
  * The Immersive look's player over the pages, a drop-in for [com.music.spotui.ui.navigation.PlayerOverlay]:
@@ -201,12 +217,14 @@ fun ImmersivePlayerOverlay(navController: NavController) {
     val touchBlocker = if (open) {
         Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
     } else {
-        // While dismissing, pass touches immediately to the underlying page just like BitChord.
+        // While dismissing, touches go straight to the page (see touchesPassThrough).
         Modifier
     }
 
     Box(
         Modifier
+            // Closing: the page, the tabs and the mini-player answer at once, under the fading player.
+            .touchesPassThrough(!open)
             .fillMaxSize()
             .onSizeChanged { heightPx = it.height }
             .graphicsLayer {

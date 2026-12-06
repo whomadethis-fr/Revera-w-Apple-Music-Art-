@@ -86,6 +86,7 @@ private val PopoverWidth = 256.dp
 fun ImmersivePopoverMenu(
     onDismiss: () -> Unit,
     coverUrl: String? = null,
+    anchorTop: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tint = rememberImmersiveSheetTint(coverUrl)
@@ -137,7 +138,7 @@ fun ImmersivePopoverMenu(
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(end = 14.dp, top = 12.dp, bottom = 14.dp),
-                contentAlignment = Alignment.BottomEnd,
+                contentAlignment = if (anchorTop) Alignment.TopEnd else Alignment.BottomEnd,
             ) {
                 Box(
                     modifier = Modifier
@@ -147,7 +148,7 @@ fun ImmersivePopoverMenu(
                             val p = progress.value
                             alpha = (p * 2.4f).coerceIn(0f, 1f)
                             if (!reduceMotion) {
-                                transformOrigin = TransformOrigin(1f, 0.88f)
+                                transformOrigin = TransformOrigin(1f, if (anchorTop) 0.04f else 0.88f)
                                 val scale = 0.36f + 0.64f * p
                                 scaleX = scale
                                 scaleY = scale

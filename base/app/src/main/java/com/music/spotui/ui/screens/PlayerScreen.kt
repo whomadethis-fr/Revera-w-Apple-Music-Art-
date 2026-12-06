@@ -719,8 +719,6 @@ fun PlayerScreen(navController: NavController) {
                     )
                 }
 
-                com.music.spotui.ui.components.PlaybackSpeedNote(Color.White.copy(alpha = 0.8f), com.music.spotui.ui.theme.AppAccent,
-                    Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp))
                 PlayerFull(
                     songPlayingState,
                     playerViewModel,

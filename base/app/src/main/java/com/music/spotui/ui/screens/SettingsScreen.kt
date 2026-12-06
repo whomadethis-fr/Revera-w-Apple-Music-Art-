@@ -189,7 +189,7 @@ fun SettingsScreen(navController: NavController) {
             }
             if (tab == 0) {
             Section(R.string.settings_section_playback)
-            if (!com.music.spotui.di.YtmRuntime.chosen) {
+            if (com.music.spotui.soloist.SoloistEngine.FEATURE_ENABLED && !com.music.spotui.di.YtmRuntime.chosen) {
                 val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsStateWithLifecycle()
                 val connectName = remember(ctx) { com.music.spotui.soloist.SoloistNames.connectName(ctx) }
                 val soloistBadge = when {
@@ -207,6 +207,12 @@ fun SettingsScreen(navController: NavController) {
                     Text(stringResource(R.string.soloist_settings_detail, connectName), color = AppMuted, fontSize = 12.sp)
                 }
             }
+            if (com.music.spotui.di.MusicHaptics.supported()) OptionRow(
+                label = stringResource(R.string.music_haptics_title),
+                detail = stringResource(R.string.music_haptics_detail),
+                checked = com.music.spotui.di.MusicHaptics.enabled,
+                onChecked = { com.music.spotui.di.MusicHaptics.setEnabled(ctx, it) },
+            )
             OptionRow(
                 label = stringResource(R.string.volume_pause_zero_title),
                 detail = stringResource(R.string.volume_pause_zero_detail),

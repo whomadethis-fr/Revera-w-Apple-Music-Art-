@@ -50,6 +50,8 @@ import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
@@ -498,7 +500,9 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
         com.music.spotui.ui.components.rememberAlbumBio(p.name, p.ownerName)
             ?: p.description.takeIf { it.isNotBlank() }
     } else null
-    Box(Modifier.fillMaxSize()) {
+    // Album pages wear the cover's colour, darkened, as BitChord's do; other pages keep the page fill.
+    val albumWash = lerp(tint, Color.Black, 0.72f)
+    Box(Modifier.fillMaxSize().then(if (p.type == "album") Modifier.background(albumWash) else Modifier)) {
       // Pull down to read the page again, as in the Classic look.
       androidx.compose.material3.pulltorefresh.PullToRefreshBox(
         isRefreshing = refreshing,
@@ -765,6 +769,7 @@ private fun ContextHeader(
 ) {
     val context = LocalContext.current
     val isAlbum = p.type == "album"
+    val coverShape = if (isAlbum) RoundedCornerShape(22.dp) else SleeveShape
     // An album with Apple's tall moving cover opens full screen with it instead of the sleeve.
     val window = com.music.spotui.ui.components.windowSize()
     val motion = if (isAlbum && !window.large && !window.shortAndWide)
@@ -784,8 +789,10 @@ private fun ContextHeader(
         modifier = Modifier
             .fillMaxWidth()
             .background(
-                // Album pages MUST stay pure black (never green or artwork-tinted); non-album pages keep their wash.
-                if (isAlbum || motion != null) Brush.verticalGradient(listOf(Color.Black, Immersive.Page))
+                // A static album sits on the page's cover-tinted wash (see ImmersiveContextContent); the
+                // moving cover keeps its black vignette; other pages keep their own wash.
+                if (isAlbum && motion == null) Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                else if (isAlbum) Brush.verticalGradient(listOf(Color.Black, Immersive.Page))
                 else Brush.verticalGradient(listOf(lerp(tint, Color.Black, 0.3f), Immersive.PageFade)),
             )
             .padding(top = if (motion != null) 0.dp else immersiveTopContentPadding(), bottom = 18.dp),
@@ -818,32 +825,16 @@ private fun ContextHeader(
                             scaleX = s
                             scaleY = s
                         }
-                        .shadow(SleeveShadow, SleeveShape),
+                        .shadow(SleeveShadow, coverShape),
                 ) {
                     if (isLiked) LikedSleeve(Modifier.matchParentSize())
                     else {
                         ImmersiveCover(
                             url = p.coverUri,
                             modifier = Modifier.matchParentSize(),
-                            shape = SleeveShape,
+                            shape = coverShape,
                             placeholderIcon = if (isAlbum) Icons.Rounded.Album else Icons.Rounded.QueueMusic,
                         )
-                        if (isAlbum) {
-                            // Subtle bottom feather into the black album page so there is no harsh edge.
-                            Box(
-                                Modifier
-                                    .matchParentSize()
-                                    .clip(SleeveShape)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            0.00f to Color.Transparent,
-                                            0.76f to Color.Transparent,
-                                            0.92f to Color.Black.copy(alpha = 0.22f),
-                                            1.00f to Color.Black.copy(alpha = 0.45f),
-                                        ),
-                                    ),
-                            )
-                        }
                     }
                 }
             }
@@ -927,7 +918,10 @@ private fun ContextHeader(
                 }
                 Text(
                     text = p.ownerName,
-                    style = Immersive.Headline.copy(fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.Normal, color = Immersive.Accent),
+                    style = Immersive.Headline.copy(
+                        fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.Normal,
+                        color = if (isAlbum) Color.White.copy(alpha = 0.72f) else Immersive.Accent,
+                    ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -936,12 +930,18 @@ private fun ContextHeader(
         if (p.metaLine.isNotBlank() || p.explicit) {
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = HeaderGutter)) {
-                if (p.explicit && isAlbum) {
-                    ImmersiveExplicitBadge(Immersive.TextSecondary)
-                    Spacer(Modifier.width(6.dp))
-                }
+                val albumMeta = if (isAlbum && p.complete && p.tracks.isNotEmpty()) {
+                    val year = Regex("(19|20)\\d{2}").find(p.metaLine)?.value
+                    val minutes = (p.tracks.sumOf { it.durationMs.toLong() } / 60_000L).toInt()
+                    listOfNotNull(
+                        stringResource(R.string.album_meta_album),
+                        year,
+                        stringResource(R.string.album_meta_tracks, p.tracks.size),
+                        minutes.takeIf { it > 0 }?.let { stringResource(R.string.album_meta_min, it) },
+                    ).joinToString(" · ")
+                } else null
                 Text(
-                    text = p.metaLine,
+                    text = albumMeta ?: p.metaLine,
                     style = Immersive.Caption.copy(fontWeight = FontWeight.Medium),
                     textAlign = TextAlign.Center,
                     maxLines = 1,
@@ -952,8 +952,18 @@ private fun ContextHeader(
         if (p.tracks.isNotEmpty()) {
             val thisPlaying = isThisContext && playing
             Spacer(Modifier.height(if (motion != null) 12.dp else 18.dp))
+            val onSpotifyAlbum = !com.music.spotui.data.catalog.CatalogRuntime.isCatalogUri(p.uri)
             // Each button at most 240 dp, the pair centred: on a large window they were 400 dp wide.
-            Row(
+            if (isAlbum) AlbumActionRow(
+                playing = thisPlaying,
+                shuffled = shuffled,
+                smart = smart,
+                saved = saved,
+                canSave = onSpotifyAlbum,
+                onPlay = onPlay,
+                onShuffle = onShuffle,
+                onToggleSaved = onToggleSaved,
+            ) else Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = Immersive.Gutter),
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
             ) {
@@ -974,7 +984,7 @@ private fun ContextHeader(
             Spacer(Modifier.height(14.dp))
             val onSpotify = !com.music.spotui.data.catalog.CatalogRuntime.isCatalogUri(p.uri)
             if (onSpotify || p.uri.startsWith("ytmusic:") || onShare != null) Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (onSpotify && p.type != "liked") ImmersiveCircleButton(
+                if (onSpotify && p.type != "liked" && !isAlbum) ImmersiveCircleButton(
                     icon = if (saved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = stringResource(if (saved) R.string.immersive_detail_unsave else R.string.immersive_detail_save),
                     onClick = onToggleSaved,
@@ -1029,6 +1039,67 @@ private fun ContextHeader(
             )
         }
         }
+    }
+}
+
+/**
+ * BitChord's album action row: a round Shuffle, the wide white Play pill, and a round "+" that
+ * puts the album in the library (a check once it is there).
+ */
+@Composable
+private fun AlbumActionRow(
+    playing: Boolean,
+    shuffled: Boolean,
+    smart: Boolean,
+    saved: Boolean,
+    canSave: Boolean,
+    onPlay: () -> Unit,
+    onShuffle: () -> Unit,
+    onToggleSaved: () -> Unit,
+) {
+    val disc = Color.White.copy(alpha = 0.14f)
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Immersive.Gutter),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(54.dp).clip(CircleShape).background(disc).immersiveClickable(onClick = onShuffle),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (shuffled && smart) Icons.Rounded.AutoAwesome else Icons.Rounded.Shuffle,
+                contentDescription = stringResource(R.string.immersive_shell_shuffle),
+                tint = if (shuffled) Immersive.Accent else Color.White,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Row(
+            Modifier.weight(1f).height(54.dp).clip(CircleShape).background(Color.White).immersiveClickable(onClick = onPlay),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = null, tint = Color.Black, modifier = Modifier.size(26.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                stringResource(if (playing) R.string.immersive_detail_pause else R.string.immersive_shell_play),
+                style = Immersive.BodyStrong.copy(color = Color.Black, fontSize = 18.sp),
+            )
+        }
+        if (canSave) Box(
+            Modifier.size(54.dp).clip(CircleShape).background(disc).immersiveClickable(onClick = onToggleSaved),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (saved) Icons.Rounded.Check else Icons.Rounded.Add,
+                contentDescription = stringResource(if (saved) R.string.immersive_detail_unsave else R.string.immersive_detail_save),
+                tint = if (saved) Immersive.Accent else Color.White,
+                modifier = Modifier.size(26.dp),
+            )
+        } else Spacer(Modifier.size(54.dp))
     }
 }
 
