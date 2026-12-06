@@ -11,6 +11,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.PlaybackParams
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -42,8 +43,8 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object SoloistAudio {
     private const val TAG = "SoloistAudio"
-    private const val CHANGE_CORK_MS = 1_200L
-    private const val FLUSH_AFTER_PAUSE_MS = 350L
+    private const val CHANGE_CORK_MS = 1_600L
+    private const val FLUSH_AFTER_PAUSE_MS = 750L
 
     private val gate = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -113,6 +114,25 @@ object SoloistAudio {
     fun setRelaxCallFocus(relax: Boolean) {
         relaxCallFocus = relax
         if (relax) abandonAudioFocus()
+    }
+
+    /** Applies the user's synced or independent speed & pitch live onto Soloist's AudioTrack. */
+    fun applyPlaybackParams() {
+        val spd = com.music.spotui.data.preferences.EqualizerPref.speed.coerceIn(0.5f, 2f)
+        val pit = com.music.spotui.data.preferences.EqualizerPref.pitch.coerceIn(0.5f, 2f)
+        synchronized(gate) {
+            val t = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED } ?: return
+            applyPlaybackParamsLocked(t, spd, pit)
+        }
+    }
+
+    private fun applyPlaybackParamsLocked(t: AudioTrack, spd: Float, pit: Float) {
+        runCatching {
+            val params = PlaybackParams()
+                .setSpeed(spd.coerceIn(0.5f, 2f))
+                .setPitch(pit.coerceIn(0.5f, 2f))
+            t.playbackParams = params
+        }.onFailure { Log.w(TAG, "AudioTrack playbackParams ($spd/$pit) failed: $it") }
     }
 
     fun open(context: Context, fifo: File) {
@@ -236,9 +256,12 @@ object SoloistAudio {
                     resumeNow()
                 }
                 'P' -> {
+                    val enginePlaying = SoloistEngine.state.value.playing
                     val changing = SystemClock.elapsedRealtime() - flushedAt < CHANGE_CORK_MS
-                    if (changing && SoloistEngine.state.value.playing) {
-                        Log.d(TAG, "cork during track change, keeping output warm")
+                    // Keep the AudioTrack warm and uninterrupted across momentary track-boundary corks
+                    // while Spotify/Soloist reports playback is still active; only pause/flush on true pauses.
+                    if (enginePlaying && (changing || aheadMs > 0)) {
+                        Log.d(TAG, "cork during track transition, keeping AudioTrack warm for gapless handoff")
                     } else {
                         Log.d(TAG, "pause")
                         pauseNow()
@@ -329,6 +352,9 @@ object SoloistAudio {
         audioSessionId = built.audioSessionId
         currentGain = 1f
         runCatching { built.setVolume(currentGain * duckFactor) }
+        val spd = com.music.spotui.data.preferences.EqualizerPref.speed
+        val pit = com.music.spotui.data.preferences.EqualizerPref.pitch
+        if (spd != 1f || pit != 1f) applyPlaybackParamsLocked(built, spd, pit)
         track = built
         if (!stopped) {
             runCatching { built.play() }
@@ -348,6 +374,9 @@ object SoloistAudio {
                 currentGain = 1f
                 runCatching {
                     t.setVolume(currentGain * duckFactor)
+                    val spd = com.music.spotui.data.preferences.EqualizerPref.speed
+                    val pit = com.music.spotui.data.preferences.EqualizerPref.pitch
+                    if (spd != 1f || pit != 1f) applyPlaybackParamsLocked(t, spd, pit)
                     if (t.playState != AudioTrack.PLAYSTATE_PLAYING) t.play()
                 }
             }
@@ -385,6 +414,17 @@ object SoloistAudio {
     private fun cancelPendingPause() {
         delayedPauseFlush?.let { mainHandler.removeCallbacks(it) }
         delayedPauseFlush = null
+    }
+
+    /** Adjusts the Soloist AudioTrack output gain (0..1), used by the sleep timer fade-out. */
+    fun setGain(gain: Float) {
+        val wanted = gain.coerceIn(0f, 1f)
+        currentGain = wanted
+        synchronized(gate) {
+            track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }?.let { t ->
+                runCatching { t.setVolume(wanted * duckFactor) }
+            }
+        }
     }
 
     private fun setDuck(factor: Float) {

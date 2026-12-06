@@ -83,6 +83,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
@@ -763,31 +764,106 @@ private fun ContextHeader(
     onMove: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val isAlbum = p.type == "album"
     // An album with Apple's tall moving cover opens full screen with it instead of the sleeve.
     val window = com.music.spotui.ui.components.windowSize()
-    val motion = if (p.type == "album" && !window.large && !window.shortAndWide)
+    val motion = if (isAlbum && !window.large && !window.shortAndWide)
         com.music.spotui.ui.components.rememberAlbumMotion(p.name, p.ownerName) else null
+    val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
+    // Coordinated artwork-into-album-page expansion so opening an album feels visually connected.
+    val artExpand = remember(p.uri) { androidx.compose.animation.core.Animatable(if (reduceMotion) 1f else 0.91f) }
+    LaunchedEffect(p.uri, reduceMotion) {
+        if (!reduceMotion) {
+            artExpand.animateTo(
+                1f,
+                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+            )
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(
-                if (motion != null) Brush.verticalGradient(listOf(Immersive.Page, Immersive.Page))
+                // Album pages MUST stay pure black (never green or artwork-tinted); non-album pages keep their wash.
+                if (isAlbum || motion != null) Brush.verticalGradient(listOf(Color.Black, Immersive.Page))
                 else Brush.verticalGradient(listOf(lerp(tint, Color.Black, 0.3f), Immersive.PageFade)),
             )
             .padding(top = if (motion != null) 0.dp else immersiveTopContentPadding(), bottom = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (motion != null) com.music.spotui.ui.components.AlbumMotionHero(motion, p.coverUri, Immersive.Page)
-        else Box(Modifier.size(sleeve).shadow(SleeveShadow, SleeveShape)) {
-            if (isLiked) LikedSleeve(Modifier.matchParentSize())
-            else ImmersiveCover(
-                url = p.coverUri,
-                modifier = Modifier.matchParentSize(),
-                shape = SleeveShape,
-                placeholderIcon = if (p.type == "album") Icons.Rounded.Album else Icons.Rounded.QueueMusic,
-            )
+        if (motion != null) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        val s = artExpand.value
+                        scaleX = s
+                        scaleY = s
+                    },
+            ) {
+                com.music.spotui.ui.components.AlbumMotionHero(motion, p.coverUri, Color.Black)
+            }
+        } else {
+            // Static artwork keeps its original colors and blends gently into the pure black page below.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .size(sleeve)
+                        .graphicsLayer {
+                            val s = artExpand.value
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .shadow(SleeveShadow, SleeveShape),
+                ) {
+                    if (isLiked) LikedSleeve(Modifier.matchParentSize())
+                    else {
+                        ImmersiveCover(
+                            url = p.coverUri,
+                            modifier = Modifier.matchParentSize(),
+                            shape = SleeveShape,
+                            placeholderIcon = if (isAlbum) Icons.Rounded.Album else Icons.Rounded.QueueMusic,
+                        )
+                        if (isAlbum) {
+                            // Subtle bottom feather into the black album page so there is no harsh edge.
+                            Box(
+                                Modifier
+                                    .matchParentSize()
+                                    .clip(SleeveShape)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            0.00f to Color.Transparent,
+                                            0.76f to Color.Transparent,
+                                            0.92f to Color.Black.copy(alpha = 0.22f),
+                                            1.00f to Color.Black.copy(alpha = 0.45f),
+                                        ),
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
         }
-        Spacer(Modifier.height(20.dp))
+        // When motion artwork is present, pull metadata & Play/Shuffle buttons higher into the
+        // feathered black lower vignette of the motion hero without overlapping artwork or text.
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (motion != null) {
+                        Modifier
+                            .graphicsLayer { translationY = -36.dp.toPx() }
+                    } else {
+                        Modifier
+                    },
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+        Spacer(Modifier.height(if (motion != null) 4.dp else 20.dp))
         Text(
             text = p.name,
             style = Immersive.LargeTitle.copy(fontSize = 28.sp, lineHeight = 34.sp),
@@ -796,7 +872,7 @@ private fun ContextHeader(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = HeaderGutter),
         )
-        if (p.description.isNotBlank() && p.type != "album") {
+        if (p.description.isNotBlank() && !isAlbum) {
             Spacer(Modifier.height(6.dp))
             Text(
                 text = com.music.spotui.ui.components.rememberLinkedText(p.description, Immersive.Accent),
@@ -808,7 +884,6 @@ private fun ContextHeader(
             )
         }
         if (members.size > 1) {
-            // Collaborative: everyone who adds to it, their faces overlapping; a tap lists them.
             Spacer(Modifier.height(8.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -831,7 +906,7 @@ private fun ContextHeader(
                 )
             }
         } else if (p.ownerName.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(if (motion != null) 4.dp else 8.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -840,7 +915,6 @@ private fun ContextHeader(
                         if (p.ownerUri.startsWith("spotify:artist:")) {
                             navController.navigate(artistRoute(p.ownerName.substringBefore(",").trim(), p.ownerUri.substringAfterLast(":")))
                         } else if (com.music.spotui.data.catalog.CatalogRuntime.isCatalogUri(p.ownerUri)) {
-                            // The artist of an album of another provider: its page, by its whole uri.
                             navController.navigate(artistRoute(p.ownerName.substringBefore(",").trim(), p.ownerUri))
                         } else if (p.ownerUri.startsWith("spotify:user:")) {
                             navController.navigate(profileRoute(p.ownerUri.substringAfterLast(":"), p.ownerName))
@@ -862,7 +936,7 @@ private fun ContextHeader(
         if (p.metaLine.isNotBlank() || p.explicit) {
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = HeaderGutter)) {
-                if (p.explicit && p.type == "album") {
+                if (p.explicit && isAlbum) {
                     ImmersiveExplicitBadge(Immersive.TextSecondary)
                     Spacer(Modifier.width(6.dp))
                 }
@@ -875,10 +949,9 @@ private fun ContextHeader(
                 )
             }
         }
-
         if (p.tracks.isNotEmpty()) {
             val thisPlaying = isThisContext && playing
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(if (motion != null) 12.dp else 18.dp))
             // Each button at most 240 dp, the pair centred: on a large window they were 400 dp wide.
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = Immersive.Gutter),
@@ -894,7 +967,6 @@ private fun ContextHeader(
                     text = stringResource(R.string.immersive_shell_shuffle),
                     icon = if (shuffled && smart) Icons.Rounded.AutoAwesome else Icons.Rounded.Shuffle,
                     onClick = onShuffle,
-                    // Lit while this list plays shuffled (or smart-shuffled): a tap then plays another random song.
                     filled = shuffled,
                     modifier = Modifier.weight(1f, fill = false).widthIn(max = 240.dp).fillMaxWidth(),
                 )
@@ -955,6 +1027,7 @@ private fun ContextHeader(
                 onClick = onShare,
                 tint = Immersive.Text,
             )
+        }
         }
     }
 }

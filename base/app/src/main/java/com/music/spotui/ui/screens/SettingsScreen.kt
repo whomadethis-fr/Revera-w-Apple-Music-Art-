@@ -177,16 +177,20 @@ fun SettingsScreen(navController: NavController) {
             val session by com.music.spotui.extensions.Extensions.sessionSource.collectAsStateWithLifecycle()
             var showSoloistSetup by remember { mutableStateOf(false) }
             var showLyricsSources by remember { mutableStateOf(false) }
+            var showTypography by remember { mutableStateOf(false) }
             if (showSoloistSetup) {
                 com.music.spotui.ui.components.SoloistSetupSheet(onDismiss = { showSoloistSetup = false })
             }
             if (showLyricsSources) {
                 com.music.spotui.ui.components.LyricsSourcesSheet(onDismiss = { showLyricsSources = false })
             }
+            if (showTypography) {
+                com.music.spotui.ui.components.TypographySettingsSheet(onDismiss = { showTypography = false })
+            }
             if (tab == 0) {
             Section(R.string.settings_section_playback)
             if (!com.music.spotui.di.YtmRuntime.chosen) {
-                val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
+                val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsStateWithLifecycle()
                 val connectName = remember(ctx) { com.music.spotui.soloist.SoloistNames.connectName(ctx) }
                 val soloistBadge = when {
                     soloistState.active || soloistState.playing -> com.music.spotui.soloist.SoloistEngine.qualityLabel(ctx)
@@ -581,6 +585,13 @@ fun SettingsScreen(navController: NavController) {
                 onChecked = { com.music.spotui.data.preferences.DynamicColorPref.set(ctx, it) },
             )
             if (!com.music.spotui.data.preferences.DynamicColorPref.active) AccentRow(com.music.spotui.data.preferences.Look.CLASSIC)
+            Column(
+                Modifier.fillMaxWidth().clickable { showTypography = true }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text(stringResource(R.string.typo_title), color = AppText, fontSize = 16.sp)
+                Text(stringResource(R.string.typo_subtitle), color = AppMuted, fontSize = 12.sp)
+            }
             OptionRow(
                 label = stringResource(R.string.settings_system_font_title),
                 detail = stringResource(R.string.settings_system_font_detail),

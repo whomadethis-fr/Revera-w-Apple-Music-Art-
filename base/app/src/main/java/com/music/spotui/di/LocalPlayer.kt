@@ -140,7 +140,10 @@ object LocalPlayer {
     private fun tune(p: ExoPlayer) {
         val pref = com.music.spotui.data.preferences.EqualizerPref
         val spd = rate()
-        if (p.playbackParameters.speed != spd) p.playbackParameters = androidx.media3.common.PlaybackParameters(spd)
+        val pit = pitchRate()
+        if (p.playbackParameters.speed != spd || p.playbackParameters.pitch != pit) {
+            p.playbackParameters = androidx.media3.common.PlaybackParameters(spd, pit)
+        }
         if (p.skipSilenceEnabled != pref.skipSilence) p.skipSilenceEnabled = pref.skipSilence
         offload(p)
     }
@@ -149,15 +152,16 @@ object LocalPlayer {
      * Audio offload (the phone's audio DSP decodes and plays big buffers while the CPU sleeps for
      * seconds) when nothing of ours has to touch the samples: Media3 leaves the audio processors out
      * in offload, so only with the equalizer off or flat, no spatial width, AutoMix and the crossfade
-     * off (two streams at once), the speed at 1 and no silence skipping. Any of those turned on goes
+     * off (two streams at once), the speed & pitch at 1 and no silence skipping. Any of those turned on goes
      * back to decoding here (PCM). Formats the DSP cannot play stay PCM by themselves.
      */
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun offload(p: ExoPlayer) {
         val pref = com.music.spotui.data.preferences.EqualizerPref
+        val effRate = if (pitchRate() != 1f) pitchRate() else rate()
         val on = LocalOffload.allowed(
             eqFlat = Equalizer.current?.flat ?: true, spatialWidth = Spatial.current, autoMix = com.music.spotui.automix.AutoMix.on,
-            crossfadeSeconds = CrossfadePref.seconds, speed = rate(), skipSilence = pref.skipSilence,
+            crossfadeSeconds = CrossfadePref.seconds, speed = effRate, skipSilence = pref.skipSilence,
         )
         val mode = if (on) androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
             else androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
@@ -199,6 +203,10 @@ object LocalPlayer {
         if (current()?.speech == true && episodeSpeed != null) episodeSpeed!!
         else com.music.spotui.data.preferences.EqualizerPref.speed
 
+    fun pitchRate(): Float =
+        if (current()?.speech == true && episodeSpeed != null) 1f
+        else com.music.spotui.data.preferences.EqualizerPref.pitch
+
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun player(): ExoPlayer = exo ?: build(true).also { p ->
             mainListener = listenerFor(p).also(p::addListener)
@@ -213,7 +221,7 @@ object LocalPlayer {
 
     private fun listenerFor(p: ExoPlayer): Player.Listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
-            if (exo === p && mix == null && p.playbackParameters.speed != rate()) tune(p)
+            if (exo === p && mix == null && (p.playbackParameters.speed != rate() || p.playbackParameters.pitch != pitchRate())) tune(p)
             publish()
         }
         override fun onAudioSessionIdChanged(audioSessionId: Int) {

@@ -70,7 +70,7 @@ object Immersive {
     val Button: Shape = RoundedCornerShape(14.dp)
 
     // Type (Inter, or the phone's system font when chosen in the settings: AppFontPref).
-    private class Type(val sans: androidx.compose.ui.text.font.FontFamily, display: androidx.compose.ui.text.font.FontFamily) {
+    private class Type(val sans: androidx.compose.ui.text.font.FontFamily, val display: androidx.compose.ui.text.font.FontFamily) {
         private val base = TextStyle(fontFamily = sans, color = Text)
         private val shown = TextStyle(fontFamily = display, color = Text)
         val largeTitle = shown.copy(fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold)
@@ -82,12 +82,11 @@ object Immersive {
         val caption = base.copy(fontSize = 12.sp, lineHeight = 16.sp, color = TextSecondary)
         val lyric = shown.copy(fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold)
     }
-    // The styles of the font in use, made again only when the font changes. Reading the font reads
-    // its setting: a screen drawn with these styles redraws when it changes.
     @Volatile private var type: Type? = null
     private fun type(): Type {
         val sans = ImmersiveSans
-        return type?.takeIf { it.sans === sans } ?: Type(sans, ImmersiveDisplay).also { type = it }
+        val display = ImmersiveDisplay
+        return type?.takeIf { it.sans === sans && it.display === display } ?: Type(sans, display).also { type = it }
     }
     val LargeTitle: TextStyle get() = type().largeTitle
     val Title: TextStyle get() = type().title

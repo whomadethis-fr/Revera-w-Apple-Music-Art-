@@ -40,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -143,12 +144,14 @@ fun ImmersiveSearchScreen(navController: NavController) {
         recents = loadRecents(context)
     }
 
-    // Re-tapping the Search tab focuses the field and scrolls to the top; no query is re-run.
+    // Re-tapping the Search tab focuses the field, selects any existing query so the next
+    // keystroke replaces it cleanly (without clearing current results), and scrolls to the top.
     val listState = rememberLazyListState()
     val fieldFocus = remember { FocusRequester() }
+    var selectAllToken by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         TabReselect.search.collect {
-            runCatching { fieldFocus.requestFocus() }
+            selectAllToken++
             if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
                 listState.animateScrollToItem(0)
             }
@@ -201,6 +204,7 @@ fun ImmersiveSearchScreen(navController: NavController) {
                             onSubmit = { vm.search(text) },
                             focusRequester = fieldFocus,
                             placeholder = stringResource(R.string.search_header_field_hint),
+                            selectAllToken = selectAllToken,
                             modifier = Modifier
                                 .weight(1f)
                                 .onFocusChanged { searchFocused = it.hasFocus },
@@ -265,6 +269,7 @@ fun ImmersiveSearchScreen(navController: NavController) {
                     loading = loading,
                     failed = failed,
                     onRetry = { vm.retry() },
+                    onPickFilter = { vm.filter = it },
                     currentSongId = vm.currentSongId.value,
                     playing = Graph.currentSongState.playingState.value,
                     onSong = { song -> recordRecent(song.toRecentItem()); playSong(song) },
@@ -436,6 +441,7 @@ private fun LazyListScope.searchResults(
     loading: Boolean,
     failed: Boolean,
     onRetry: () -> Unit,
+    onPickFilter: (SearchFilter) -> Unit,
     currentSongId: Int,
     playing: Boolean,
     onSong: (SongsModel) -> Unit,
@@ -447,14 +453,16 @@ private fun LazyListScope.searchResults(
     onProfile: (MediaCard) -> Unit,
 ) {
     val top = filter == SearchFilter.Top
-    val songs = if (top || filter == SearchFilter.Songs) data.songs else emptyList()
-    val artists = if (top || filter == SearchFilter.Artists) data.artists else emptyList()
-    val albums = if (top || filter == SearchFilter.Albums) data.albums else emptyList()
-    val playlists = if (top || filter == SearchFilter.Playlists) data.playlists else emptyList()
+    val ranked = com.music.spotui.ui.screens.SearchRanker.rank(text, data)
+    val songs = if (top || filter == SearchFilter.Songs) ranked.songs else emptyList()
+    val artists = if (top || filter == SearchFilter.Artists) ranked.artists else emptyList()
+    val albums = if (top || filter == SearchFilter.Albums) ranked.albums else emptyList()
+    val playlists = if (top || filter == SearchFilter.Playlists) ranked.playlists else emptyList()
     val podcasts = Features.PODCASTS && (top || filter == SearchFilter.Podcasts)
     val shows = if (podcasts) data.shows else emptyList()
     val episodes = if (podcasts) data.episodes else emptyList()
     val sectioned = top
+    val previewLimit = 5
 
     if (filter != SearchFilter.Profiles &&
         songs.isEmpty() && artists.isEmpty() && albums.isEmpty() && playlists.isEmpty() && shows.isEmpty() && episodes.isEmpty()
@@ -489,57 +497,106 @@ private fun LazyListScope.searchResults(
         return
     }
 
-    // The All response carries its best song as a promoted card.
-    if (top && songs.isNotEmpty()) {
+    // Intent-ranked Top Result: can be an Album/EP (e.g. "Scary Hours"), Artist, Song, or Playlist.
+    if (top && ranked.topResult != null) {
         item(key = "search:top-result") {
             TopResultCard(
-                song = songs.first(),
-                onPlay = { onSong(songs.first()) },
-                onMore = { onSongMore(songs.first()) },
+                result = ranked.topResult,
+                onSong = onSong,
+                onSongMore = onSongMore,
+                onAlbum = onAlbum,
+                onArtist = onArtist,
+                onPlaylist = onPlaylist,
             )
         }
     }
     fun title(res: Int): @Composable () -> String = { stringResource(res) }
-    section("songs", sectioned, title(R.string.assisted_curation_search_filter_songs), songs.size) { range ->
-        items(range.count(), key = { "song:${songs[range.first + it].id}:${range.first + it}" }) { n ->
-            val song = songs[range.first + n]
-            SongResultRow(song, currentSongId, playing, onClick = { onSong(song) }, onMore = { onSongMore(song) })
-            if (n < range.count() - 1) RowDivider()
+    val emitAlbums: LazyListScope.() -> Unit = {
+        val shown = if (sectioned) albums.take(previewLimit) else albums
+        section(
+            id = "albums",
+            titled = sectioned,
+            title = title(R.string.assisted_curation_search_filter_albums),
+            count = shown.size,
+            onSeeAll = if (sectioned && albums.size > previewLimit) ({ onPickFilter(SearchFilter.Albums) }) else null,
+        ) { range ->
+            items(range.count(), key = { "album:${shown[range.first + it].spotifyId}:${range.first + it}" }) { n ->
+                val album = shown[range.first + n]
+                val fallbackKind = stringResource(R.string.album)
+                ImmersiveListRow(
+                    title = album.name,
+                    subtitle = com.music.spotui.ui.screens.SearchRanker.albumMetaLine(album, fallbackKind),
+                    imageUrl = album.coverUri,
+                    round = false,
+                    onClick = { onAlbum(album) },
+                )
+                if (n < range.count() - 1) RowDivider()
+            }
         }
     }
-    section("artists", sectioned, title(R.string.assisted_curation_search_filter_artists), artists.size) { range ->
-        items(range.count(), key = { "artist:${artists[range.first + it].id}:${range.first + it}" }) { n ->
-            val artist = artists[range.first + n]
-            ImmersiveListRow(
-                title = artist.name,
-                subtitle = stringResource(R.string.artist_subtitle),
-                imageUrl = artist.coverUri,
-                round = true,
-                onClick = { onArtist(artist) },
-            )
-            if (n < range.count() - 1) RowDivider()
+    val emitSongs: LazyListScope.() -> Unit = {
+        val shown = if (sectioned) songs.take(previewLimit) else songs
+        section(
+            id = "songs",
+            titled = sectioned,
+            title = title(R.string.assisted_curation_search_filter_songs),
+            count = shown.size,
+            onSeeAll = if (sectioned && songs.size > previewLimit) ({ onPickFilter(SearchFilter.Songs) }) else null,
+        ) { range ->
+            items(range.count(), key = { "song:${shown[range.first + it].id}:${range.first + it}" }) { n ->
+                val song = shown[range.first + n]
+                SongResultRow(song, currentSongId, playing, onClick = { onSong(song) }, onMore = { onSongMore(song) })
+                if (n < range.count() - 1) RowDivider()
+            }
         }
     }
-    section("albums", sectioned, title(R.string.assisted_curation_search_filter_albums), albums.size) { range ->
-        items(range.count(), key = { "album:${albums[range.first + it].spotifyId}:${range.first + it}" }) { n ->
-            val album = albums[range.first + n]
-            ImmersiveListRow(
-                title = album.name,
-                subtitle = stringResource(R.string.album) + " • ${album.artists}",
-                imageUrl = album.coverUri,
-                round = false,
-                onClick = { onAlbum(album) },
-            )
-            if (n < range.count() - 1) RowDivider()
+    val emitArtists: LazyListScope.() -> Unit = {
+        val shown = if (sectioned) artists.take(previewLimit) else artists
+        section(
+            id = "artists",
+            titled = sectioned,
+            title = title(R.string.assisted_curation_search_filter_artists),
+            count = shown.size,
+            onSeeAll = if (sectioned && artists.size > previewLimit) ({ onPickFilter(SearchFilter.Artists) }) else null,
+        ) { range ->
+            items(range.count(), key = { "artist:${shown[range.first + it].id}:${range.first + it}" }) { n ->
+                val artist = shown[range.first + n]
+                ImmersiveListRow(
+                    title = artist.name,
+                    subtitle = stringResource(R.string.artist_subtitle),
+                    imageUrl = artist.coverUri,
+                    round = true,
+                    onClick = { onArtist(artist) },
+                )
+                if (n < range.count() - 1) RowDivider()
+            }
         }
     }
-    section("playlists", sectioned, title(R.string.assisted_curation_search_filter_playlists), playlists.size) { range ->
-        items(range.count(), key = { "playlist:${playlists[range.first + it].spotifyId}:${range.first + it}" }) { n ->
-            val playlist = playlists[range.first + n]
+
+    if (ranked.promoteAlbumsFirst) {
+        emitAlbums()
+        emitSongs()
+        emitArtists()
+    } else {
+        emitSongs()
+        emitAlbums()
+        emitArtists()
+    }
+
+    val shownPlaylists = if (sectioned) playlists.take(previewLimit) else playlists
+    section(
+        id = "playlists",
+        titled = sectioned,
+        title = title(R.string.assisted_curation_search_filter_playlists),
+        count = shownPlaylists.size,
+        onSeeAll = if (sectioned && playlists.size > previewLimit) ({ onPickFilter(SearchFilter.Playlists) }) else null,
+    ) { range ->
+        items(range.count(), key = { "playlist:${shownPlaylists[range.first + it].spotifyId}:${range.first + it}" }) { n ->
+            val playlist = shownPlaylists[range.first + n]
             ImmersiveListRow(
                 title = playlist.name,
                 subtitle = stringResource(R.string.assisted_curation_search_playlist) +
-                    (if (playlist.subtitle.isNotBlank()) " • ${playlist.subtitle}" else ""),
+                    (if (playlist.subtitle.isNotBlank()) " · ${playlist.subtitle}" else ""),
                 imageUrl = playlist.coverUri,
                 round = false,
                 onClick = { onPlaylist(playlist) },
@@ -553,7 +610,7 @@ private fun LazyListScope.searchResults(
             val show = shows[range.first + n]
             ImmersiveListRow(
                 title = show.name,
-                subtitle = stringResource(R.string.album_type_podcast) + (if (show.publisher.isNotBlank()) " • ${show.publisher}" else ""),
+                subtitle = stringResource(R.string.album_type_podcast) + (if (show.publisher.isNotBlank()) " · ${show.publisher}" else ""),
                 imageUrl = show.coverUri,
                 round = false,
                 onClick = { onShow(show) },
@@ -578,16 +635,38 @@ private fun LazyListScope.searchResults(
     }
 }
 
-/** A section's heading (when the page is sectioned) and its rows; nothing when it has none. */
+/** A section's heading (when the page is sectioned) with optional "See all" and its rows. */
 private fun LazyListScope.section(
     id: String,
     titled: Boolean,
     title: @Composable () -> String,
     count: Int,
+    onSeeAll: (() -> Unit)? = null,
     rows: LazyListScope.(IntRange) -> Unit,
 ) {
     if (count == 0) return
-    if (titled) item(key = "section:$id") { SectionHeader(title()) }
+    if (titled) item(key = "section:$id") {
+        if (onSeeAll != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Immersive.Gutter, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(text = title(), style = Immersive.Title, modifier = Modifier.weight(1f))
+                Text(
+                    text = stringResource(R.string.search_see_all),
+                    style = Immersive.Subhead.copy(color = Immersive.Accent, fontWeight = FontWeight.Medium),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onSeeAll)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        } else {
+            SectionHeader(title())
+        }
+    }
     rows(0 until count)
 }
 
@@ -614,9 +693,52 @@ private fun SongResultRow(
     }
 }
 
-/** The best song for the query, promoted: a big cover, the title, and Play / more. */
+/**
+ * Promoted Top Result card supporting Albums/EPs, Artists, Songs, and Playlists with Apple Music
+ * artwork prominence and clear metadata.
+ */
 @Composable
-private fun TopResultCard(song: SongsModel, onPlay: () -> Unit, onMore: () -> Unit) {
+private fun TopResultCard(
+    result: com.music.spotui.ui.screens.TopSearchResult,
+    onSong: (SongsModel) -> Unit,
+    onSongMore: (SongsModel) -> Unit,
+    onAlbum: (AlbumsModel) -> Unit,
+    onArtist: (ArtistsModel) -> Unit,
+    onPlaylist: (LibraryEntry) -> Unit,
+) {
+    val albumFallback = stringResource(R.string.album)
+    val coverUrl = when (result) {
+        is com.music.spotui.ui.screens.TopSearchResult.Album -> result.album.coverUri
+        is com.music.spotui.ui.screens.TopSearchResult.Artist -> result.artist.coverUri
+        is com.music.spotui.ui.screens.TopSearchResult.Song -> result.song.coverUri
+        is com.music.spotui.ui.screens.TopSearchResult.Playlist -> result.playlist.coverUri
+    }
+    val heading = when (result) {
+        is com.music.spotui.ui.screens.TopSearchResult.Album -> result.album.name
+        is com.music.spotui.ui.screens.TopSearchResult.Artist -> result.artist.name
+        is com.music.spotui.ui.screens.TopSearchResult.Song -> result.song.title
+        is com.music.spotui.ui.screens.TopSearchResult.Playlist -> result.playlist.name
+    }
+    val subtitle = when (result) {
+        is com.music.spotui.ui.screens.TopSearchResult.Album ->
+            com.music.spotui.ui.screens.SearchRanker.albumMetaLine(result.album, albumFallback)
+        is com.music.spotui.ui.screens.TopSearchResult.Artist -> stringResource(R.string.artist_subtitle)
+        is com.music.spotui.ui.screens.TopSearchResult.Song ->
+            stringResource(R.string.assisted_curation_search_song) + " · ${result.song.singer}"
+        is com.music.spotui.ui.screens.TopSearchResult.Playlist ->
+            stringResource(R.string.assisted_curation_search_playlist) +
+                (if (result.playlist.subtitle.isNotBlank()) " · ${result.playlist.subtitle}" else "")
+    }
+    val isArtist = result is com.music.spotui.ui.screens.TopSearchResult.Artist
+    val onOpen: () -> Unit = {
+        when (result) {
+            is com.music.spotui.ui.screens.TopSearchResult.Album -> onAlbum(result.album)
+            is com.music.spotui.ui.screens.TopSearchResult.Artist -> onArtist(result.artist)
+            is com.music.spotui.ui.screens.TopSearchResult.Song -> onSong(result.song)
+            is com.music.spotui.ui.screens.TopSearchResult.Playlist -> onPlaylist(result.playlist)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -627,24 +749,40 @@ private fun TopResultCard(song: SongsModel, onPlay: () -> Unit, onMore: () -> Un
         Spacer(Modifier.height(10.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.immersiveClickable(onClick = onPlay, onLongClick = onMore),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                .background(Immersive.Raised.copy(alpha = 0.72f))
+                .immersiveClickable(
+                    onClick = onOpen,
+                    onLongClick = if (result is com.music.spotui.ui.screens.TopSearchResult.Song) ({ onSongMore(result.song) }) else null,
+                )
+                .padding(12.dp),
         ) {
-            ImmersiveCover(song.coverUri, Modifier.size(72.dp), Immersive.CoverMedium)
+            ImmersiveCover(
+                url = coverUrl,
+                modifier = Modifier.size(80.dp),
+                shape = if (isArtist) CircleShape else Immersive.CoverMedium,
+            )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(text = song.title, style = Immersive.Headline, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(text = heading, style = Immersive.Headline, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))
-                Text(text = song.singer, style = Immersive.Subhead, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(text = subtitle, style = Immersive.Subhead, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            ImmersiveMoreButton(onClick = onMore, tint = Immersive.Text, iconSize = 24.dp)
+            if (result is com.music.spotui.ui.screens.TopSearchResult.Song) {
+                ImmersiveMoreButton(onClick = { onSongMore(result.song) }, tint = Immersive.Text, iconSize = 24.dp)
+            }
         }
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ImmersiveButton(
-                text = stringResource(R.string.immersive_shell_play),
-                onClick = onPlay,
-                icon = Icons.Rounded.PlayArrow,
-            )
+        if (result is com.music.spotui.ui.screens.TopSearchResult.Song) {
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ImmersiveButton(
+                    text = stringResource(R.string.immersive_shell_play),
+                    onClick = { onSong(result.song) },
+                    icon = Icons.Rounded.PlayArrow,
+                )
+            }
         }
     }
 }

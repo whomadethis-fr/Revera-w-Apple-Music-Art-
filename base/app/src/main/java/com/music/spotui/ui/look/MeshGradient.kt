@@ -128,7 +128,11 @@ fun MeshGradientBackground(
      */
     colorFadeMillis: Int = 1400,
 ) {
-    val reduceAnimation = rememberReduceMotion()
+    val context = LocalContext.current
+    val powerSave = remember(context) {
+        (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isPowerSaveMode == true
+    }
+    val reduceAnimation = rememberReduceMotion() || powerSave
 
     val tuned = (palette.colors.ifEmpty { FallbackColors } + FallbackColors)
         .take(4)
@@ -236,30 +240,54 @@ fun cyclingMeshPalette(palettes: List<MeshPalette>, stepMillis: Int = MESH_CYCLE
 }
 
 /**
+ * Thread-safe LRU cache of extracted artwork palettes keyed by image URL so navigating between
+ * screens, mini-player, and Now Playing never redundantly decodes or quantises the same cover.
+ */
+private val ArtworkPaletteCache = android.util.LruCache<String, MeshPalette>(96)
+
+/**
  * Loads the artwork with Glide (software bitmap, thumbnail-sized) and pulls a
- * 4-colour palette out of it. Recomputes when [imageUrl] changes.
+ * 4-colour palette out of it. Cached per [imageUrl] for battery and frame-time efficiency.
  */
 @Composable
 fun rememberArtworkColors(imageUrl: String?): MeshPalette {
     val context = LocalContext.current
     // Not reset when the url changes: the last cover's colours stay until the new ones are known,
     // so a song change goes straight from one palette to the next, not through the stock purple.
-    var palette by remember { mutableStateOf(MeshPalette(FallbackColors)) }
+    var palette by remember {
+        mutableStateOf(
+            imageUrl?.let { ArtworkPaletteCache.get(it) } ?: MeshPalette(FallbackColors),
+        )
+    }
 
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     DisposableEffect(imageUrl) {
-        if (imageUrl == null) palette = MeshPalette(FallbackColors)
+        if (imageUrl == null) {
+            palette = MeshPalette(FallbackColors)
+            return@DisposableEffect onDispose {}
+        }
+        val cached = ArtworkPaletteCache.get(imageUrl)
+        if (cached != null) {
+            palette = cached
+            return@DisposableEffect onDispose {}
+        }
         var job: kotlinx.coroutines.Job? = null
-        val target = if (imageUrl == null) null else loadArtwork(context, imageUrl) { bitmap ->
+        val target = loadArtwork(context, imageUrl) { bitmap ->
             // The quantising off the main thread (it held it ~160 ms at each song change), on a
             // small copy of its own: Glide may recycle its bitmap once the target is cleared.
             val small = Bitmap.createScaledBitmap(bitmap, PALETTE_PX, PALETTE_PX, true)
             job = scope.launch(kotlinx.coroutines.Dispatchers.Default) {
-                val colors = artworkMeshColors(small)
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { palette = MeshPalette(colors) }
+                val colors = try {
+                    artworkMeshColors(small)
+                } finally {
+                    if (small !== bitmap && !small.isRecycled) small.recycle()
+                }
+                val result = MeshPalette(colors)
+                ArtworkPaletteCache.put(imageUrl, result)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { palette = result }
             }
         }
-        onDispose { job?.cancel(); target?.let { Glide.with(context.applicationContext).clear(it) } }
+        onDispose { job?.cancel(); Glide.with(context.applicationContext).clear(target) }
     }
     return palette
 }

@@ -154,7 +154,11 @@ fun ThinSlider(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     dragging = true
-                    change((down.position.x / size.width).coerceIn(0f, 1f))
+                    com.music.spotui.di.Haptics.light()
+                    val initial = (down.position.x / size.width).coerceIn(0f, 1f)
+                    change(initial)
+                    var lastStep = (initial * 20f).toInt()
+                    var hitBoundary = initial <= 0.001f || initial >= 0.999f
 
                     while (true) {
                         val event = awaitPointerEvent()
@@ -164,12 +168,26 @@ fun ThinSlider(
                             break
                         }
                         if (pointer.positionChanged()) {
-                            change((pointer.position.x / size.width).coerceIn(0f, 1f))
+                            val next = (pointer.position.x / size.width).coerceIn(0f, 1f)
+                            val atEdge = next <= 0.001f || next >= 0.999f
+                            val step = (next * 20f).toInt()
+                            if (atEdge && !hitBoundary) {
+                                com.music.spotui.di.Haptics.boundary()
+                                hitBoundary = true
+                            } else if (!atEdge) {
+                                hitBoundary = false
+                                if (step != lastStep) {
+                                    com.music.spotui.di.Haptics.detent()
+                                }
+                            }
+                            lastStep = step
+                            change(next)
                             pointer.consume()
                         }
                     }
 
                     dragging = false
+                    com.music.spotui.di.Haptics.light()
                     finished?.invoke()
                 }
             },

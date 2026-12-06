@@ -133,12 +133,31 @@ fun SoloistSetupSheet(onDismiss: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.soloist_title),
-                        color = ink,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.soloist_title),
+                            color = ink,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFFFFB74D).copy(alpha = 0.20f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.soloist_experimental_badge),
+                                color = Color(0xFFFFB74D),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp,
+                            )
+                        }
+                    }
                     Text(
                         text = connectName,
                         color = accent,
@@ -151,6 +170,22 @@ fun SoloistSetupSheet(onDismiss: () -> Unit) {
                     active = state.active || state.playing,
                     loggedIn = state.loggedIn,
                     accent = accent,
+                )
+            }
+
+            // Honest experimental notice
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFFFFB74D).copy(alpha = 0.10f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.soloist_experimental_notice),
+                    color = ink.copy(alpha = 0.84f),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
                 )
             }
 

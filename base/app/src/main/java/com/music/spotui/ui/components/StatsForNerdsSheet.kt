@@ -114,9 +114,9 @@ internal object NerdStats {
             rows += c.getString(R.string.nerd_buffer) to c.getString(R.string.nerd_buffer_value, it / 1000.0)
         }
         rows += outputRows(c, null)
-        val note = s.expiresInDays?.let { "In-app Soloist lossless engine · build expires in $it days" }
-            ?: "In-app Soloist lossless engine"
-        return NerdSection("Spotify Lossless (Soloist)", rows, note)
+        val note = s.expiresInDays?.let { "Experimental Soloist engine (lossless depends on Spotify) · build expires in $it days" }
+            ?: "Experimental Soloist engine (lossless depends on Spotify)"
+        return NerdSection("Soloist (Experimental)", rows, note)
     }
 
     private fun exoSection(c: Context): NerdSection {

@@ -36,7 +36,19 @@ object PlayerSheet {
 
     /** The mini player's top edge in the window (px), where the player rises from and goes back to. */
     var miniTop by mutableFloatStateOf(0f)
+
+    /** Window bounds of the mini-player's artwork thumbnail for coordinated expand/shrink transitions. */
+    var miniArtBounds by mutableStateOf(androidx.compose.ui.geometry.Rect.Zero)
+
+    /** 0f when expanded, 1f when fully collapsed into the mini-player (updated during swipe-down). */
+    var dismissProgress by mutableFloatStateOf(1f)
 }
+
+/**
+ * How far the expanded player is being swiped down toward the mini-player (0f open .. 1f dismissed).
+ * Read in draw lambdas to smoothly fade background & controls ahead of the shrinking artwork.
+ */
+val LocalPlayerDismissProgress = androidx.compose.runtime.staticCompositionLocalOf<() -> Float> { { 0f } }
 
 /**
  * How far the player's content has come in while it opens (0 .. 1), read in draw lambdas: the

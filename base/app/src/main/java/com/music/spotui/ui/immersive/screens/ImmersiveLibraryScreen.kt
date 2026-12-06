@@ -207,13 +207,15 @@ fun ImmersiveLibraryScreen(navController: NavController) {
     val myId = ProfileCache.name?.let { ProfileCache.id }
     val artistSort = LibraryOrder.sort
     val (shownEntries, shownArtists) = remember(kind, allEntries, followedArtists, followedShows, searchQuery, myId, artistSort, podcastsShown) {
+        val dedupEntries = allEntries.distinctBy { LibraryOrder.key(it) }
+        val dedupArtists = followedArtists.distinctBy { it.id.ifBlank { it.name.lowercase() } }
         val (byKind, artists) = LibraryChips.apply(
-            kind, allEntries, LibraryOrder.arrangeArtists(followedArtists, artistSort), LIBRARY_SONG_IDS, myId, followedShows,
+            kind, dedupEntries, LibraryOrder.arrangeArtists(dedupArtists, artistSort), LIBRARY_SONG_IDS, myId, followedShows,
             setOf(Api.HomeCache.EPISODES_ID, Api.HomeCache.NEW_EPISODES_ID), podcastsShown,
         )
         if (searchQuery.isBlank()) byKind to artists
         else byKind.filter {
-            it.name.contains(searchQuery, ignoreCase = true) || it.subtitle.contains(searchQuery, ignoreCase = true)
+            it.name.contains(searchQuery, ignoreCase = true) || it.subtitle.contains(searchQuery, ignoreCase = true) || it.artists.contains(searchQuery, ignoreCase = true)
         } to artists.filter { it.name.contains(searchQuery, ignoreCase = true) }
     }
     // Only the whole library, unfiltered, can be put in a new order.

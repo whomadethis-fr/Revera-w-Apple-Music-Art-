@@ -1077,6 +1077,14 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
     val rotation = com.music.spotui.data.preferences.OrientationPref.mode
     val language = remember { com.music.spotui.data.AppLanguage.current(ctx) }
     val auto = stringResource(R.string.language_auto)
+    var showTypography by remember { mutableStateOf(false) }
+    var showLiquidGlass by remember { mutableStateOf(false) }
+    if (showTypography) {
+        com.music.spotui.ui.components.TypographySettingsSheet(onDismiss = { showTypography = false })
+    }
+    if (showLiquidGlass) {
+        com.music.spotui.ui.components.LiquidGlassSheet(onDismiss = { showLiquidGlass = false })
+    }
     ImmersivePage(title = stringResource(R.string.settings_section_display), onBack = back) {
         immersiveGroup("look") {
             row {
@@ -1109,6 +1117,31 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                     onChecked = { com.music.spotui.data.preferences.DynamicColorPref.set(ctx, it) }, detail = stringResource(R.string.settings_dynamic_color_detail))
             }
             row {
+                val hFont = com.music.spotui.data.preferences.TypographyPref.headerFont
+                val bFont = com.music.spotui.data.preferences.TypographyPref.bodyFont
+                val typoValue = if (hFont == bFont) {
+                    stringResource(
+                        when (hFont) {
+                            com.music.spotui.data.preferences.ReveraFont.DEFAULT -> R.string.typo_font_default
+                            com.music.spotui.data.preferences.ReveraFont.APPLE_SERIF -> R.string.typo_font_apple_serif
+                            com.music.spotui.data.preferences.ReveraFont.CLEAN_SANS -> R.string.typo_font_clean_sans
+                            com.music.spotui.data.preferences.ReveraFont.CLASSIC_SERIF -> R.string.typo_font_classic_serif
+                            com.music.spotui.data.preferences.ReveraFont.MONOSPACE -> R.string.typo_font_mono
+                            com.music.spotui.data.preferences.ReveraFont.SYSTEM -> R.string.typo_font_system
+                        },
+                    )
+                } else {
+                    stringResource(R.string.lg_preset_custom)
+                }
+                ImmersiveGroupRow(
+                    title = stringResource(R.string.typo_title),
+                    detail = stringResource(R.string.typo_subtitle),
+                    value = typoValue,
+                    chevron = true,
+                    onClick = { showTypography = true },
+                )
+            }
+            row {
                 ImmersiveSwitchRow(stringResource(R.string.settings_system_font_title), checked = com.music.spotui.data.preferences.AppFontPref.system,
                     onChecked = { com.music.spotui.data.preferences.AppFontPref.set(ctx, it) }, detail = stringResource(R.string.settings_system_font_detail))
             }
@@ -1117,18 +1150,29 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
             if (look == com.music.spotui.data.preferences.Look.IMMERSIVE) row {
                 val glass = com.music.spotui.ui.immersive.shell.liquidGlassAvailability()
                 val unsupported = glass == com.music.spotui.ui.immersive.shell.LiquidGlassAvailability.UNSUPPORTED
-                ImmersiveSwitchRow(
-                    stringResource(R.string.settings_liquid_glass_title),
-                    checked = com.music.spotui.data.preferences.LiquidGlassPref.on && !unsupported,
-                    enabled = !unsupported,
-                    onChecked = { com.music.spotui.data.preferences.LiquidGlassPref.set(ctx, it) },
+                val lgValue = when {
+                    unsupported || !com.music.spotui.data.preferences.LiquidGlassPref.on -> stringResource(R.string.lg_status_off)
+                    else -> stringResource(
+                        when (com.music.spotui.data.preferences.LiquidGlassPref.preset) {
+                            com.music.spotui.data.preferences.LiquidGlassPreset.LIGHTWEIGHT -> R.string.lg_preset_lightweight
+                            com.music.spotui.data.preferences.LiquidGlassPreset.BALANCED -> R.string.lg_preset_balanced
+                            com.music.spotui.data.preferences.LiquidGlassPreset.FULL -> R.string.lg_preset_full
+                            com.music.spotui.data.preferences.LiquidGlassPreset.CUSTOM -> R.string.lg_preset_custom
+                        },
+                    )
+                }
+                ImmersiveGroupRow(
+                    title = stringResource(R.string.settings_liquid_glass_title),
                     detail = stringResource(
                         when (glass) {
                             com.music.spotui.ui.immersive.shell.LiquidGlassAvailability.UNSUPPORTED -> R.string.settings_liquid_glass_unsupported
                             com.music.spotui.ui.immersive.shell.LiquidGlassAvailability.REDUCED -> R.string.settings_liquid_glass_reduced
-                            com.music.spotui.ui.immersive.shell.LiquidGlassAvailability.AVAILABLE -> R.string.settings_liquid_glass_detail
+                            com.music.spotui.ui.immersive.shell.LiquidGlassAvailability.AVAILABLE -> R.string.lg_row_detail
                         },
                     ),
+                    value = lgValue,
+                    chevron = true,
+                    onClick = { showLiquidGlass = true },
                 )
             }
             row {

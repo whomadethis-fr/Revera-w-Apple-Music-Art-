@@ -434,7 +434,7 @@ internal fun CurrentLyricLine(
                     Modifier
                 },
             ),
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = Alignment.BottomStart,
     ) {
         val previewMaxLines = com.music.spotui.data.preferences.PlayerLyricsPreviewLinesPref.lines
         val lyricStyle = TextStyle(fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
@@ -855,6 +855,7 @@ internal fun CircleGlyph(
     contentDescription: String,
     onClick: () -> Unit,
     active: Boolean = false,
+    haptic: Boolean = true,
 ) {
     val discAlpha by animateFloatAsState(
         targetValue = if (active) 0.40f else 0.24f,
@@ -869,7 +870,7 @@ internal fun CircleGlyph(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
-                Haptics.click()
+                if (haptic) Haptics.light()
                 onClick()
             },
         contentAlignment = Alignment.Center,
@@ -977,7 +978,7 @@ private fun TransportGlyph(
                 interactionSource = interactionSource,
                 indication = null,
             ) {
-                Haptics.click()
+                Haptics.medium()
                 scope.launch {
                     if (kickDirection != 0) {
                         launch {
@@ -1101,7 +1102,7 @@ private fun PillSegment(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
-                Haptics.click()
+                Haptics.toggle(!highlighted)
                 onClick()
             }
             .semantics { this.contentDescription = contentDescription },
@@ -1147,7 +1148,7 @@ private fun BottomGlyph(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
-                Haptics.click()
+                Haptics.toggle(!highlighted)
                 onClick()
             }
             .semantics { this.contentDescription = contentDescription },

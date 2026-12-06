@@ -229,6 +229,7 @@ fun rememberImmersivePlayer(navController: NavController): ImmersivePlayerBridge
             cycleRepeat = { SongPlayer.cycleRepeat() },
             toggleLike = {
                 val on = !com.music.spotui.radio.RadioPlayer.likedOr(vm.likeState.value)
+                com.music.spotui.di.Haptics.favorite(on)
                 vm.updateLikeState(on)
                 if (on && !com.music.spotui.di.YtmRuntime.chosen && com.music.spotui.radio.RadioPlayer.current() == null)
                     Toast.makeText(context, context.getString(R.string.immersive_player_added_to_liked), Toast.LENGTH_SHORT).show()

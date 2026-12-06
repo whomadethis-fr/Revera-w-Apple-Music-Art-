@@ -875,12 +875,12 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        if (motion != null) Brush.verticalGradient(listOf(com.music.spotui.ui.theme.AppBackground, com.music.spotui.ui.theme.AppBackground))
+                        if (p.type == "album" || motion != null) Brush.verticalGradient(listOf(Color.Black, Color.Black))
                         else Brush.verticalGradient(listOf(headerTint(tint, 0.25f), com.music.spotui.ui.theme.PageFade)),
                     )
                     .then(if (motion != null) Modifier else Modifier.statusBarsPadding())
             ) {
-                if (motion != null) com.music.spotui.ui.components.AlbumMotionHero(motion, p.coverUri, com.music.spotui.ui.theme.AppBackground) {
+                if (motion != null) com.music.spotui.ui.components.AlbumMotionHero(motion, p.coverUri, Color.Black) {
                     Box(Modifier.statusBarsPadding()) { backButton() }
                 } else backButton()
                 // The cover: two thirds of the width as on phones, but never more than 40 % of the

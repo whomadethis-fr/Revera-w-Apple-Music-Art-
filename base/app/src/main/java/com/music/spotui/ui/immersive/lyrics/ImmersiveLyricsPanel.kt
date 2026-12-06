@@ -128,9 +128,15 @@ import kotlin.math.abs
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.Layout
@@ -216,7 +222,7 @@ fun ImmersiveLyricsPanel(
                     val canRomanize = current.lyrics.hasRomanization
                     val canTranslate = !LyricsViewModel.sameLanguage(current.sourceLanguage, target)
                     val showTranslateButton = com.music.spotui.data.preferences.LyricsTranslateButtonPref.on && (canTranslate || current.showTranslation)
-                    val controlsVisible = !selecting && (onExpand != null || canRomanize || showTranslateButton)
+                    val controlsVisible = !selecting
                     // Other lyrics for the same song (the line-timed ones shown first, then the
                     // word-timed ones): each has its own list, opened on the line being sung, and the
                     // new one fades in over the old. Reported: the lines jumped when the words came,
@@ -233,11 +239,10 @@ fun ImmersiveLyricsPanel(
                             contentPadding, vm,
                             translations = current.translations.takeIf { live && current.showTranslation },
                             romanizing = LyricsRomanizationPref.on && shown.hasRomanization,
+                            karaokeMode = false,
                         )
                     }
-                    // Expand the panel, then romanization when present and the Classic screen's translation,
-                    // with its language setting and its service: the lyrics are only sent when it is
-                    // tapped. Not offered for a song already in that language.
+                    // Expand the panel, romanization, and translation controls.
                     if (controlsVisible) {
                         val layoutDirection = LocalLayoutDirection.current
                         Column(
@@ -465,6 +470,8 @@ private fun LyricsList(
     translations: List<String>? = null,
     /** Shows the lines' romanization under them. */
     romanizing: Boolean = false,
+    /** Full Karaoke presentation: prominent centered typography and active-line focus. */
+    karaokeMode: Boolean = false,
 ) {
     // Lines picked to share (see ImmersiveLyricsPanel): taps select, the follow waits.
     val selecting by vm.selecting.collectAsState()
@@ -646,6 +653,7 @@ private fun LyricsList(
                 translation = translations?.getOrNull(row.sourceIndex)?.trim()?.takeIf { it.isNotEmpty() && !it.equals(row.text.trim(), ignoreCase = true) },
                 romanizing = romanizing,
                 duet = duet,
+                karaokeMode = karaokeMode,
                 onNote = notes[index]?.let { n -> { noteOpen = n } },
                 // A line Genius explains opens its note; any other starts picking lines to share.
                 onHold = if (selecting) null else notes[index]?.let { n ->
@@ -665,6 +673,7 @@ private fun LyricsList(
                 }) else null,
                 onSeek = { timeMs ->
                     if (selecting) return@PanelRow
+                    com.music.spotui.di.Haptics.light()
                     SongPlayer.logLyricJump(timeMs)
                     head.announceJump()
                     SongPlayer.seekTo(timeMs)
@@ -698,6 +707,8 @@ private fun PanelRow(
     romanizing: Boolean,
     /** The song has two singers: see [endLane]. */
     duet: Boolean,
+    /** Full Karaoke Mode presentation. */
+    karaokeMode: Boolean = false,
     /** Opens the Genius note on this line; null when Genius has none. */
     onNote: (() -> Unit)?,
     onHold: (() -> Unit)?,
@@ -751,10 +762,17 @@ private fun PanelRow(
     }
 
     val appearance = com.music.spotui.ui.components.rememberLyricsAppearance()
+    val karaokeBoost = if (karaokeMode) 1.18f else 1f
     val baseStyle = if (synced) Immersive.Lyric else Immersive.Lyric.copy(fontSize = 26.sp, lineHeight = 33.sp)
-    val style = baseStyle.copy(fontSize = baseStyle.fontSize * appearance.scale, lineHeight = baseStyle.lineHeight * appearance.scale)
+    val style = baseStyle.copy(
+        fontSize = baseStyle.fontSize * appearance.scale * karaokeBoost,
+        lineHeight = baseStyle.lineHeight * appearance.scale * karaokeBoost,
+    )
     val lane = endLane(row, duet)
-    val lineStyle = remember(style, row.text, lane) { voiceStyle(style, row.text, lane) }
+    val lineStyle = remember(style, row.text, lane, karaokeMode) {
+        val base = voiceStyle(style, row.text, lane)
+        if (karaokeMode && lane == null) base.copy(textAlign = TextAlign.Center) else base
+    }
     // The stack sits fractionally back and the playing line comes forward to meet you. Rows
     // behind the one being scrolled to are the ones that fan out; the ones it is moving away
     // from arrive together.
@@ -770,8 +788,8 @@ private fun PanelRow(
     val scale = animateFloatAsState(
         targetValue = when {
             pressed -> PRESSED_SCALE
-            isActive || !synced -> 1f
-            else -> INACTIVE_SCALE
+            isActive || !synced -> if (karaokeMode && isActive) 1.04f else 1f
+            else -> if (karaokeMode) INACTIVE_SCALE * 0.96f else INACTIVE_SCALE
         },
         animationSpec = tween(
             durationMillis = if (pressed) 120 else LYRIC_SETTLE_MS,
@@ -781,7 +799,7 @@ private fun PanelRow(
     )
     // The bloom on the line being sung fades in and out with the line rather than switching.
     val glow by animateFloatAsState(
-        targetValue = if (isActive && glowing) GLOW_ALPHA else 0f,
+        targetValue = if (isActive && glowing) (if (karaokeMode) GLOW_ALPHA * 1.35f else GLOW_ALPHA) else 0f,
         animationSpec = tween(durationMillis = 420),
         label = "lyricGlow",
     )
@@ -794,10 +812,16 @@ private fun PanelRow(
         .graphicsLayer {
             scaleX = scale.value
             scaleY = scale.value
-            // Anchored to the left edge (the right one for the second singer), so the words don't
-            // slide sideways under the highlight.
-            transformOrigin = TransformOrigin(if (lane == true) 1f else 0f, 0.5f)
-            alpha = lineAlpha.value
+            // Anchored to center in Karaoke Mode, or to the singer's edge in standard view.
+            transformOrigin = TransformOrigin(
+                when {
+                    karaokeMode && lane == null -> 0.5f
+                    lane == true -> 1f
+                    else -> 0f
+                },
+                0.5f,
+            )
+            alpha = if (karaokeMode && !isActive && !browsing && !selected) (lineAlpha.value * 0.85f) else lineAlpha.value
             // Held back against the list's own movement: the list has already taken this row
             // part of the way, so giving back what it has not earned yet is what leaves it
             // trailing. Rows with nothing to catch up on never read the clock at all.
@@ -1322,3 +1346,5 @@ private fun LyricsSkeleton(modifier: Modifier = Modifier) {
 
 /** The part of the window left under the last line of synced lyrics (see the list's padding). */
 private const val LAST_LINE_ROOM = 0.35f
+
+

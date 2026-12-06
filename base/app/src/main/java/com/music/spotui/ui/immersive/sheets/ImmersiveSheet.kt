@@ -11,7 +11,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import com.music.spotui.ui.immersive.shell.immersiveGlassSurface
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -160,8 +162,41 @@ fun ImmersiveSheet(
             LocalImmersiveSheetTint provides tint,
             LocalOverscrollFactory provides rememberImmersiveOverscrollFactory(),
         ) {
-            Box(modifier.fillMaxWidth().clip(ImmersiveSheetShape)) {
-                Box(Modifier.matchParentSize().background(tint.background)) {
+            val reduceMotion = rememberReduceMotion()
+            val liquidActive = com.music.spotui.data.preferences.LiquidGlassPref.on &&
+                com.music.spotui.ui.immersive.shell.LocalImmersiveBackdrop.current != null
+            val entrance = remember { androidx.compose.animation.core.Animatable(if (reduceMotion) 1f else 0.96f) }
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                if (!reduceMotion) {
+                    entrance.animateTo(
+                        1f,
+                        androidx.compose.animation.core.spring(
+                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                        ),
+                    )
+                }
+            }
+            val glassSurfaceMod = if (liquidActive) {
+                Modifier.immersiveGlassSurface(ImmersiveSheetShape)
+            } else {
+                Modifier
+                    .clip(ImmersiveSheetShape)
+                    .background(tint.background.copy(alpha = 0.94f))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.12f), ImmersiveSheetShape)
+            }
+            Box(
+                modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        val s = entrance.value
+                        scaleX = s
+                        scaleY = s
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+                    }
+                    .then(glassSurfaceMod),
+            ) {
+                Box(Modifier.matchParentSize()) {
                     if (canBlur && !imageUrl.isNullOrBlank()) {
                         GlideImage(
                             model = spotifyImageUrl(imageUrl) ?: imageUrl,
@@ -170,18 +205,21 @@ fun ImmersiveSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .fillMaxHeight(WASH_FRACTION)
-                                // Overscaled so the blur's clamped edges never reach a visible one.
-                                .graphicsLayer { scaleX = 1.4f; scaleY = 1.4f }
+                                .graphicsLayer {
+                                    scaleX = 1.4f
+                                    scaleY = 1.4f
+                                    alpha = if (liquidActive) 0.32f else 0.72f
+                                }
                                 .blur(72.dp, BlurredEdgeTreatment.Unbounded),
                         )
                     }
                     Box(
                         Modifier.fillMaxSize().background(
                             Brush.verticalGradient(
-                                0f to tint.background.copy(alpha = 0.40f),
-                                0.20f to tint.background.copy(alpha = 0.55f),
-                                0.55f to tint.background.copy(alpha = 0.85f),
-                                WASH_FRACTION to tint.background,
+                                0f to tint.background.copy(alpha = if (liquidActive) 0.18f else 0.40f),
+                                0.25f to tint.background.copy(alpha = if (liquidActive) 0.30f else 0.58f),
+                                0.60f to tint.background.copy(alpha = if (liquidActive) 0.44f else 0.85f),
+                                WASH_FRACTION to tint.background.copy(alpha = if (liquidActive) 0.56f else 0.96f),
                             ),
                         ),
                     )

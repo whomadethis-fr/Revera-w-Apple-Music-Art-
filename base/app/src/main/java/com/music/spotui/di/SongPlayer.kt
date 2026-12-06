@@ -3265,6 +3265,70 @@ object SongPlayer {
             }
         }
     }
+    /**
+     * Suspending variant of [setSaved] that returns true if the Spotify write succeeded (or was
+     * queued offline) and false if Spotify rejected the request (after rolling back local state).
+     */
+    suspend fun setSavedAwait(uri: String, on: Boolean): Boolean {
+        if (uri.startsWith("ytmusic:")) {
+            return try {
+                if (uri.startsWith("ytmusic:track:")) {
+                    val rating = if (on) app.myspoti.ytmusic.YtmActions.Rating.LIKE else app.myspoti.ytmusic.YtmActions.Rating.INDIFFERENT
+                    YtmRuntime.account.actions.rate(uri, rating)
+                    onYtmRating(uri, rating)
+                } else {
+                    YtmRuntime.account.home.act(uri, if (on) app.myspoti.ytmusic.YtmHome.Action.SAVE else app.myspoti.ytmusic.YtmHome.Action.UNSAVE)
+                }
+                true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.library_change_failed, android.widget.Toast.LENGTH_SHORT).show()
+                false
+            }
+        }
+        intentUri = uri
+        intentValue = on
+        intentUntil = SystemClock.elapsedRealtime() + 3000
+        onLibraryItem(uri, on)
+        val track = uri.startsWith(SPOTIFY_TRACK_PREFIX)
+        if (track) likedTaps.tryEmit(trackIdOf(uri) to on)
+        val write = libraryWrites.incrementAndGet()
+        if (!com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) {
+            com.music.spotui.data.LibraryOutbox.put(uri, on)
+            return true
+        }
+        val listEdit = if (!track && !on) com.music.spotui.data.api.LibraryEdits.Remove(uri).also(com.music.spotui.data.api.LibraryEdits::begin) else null
+        if (!track && on) com.music.spotui.data.api.LibraryEdits.dropRemovals(uri)
+        return libraryLock.withLock {
+            try {
+                writeLibrary(uri, on)
+                AppLog.d("library: $uri ${if (on) "saved" else "removed"} on Spotify")
+                if (track) likedChanges.value++
+                listEdit?.let(com.music.spotui.data.api.LibraryEdits::confirm)
+                if (!track && on) com.music.spotui.data.api.LibraryEdits.reloadSoon()
+                true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                listEdit?.let(com.music.spotui.data.api.LibraryEdits::cancel)
+                throw e
+            } catch (it: Throwable) {
+                listEdit?.let(com.music.spotui.data.api.LibraryEdits::cancel)
+                Log.w(TAG, "library change failed: ${it.message}")
+                if (it is java.io.IOException && !com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) {
+                    com.music.spotui.data.LibraryOutbox.put(uri, on)
+                    return@withLock true
+                }
+                if (write == libraryWrites.get()) {
+                    intentUntil = 0
+                    onLibraryItem(uri, !on)
+                    if (track) likedTaps.tryEmit(trackIdOf(uri) to !on)
+                    android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.library_change_failed, android.widget.Toast.LENGTH_SHORT).show()
+                }
+                false
+            }
+        }
+    }
+
     private val libraryLock = kotlinx.coroutines.sync.Mutex()
     private val libraryWrites = java.util.concurrent.atomic.AtomicInteger()
 
@@ -3603,11 +3667,37 @@ object SongPlayer {
                 main.removeCallbacks(endOfTrackWatch); main.post(endOfTrackWatch)
             }
             else -> {
-                _sleepEndsAt.value = SystemClock.elapsedRealtime() + minutes * 60_000L
-                main.postDelayed(sleepRunnable, minutes * 60_000L)
-                main.postDelayed(sleepFadeRunnable, (minutes * 60_000L - SLEEP_FADE_MS).coerceAtLeast(0L))
+                val ms = minutes.coerceIn(1, 300) * 60_000L
+                scheduleSleepDurationMs(ms)
             }
         }
+    }
+
+    /** Extends an active timed sleep timer by [extraMinutes], or starts one if not running. */
+    fun extendSleepTimer(extraMinutes: Int) {
+        val current = _sleepEndsAt.value
+        val now = SystemClock.elapsedRealtime()
+        val remaining = if (current != null && current > now) current - now else 0L
+        val nextMs = (remaining + extraMinutes.coerceAtLeast(1) * 60_000L).coerceAtMost(300 * 60_000L)
+        main.removeCallbacks(sleepRunnable)
+        main.removeCallbacks(sleepFadeRunnable)
+        main.removeCallbacks(endOfTrackWatch)
+        sleepFade?.cancel(); sleepFade = null
+        sleepTrackId = null
+        scheduleSleepDurationMs(nextMs)
+    }
+
+    /** Returns remaining milliseconds (> 0) for a timed timer, -1L for end-of-track, or null when off. */
+    fun sleepRemainingMs(): Long? {
+        val ends = _sleepEndsAt.value ?: return null
+        if (ends < 0L) return -1L
+        return (ends - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+    }
+
+    private fun scheduleSleepDurationMs(ms: Long) {
+        _sleepEndsAt.value = SystemClock.elapsedRealtime() + ms
+        main.postDelayed(sleepRunnable, ms)
+        main.postDelayed(sleepFadeRunnable, (ms - SLEEP_FADE_MS).coerceAtLeast(0L))
     }
 
     /**
@@ -3623,8 +3713,32 @@ object SongPlayer {
                 fadeLocalOut(SLEEP_FADE_MS)
                 return@launch
             }
+            if (com.music.spotui.soloist.SoloistAudio.isOutputPlaying) {
+                fadeSoloistOut(SLEEP_FADE_MS)
+                return@launch
+            }
             runCatching { api.player.pauseSlowly(SLEEP_FADE_MS) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             if (playing) { _sleepEndsAt.value = null; pauseSilently(send = false) }
+        }
+    }
+
+    private suspend fun fadeSoloistOut(ms: Long) {
+        val startedAt = SystemClock.elapsedRealtime()
+        try {
+            while (true) {
+                if (!isPlaying()) return
+                val t = ((SystemClock.elapsedRealtime() - startedAt).toFloat() / ms).coerceIn(0f, 1f)
+                if (t >= 1f) break
+                com.music.spotui.soloist.SoloistAudio.setGain(Math.pow(10.0, -2.0 * t).toFloat())
+                kotlinx.coroutines.delay(250L)
+            }
+            _sleepEndsAt.value = null
+            pauseSilently()
+            kotlinx.coroutines.delay(300)
+        } finally {
+            withContext(kotlinx.coroutines.NonCancellable) {
+                com.music.spotui.soloist.SoloistAudio.setGain(1f)
+            }
         }
     }
 

@@ -1,0 +1,373 @@
+/*
+ * Adapted from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
+ * app/src/main/java/com/music/bitchord/ui/components/IosMenu.kt.
+ * Adapted for Revera / Myspoti, 2026.
+ */
+package com.music.spotui.ui.immersive.sheets
+
+import android.os.Build
+import android.view.WindowManager
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
+import com.bumptech.glide.integration.compose.GlideImage
+import com.music.spotui.ui.components.spotifyImageUrl
+import com.music.spotui.ui.immersive.Immersive
+import com.music.spotui.ui.immersive.components.immersiveClickable
+import com.music.spotui.ui.look.rememberReduceMotion
+
+private val PopoverShape = RoundedCornerShape(26.dp)
+private val PopoverWidth = 256.dp
+
+/**
+ * BitChord / Apple Music floating frosted-glass three-dot menu popover.
+ *
+ * Floats right-aligned over the player or page (leaving the cover & controls visible on the left),
+ * grows out of its corner on a critically damped spring (stiffness 600), and tints softly with the
+ * song's blurred artwork behind a translucent hairline-rimmed slab.
+ */
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+fun ImmersivePopoverMenu(
+    onDismiss: () -> Unit,
+    coverUrl: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val tint = rememberImmersiveSheetTint(coverUrl)
+    val reduceMotion = rememberReduceMotion()
+    val canBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.82f).dp
+    val progress = remember { Animatable(if (reduceMotion) 1f else 0f) }
+
+    LaunchedEffect(Unit) {
+        com.music.spotui.di.Haptics.light()
+        if (!reduceMotion) {
+            progress.animateTo(
+                1f,
+                spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = 600f,
+                ),
+            )
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.let { w ->
+                w.setDimAmount(0f)
+                w.setWindowAnimations(0)
+                w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            }
+        }
+
+        CompositionLocalProvider(LocalImmersiveSheetTint provides tint) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) }
+                    .background(Color.Black.copy(alpha = 0.28f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss,
+                    )
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(end = 14.dp, top = 12.dp, bottom = 14.dp),
+                contentAlignment = Alignment.BottomEnd,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(PopoverWidth)
+                        .heightIn(max = maxHeight)
+                        .graphicsLayer {
+                            val p = progress.value
+                            alpha = (p * 2.4f).coerceIn(0f, 1f)
+                            if (!reduceMotion) {
+                                transformOrigin = TransformOrigin(1f, 0.88f)
+                                val scale = 0.36f + 0.64f * p
+                                scaleX = scale
+                                scaleY = scale
+                            }
+                            compositingStrategy = CompositingStrategy.Offscreen
+                        }
+                        .shadow(
+                            elevation = 24.dp,
+                            shape = PopoverShape,
+                            ambientColor = Color.Black.copy(alpha = 0.40f),
+                            spotColor = Color.Black.copy(alpha = 0.40f),
+                        )
+                        .clip(PopoverShape)
+                        .background(tint.background.copy(alpha = 0.72f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                ) {
+                    // Soft blurred artwork frost behind the menu rows (BitChord translucent slab).
+                    Box(Modifier.matchParentSize()) {
+                        if (canBlur && !coverUrl.isNullOrBlank()) {
+                            GlideImage(
+                                model = spotifyImageUrl(coverUrl) ?: coverUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = 1.45f
+                                        scaleY = 1.45f
+                                        alpha = 0.52f
+                                    }
+                                    .blur(56.dp, BlurredEdgeTreatment.Unbounded),
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        0f to Color(0xFF1A1A1E).copy(alpha = 0.56f),
+                                        0.5f to Color(0xFF16161A).copy(alpha = 0.70f),
+                                        1f to Color(0xFF121216).copy(alpha = 0.80f),
+                                    ),
+                                ),
+                        )
+                    }
+
+                    // Menu rows with crisp glass rim.
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(0.75.dp, Color.White.copy(alpha = 0.14f), PopoverShape)
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 8.dp),
+                        content = content,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** The 3-column tile row across the top of a BitChord popover menu (Like · Dislike · Share). */
+@Composable
+fun ImmersivePopoverQuickActions(content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(66.dp)
+            .padding(horizontal = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+/** One quick-action tile inside [ImmersivePopoverQuickActions]: icon above a compact label. */
+@Composable
+fun RowScope.ImmersivePopoverQuickAction(
+    icon: ImageVector,
+    label: String,
+    tint: Color? = null,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val alpha = if (enabled) 1f else 0.38f
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(14.dp))
+            .immersiveClickable(onClick = onClick, enabled = enabled, pressedScale = 0.94f)
+            .padding(vertical = 8.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = (tint ?: Color.White).copy(alpha = alpha),
+            modifier = Modifier.size(21.dp),
+        )
+        Text(
+            text = label,
+            style = Immersive.Caption.copy(
+                color = (tint ?: Color.White.copy(alpha = 0.86f)).copy(alpha = alpha),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/** Hairline separator between logical groups in [ImmersivePopoverMenu]. */
+@Composable
+fun ImmersivePopoverSeparator() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(15.dp)
+            .padding(horizontal = 18.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.75.dp)
+                .background(Color.White.copy(alpha = 0.11f)),
+        )
+    }
+}
+
+/**
+ * One action line inside [ImmersivePopoverMenu]: crisp 20 dp icon on the left, 15.5 sp label
+ * (and optional muted subtitle underneath, e.g. album or artist name, matching BitChord).
+ */
+@Composable
+fun ImmersivePopoverRow(
+    icon: ImageVector?,
+    label: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    value: String? = null,
+    tint: Color? = null,
+    enabled: Boolean = true,
+    leading: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val alpha = if (enabled) 1f else 0.38f
+    val accent = LocalImmersiveSheetTint.current.accent
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .immersiveClickable(
+                onClick = {
+                    com.music.spotui.di.Haptics.light()
+                    onClick()
+                },
+                enabled = enabled,
+                pressedScale = 0.97f,
+            )
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+            when {
+                leading != null -> leading()
+                icon != null -> Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = (tint ?: Color.White.copy(alpha = 0.92f)).copy(alpha = alpha),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        Spacer(Modifier.width(13.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = Immersive.Body.copy(
+                    color = Color.White.copy(alpha = 0.94f * alpha),
+                    fontSize = 15.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.Normal,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = Immersive.Caption.copy(
+                        color = Color.White.copy(alpha = 0.56f * alpha),
+                        fontSize = 12.5.sp,
+                        lineHeight = 16.sp,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (!value.isNullOrBlank()) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = value,
+                style = Immersive.Caption.copy(
+                    color = accent.copy(alpha = alpha),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                maxLines = 1,
+            )
+        }
+    }
+}

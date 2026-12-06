@@ -372,20 +372,308 @@ fun getLyricTranslateLang(c: Context): String =
 fun setLyricTranslateLang(c: Context, code: String) =
     prefs(c).edit().putString(KEY_LYRIC_TRANSLATE_LANG, code.trim()).apply()
 
+/** Quality presets for Revera's Liquid Glass engine. */
+enum class LiquidGlassPreset(val id: String) {
+    LIGHTWEIGHT("lightweight"),
+    BALANCED("balanced"),
+    FULL("full"),
+    CUSTOM("custom");
+
+    companion object {
+        fun of(id: String?): LiquidGlassPreset = entries.firstOrNull { it.id == id } ?: BALANCED
+    }
+}
+
+/** Lens refraction rendering styles for Liquid Glass. */
+enum class GlassRefractionStyle(val id: String) {
+    NONE("none"),
+    SUBTLE("subtle"),
+    LENS("lens"),
+    PRISMATIC("prismatic");
+
+    companion object {
+        fun of(id: String?): GlassRefractionStyle = entries.firstOrNull { it.id == id } ?: LENS
+    }
+}
+
+/** Glass tint palettes over the refracted backdrop. */
+enum class GlassTintMode(val id: String) {
+    NEUTRAL("neutral"),
+    CHARCOAL("charcoal"),
+    ADAPTIVE("adaptive"),
+    COOL("cool"),
+    WARM("warm");
+
+    companion object {
+        fun of(id: String?): GlassTintMode = entries.firstOrNull { it.id == id } ?: CHARCOAL
+    }
+}
+
 /**
- * Liquid Glass in the Immersive look (Settings > Display, under Look): the floating bars refract
- * the page through a lens instead of only frosting it. On by default; it only takes effect on
- * Android 12+ and when the phone does not ask for less blur or motion (see
- * [com.music.spotui.ui.immersive.shell.rememberLiquidGlassActive]).
+ * Square-inspired customizable Liquid Glass settings.
+ * OFF by default — users explicitly enable it, and performance adaptation caps expensive effects
+ * on low-RAM devices, older Android versions, and Battery Saver.
  */
 object LiquidGlassPref {
-    private const val KEY = "immersive_liquid_glass"
-    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+    private const val KEY_ON = "immersive_liquid_glass_v2_on"
+    private const val KEY_PRESET = "lg_preset"
+    private const val KEY_BLUR = "lg_blur"
+    private const val KEY_TRANSPARENCY = "lg_transparency"
+    private const val KEY_REFRACTION = "lg_refraction"
+    private const val KEY_REFRACTION_STYLE = "lg_refraction_style"
+    private const val KEY_TINT_MODE = "lg_tint_mode"
+    private const val KEY_TINT_STRENGTH = "lg_tint_strength"
+    private const val KEY_HIGHLIGHT = "lg_highlight"
+    private const val KEY_REFLECTION = "lg_reflection"
+    private const val KEY_RIM = "lg_rim"
+
+    private val store get() = prefs(com.music.spotui.di.Graph.app)
+
+    /** Disabled by default so users opt in explicitly. */
+    var on by androidx.compose.runtime.mutableStateOf(store.getBoolean(KEY_ON, false))
         private set
+
+    var preset by androidx.compose.runtime.mutableStateOf(
+        LiquidGlassPreset.of(store.getString(KEY_PRESET, recommendedPreset(com.music.spotui.di.Graph.app).id)),
+    )
+        private set
+
+    var blurIntensity by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_BLUR, 0.58f).coerceIn(0f, 1f))
+        private set
+
+    /** 0 = opaque charcoal, 1 = airy transparent frost. */
+    var transparency by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_TRANSPARENCY, 0.52f).coerceIn(0f, 1f))
+        private set
+
+    var refractionStrength by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_REFRACTION, 0.48f).coerceIn(0f, 1f))
+        private set
+
+    var refractionStyle by androidx.compose.runtime.mutableStateOf(
+        GlassRefractionStyle.of(store.getString(KEY_REFRACTION_STYLE, GlassRefractionStyle.LENS.id)),
+    )
+        private set
+
+    var tintMode by androidx.compose.runtime.mutableStateOf(
+        GlassTintMode.of(store.getString(KEY_TINT_MODE, GlassTintMode.CHARCOAL.id)),
+    )
+        private set
+
+    var tintStrength by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_TINT_STRENGTH, 0.46f).coerceIn(0f, 1f))
+        private set
+
+    var highlightIntensity by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_HIGHLIGHT, 0.60f).coerceIn(0f, 1f))
+        private set
+
+    var reflectionIntensity by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_REFLECTION, 0.50f).coerceIn(0f, 1f))
+        private set
+
+    var rimIntensity by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_RIM, 0.68f).coerceIn(0f, 1f))
+        private set
+
+    fun isLowPerformanceDevice(c: Context): Boolean {
+        val am = c.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val lowRam = am?.isLowRamDevice == true
+        val memClass = am?.memoryClass ?: 256
+        return lowRam || memClass < 192 || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU
+    }
+
+    fun recommendedPreset(c: Context): LiquidGlassPreset =
+        if (isLowPerformanceDevice(c)) LiquidGlassPreset.LIGHTWEIGHT else LiquidGlassPreset.BALANCED
 
     fun set(c: Context, value: Boolean) {
         on = value
-        prefs(c).edit().putBoolean(KEY, value).apply()
+        prefs(c).edit().putBoolean(KEY_ON, value).apply()
+    }
+
+    fun applyPreset(c: Context, target: LiquidGlassPreset) {
+        preset = target
+        when (target) {
+            LiquidGlassPreset.LIGHTWEIGHT -> {
+                blurIntensity = 0.28f
+                transparency = 0.34f
+                refractionStrength = 0f
+                refractionStyle = GlassRefractionStyle.NONE
+                tintStrength = 0.62f
+                highlightIntensity = 0.28f
+                reflectionIntensity = 0.18f
+                rimIntensity = 0.35f
+            }
+            LiquidGlassPreset.BALANCED -> {
+                blurIntensity = 0.58f
+                transparency = 0.52f
+                refractionStrength = 0.48f
+                refractionStyle = GlassRefractionStyle.LENS
+                tintStrength = 0.46f
+                highlightIntensity = 0.60f
+                reflectionIntensity = 0.50f
+                rimIntensity = 0.68f
+            }
+            LiquidGlassPreset.FULL -> {
+                blurIntensity = 0.88f
+                transparency = 0.66f
+                refractionStrength = 0.88f
+                refractionStyle = GlassRefractionStyle.PRISMATIC
+                tintStrength = 0.38f
+                highlightIntensity = 0.92f
+                reflectionIntensity = 0.85f
+                rimIntensity = 0.95f
+            }
+            LiquidGlassPreset.CUSTOM -> Unit
+        }
+        persistAll(c)
+    }
+
+    fun setBlur(c: Context, value: Float) {
+        blurIntensity = value.coerceIn(0f, 1f)
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setTransparency(c: Context, value: Float) {
+        transparency = value.coerceIn(0f, 1f)
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setRefraction(c: Context, value: Float) {
+        refractionStrength = value.coerceIn(0f, 1f)
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setRefractionStyle(c: Context, style: GlassRefractionStyle) {
+        refractionStyle = style
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setTintMode(c: Context, mode: GlassTintMode) {
+        tintMode = mode
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setTintStrength(c: Context, value: Float) {
+        tintStrength = value.coerceIn(0f, 1f)
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setHighlight(c: Context, value: Float) {
+        highlightIntensity = value.coerceIn(0f, 1f)
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setReflection(c: Context, value: Float) {
+        reflectionIntensity = value.coerceIn(0f, 1f)
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setRim(c: Context, value: Float) {
+        rimIntensity = value.coerceIn(0f, 1f)
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    private fun persistAll(c: Context) {
+        prefs(c).edit()
+            .putString(KEY_PRESET, preset.id)
+            .putFloat(KEY_BLUR, blurIntensity)
+            .putFloat(KEY_TRANSPARENCY, transparency)
+            .putFloat(KEY_REFRACTION, refractionStrength)
+            .putString(KEY_REFRACTION_STYLE, refractionStyle.id)
+            .putString(KEY_TINT_MODE, tintMode.id)
+            .putFloat(KEY_TINT_STRENGTH, tintStrength)
+            .putFloat(KEY_HIGHLIGHT, highlightIntensity)
+            .putFloat(KEY_REFLECTION, reflectionIntensity)
+            .putFloat(KEY_RIM, rimIntensity)
+            .apply()
+    }
+}
+
+/** Independent font options for Headers and Body text throughout Revera. */
+enum class ReveraFont(val id: String) {
+    DEFAULT("default"),
+    SYSTEM("system"),
+    APPLE_SERIF("apple_serif"),
+    CLEAN_SANS("clean_sans"),
+    CLASSIC_SERIF("classic_serif"),
+    MONOSPACE("monospace");
+
+    companion object {
+        fun of(id: String?): ReveraFont = entries.firstOrNull { it.id == id } ?: DEFAULT
+    }
+}
+
+/**
+ * Independent Header and Body typography preferences.
+ * Preserves custom Apple Music artist logos while letting users style headings and body text independently.
+ */
+object TypographyPref {
+    private const val KEY_HEADER = "typography_header_font"
+    private const val KEY_BODY = "typography_body_font"
+    private val store get() = prefs(com.music.spotui.di.Graph.app)
+
+    var headerFont by androidx.compose.runtime.mutableStateOf(
+        ReveraFont.of(store.getString(KEY_HEADER, if (AppFontPref.system) ReveraFont.SYSTEM.id else ReveraFont.DEFAULT.id)),
+    )
+        private set
+
+    var bodyFont by androidx.compose.runtime.mutableStateOf(
+        ReveraFont.of(store.getString(KEY_BODY, if (AppFontPref.system) ReveraFont.SYSTEM.id else ReveraFont.DEFAULT.id)),
+    )
+        private set
+
+    fun setHeader(c: Context, font: ReveraFont) {
+        headerFont = font
+        prefs(c).edit().putString(KEY_HEADER, font.id).apply()
+    }
+
+    fun setBody(c: Context, font: ReveraFont) {
+        bodyFont = font
+        prefs(c).edit().putString(KEY_BODY, font.id).apply()
+    }
+
+    fun reset(c: Context) {
+        headerFont = ReveraFont.DEFAULT
+        bodyFont = ReveraFont.DEFAULT
+        prefs(c).edit().putString(KEY_HEADER, ReveraFont.DEFAULT.id).putString(KEY_BODY, ReveraFont.DEFAULT.id).apply()
+    }
+}
+
+/** Full Karaoke Mode & vocal-removal slider preferences for full-screen lyrics. */
+object KaraokePref {
+    private const val KEY_MODE = "lyrics_full_karaoke_mode"
+    private const val KEY_VOCAL_ON = "lyrics_vocal_removal_enabled"
+    private const val KEY_VOCAL_LEVEL = "lyrics_vocal_removal_level"
+    private val store get() = prefs(com.music.spotui.di.Graph.app)
+
+    var fullKaraoke by androidx.compose.runtime.mutableStateOf(store.getBoolean(KEY_MODE, false))
+        private set
+
+    var vocalRemovalEnabled by androidx.compose.runtime.mutableStateOf(store.getBoolean(KEY_VOCAL_ON, false))
+        private set
+
+    /** 0f = Original vocals, 0.33f = Reduced, 0.66f = Minimal, 1f = Instrumental / no vocals. */
+    var vocalRemovalLevel by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_VOCAL_LEVEL, 0f).coerceIn(0f, 1f))
+        private set
+
+    fun setFullKaraoke(c: Context, enabled: Boolean) {
+        fullKaraoke = enabled
+        prefs(c).edit().putBoolean(KEY_MODE, enabled).apply()
+    }
+
+    fun setVocalRemovalEnabled(c: Context, enabled: Boolean) {
+        vocalRemovalEnabled = enabled
+        prefs(c).edit().putBoolean(KEY_VOCAL_ON, enabled).apply()
+    }
+
+    fun setVocalRemovalLevel(c: Context, level: Float) {
+        val clamped = level.coerceIn(0f, 1f)
+        vocalRemovalLevel = clamped
+        prefs(c).edit().putFloat(KEY_VOCAL_LEVEL, clamped).apply()
     }
 }
 

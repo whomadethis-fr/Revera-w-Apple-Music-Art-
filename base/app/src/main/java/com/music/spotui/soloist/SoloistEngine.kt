@@ -192,16 +192,15 @@ object SoloistEngine {
         val codecText = when {
             s.codec.equals("flac", ignoreCase = true) -> "FLAC"
             !s.codec.isNullOrBlank() -> s.codec.uppercase()
-            context != null && quality(context) == QUALITY_LOSSLESS -> "FLAC"
-            else -> "Lossless"
+            else -> null
         }
         val kbps = s.bitrateKbps
         val rate = SoloistAudio.sampleRateHz.takeIf { it > 0 }?.let {
             if (it % 1000 == 0) "${it / 1000} kHz" else "%.1f kHz".format(java.util.Locale.US, it / 1000.0)
         }
         return buildList {
-            add("Lossless")
-            add(codecText)
+            if (s.isLossless) add("Lossless") else add("Soloist (Exp.)")
+            if (codecText != null) add(codecText)
             if (kbps != null) add("$kbps kbit/s")
             else if (rate != null) add(rate)
         }.distinct().joinToString(" · ")

@@ -27,7 +27,6 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -49,15 +48,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import app.myspoti.engine.R
-import com.music.spotui.data.preferences.Look
-import com.music.spotui.data.preferences.LookPref
 import com.music.spotui.data.preferences.LyricsSourceOrderPref
 import com.music.spotui.ui.immersive.Immersive
-import com.music.spotui.ui.immersive.sheets.ImmersiveGlassSheet
+import com.music.spotui.ui.navigation.isImmersive
 import com.music.spotui.ui.theme.AppAccent
 import com.music.spotui.ui.theme.AppMuted
-import com.music.spotui.ui.theme.AppSurface
 import com.music.spotui.ui.theme.AppText
+import com.music.spotui.ui.theme.tone
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
@@ -68,19 +65,13 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LyricsSourcesSheet(onDismiss: () -> Unit) {
-    if (LookPref.look == Look.IMMERSIVE) {
-        ImmersiveGlassSheet(onDismiss) {
-            LyricsSourcesContent(immersive = true)
-        }
-    } else {
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppSurface,
-            contentColor = AppText,
-        ) {
-            LyricsSourcesContent(immersive = false)
-        }
+    val immersive = isImmersive()
+    LookSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = tone(0xFF1C1C1E),
+    ) {
+        LyricsSourcesContent(immersive = immersive)
     }
 }
 

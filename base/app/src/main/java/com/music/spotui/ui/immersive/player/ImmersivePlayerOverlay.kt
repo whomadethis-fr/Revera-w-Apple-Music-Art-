@@ -12,6 +12,8 @@ package com.music.spotui.ui.immersive.player
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
@@ -48,15 +51,19 @@ import kotlinx.coroutines.launch
 /** A release faster than this (px/s) decides the sheet on its own, either way. */
 private const val FLING_VELOCITY = 1_000f
 
-private val PlayerCardShape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-
-private fun slideSpec(reduce: Boolean) = com.music.spotui.ui.immersive.motion.ImmersiveMotion.slideSpring(reduce)
+/** Critically damped BitChord spring for fluid artwork-to-mini-player flight. */
+private fun flightSpec(reduce: Boolean) = if (reduce) {
+    snap<Float>()
+} else {
+    spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 220f)
+}
 
 /**
  * The Immersive look's player over the pages, a drop-in for [com.music.spotui.ui.navigation.PlayerOverlay]:
- * driven by [PlayerSheet] (`open`, `show()`, `close()`), it rises on a spring when opened, follows
- * a pull down and closes with the finger's speed, closes on the back button and on any navigation.
- * A podcast episode gets [ImmersivePodcastPlayer].
+ * driven by [PlayerSheet] (`open`, `show()`, `close()`), it stays stationary while [ImmersivePlayer]
+ * flies the album artwork directly between the mini-player slot and full-screen cover on a
+ * critically damped spring, follows a pull down with the finger's velocity, passes touches through
+ * once closing, and closes on back or navigation. A podcast episode gets [ImmersivePodcastPlayer].
  */
 @Composable
 fun ImmersivePlayerOverlay(navController: NavController) {
@@ -68,15 +75,17 @@ fun ImmersivePlayerOverlay(navController: NavController) {
     val scope = rememberCoroutineScope()
     val reduce = com.music.spotui.ui.look.rememberReduceMotion()
     var heightPx by remember { mutableIntStateOf(0) }
-    // How far down the sheet is (px): 0 open, the window's height away.
+    // How far toward the mini-player the transition is (px): 0 open, span docked.
     val offset = remember { Animatable(0f) }
     var shown by remember { mutableStateOf(false) }
-    // Invisible until it has been put below the window: no frame of it at rest before the rise.
+    // Hidden until laid out and snapped to the starting offset: zero frame jump before flight.
     var primed by remember { mutableStateOf(false) }
     // The finger's hold on the sheet, or NaN when it has none.
     var held by remember { mutableFloatStateOf(Float.NaN) }
     var closeVelocity by remember { mutableFloatStateOf(0f) }
     val settled = remember { mutableStateOf(false) }
+
+    fun travelSpan(): Float = (PlayerSheet.miniTop.takeIf { it > 0f } ?: heightPx.toFloat()).coerceAtLeast(1f)
 
     // The page under the player gives up the keyboard's focus: a search field kept it, and its
     // cursor handle, drawn by the system in a window of its own, stayed over the player.
@@ -89,20 +98,48 @@ fun ImmersivePlayerOverlay(navController: NavController) {
             if (!wasShown) {
                 settled.value = false
                 snapshotFlow { heightPx }.first { it > 0 }
-                offset.snapTo(heightPx.toFloat())
+                val startY = travelSpan()
+                offset.snapTo(startY)
+                PlayerSheet.dismissProgress = 1f
+                // One layout frame so ImmersivePlayer measures fullArtBounds before revealing.
+                withFrameNanos { }
                 primed = true
             }
-            offset.animateTo(0f, slideSpec(reduce))
+            offset.animateTo(0f, flightSpec(reduce))
+            PlayerSheet.dismissProgress = 0f
             settled.value = true
         } else if (shown) {
             settled.value = false
             val velocity = closeVelocity.coerceAtLeast(0f)
             closeVelocity = 0f
-            offset.animateTo(heightPx.toFloat(), slideSpec(reduce), initialVelocity = velocity)
+            val endY = travelSpan()
+            offset.animateTo(endY, flightSpec(reduce), initialVelocity = velocity)
+            PlayerSheet.dismissProgress = 1f
             shown = false
             primed = false
         }
     }
+
+    val dismissProgressProvider = remember {
+        {
+            val span = (PlayerSheet.miniTop.takeIf { it > 0f } ?: heightPx.toFloat()).coerceAtLeast(1f)
+            val y = if (held.isNaN()) offset.value else held
+            (y / span).coerceIn(0f, 1f)
+        }
+    }
+
+    // Keep PlayerSheet.dismissProgress continuously synced during springs & drags so the
+    // mini-player hides its 40dp cover while the flying artwork is airborne and reveals it on dock.
+    LaunchedEffect(shown, primed) {
+        if (!shown || !primed) {
+            PlayerSheet.dismissProgress = 1f
+            return@LaunchedEffect
+        }
+        snapshotFlow { dismissProgressProvider() }.collect { p ->
+            PlayerSheet.dismissProgress = p
+        }
+    }
+
     if (!shown) return
     BackHandler(enabled = open) { PlayerSheet.close() }
     // Compose's clickable asks the view for the system "click" sound on every tap; the Classic player
@@ -116,33 +153,56 @@ fun ImmersivePlayerOverlay(navController: NavController) {
 
     val sheetDrag = remember {
         object : PlayerSheetDrag {
+            private var dismissArmed = false
+
             override fun drag(delta: Float) {
                 if (!PlayerSheet.open.value) return
-                if (held.isNaN()) held = offset.value
-                held = (held + delta).coerceIn(0f, heightPx.toFloat())
+                val span = travelSpan()
+                if (held.isNaN()) {
+                    held = offset.value
+                    dismissArmed = held > span * 0.24f
+                }
+                held = (held + delta).coerceIn(0f, span)
+                val nowArmed = held > span * 0.24f
+                if (nowArmed != dismissArmed) {
+                    dismissArmed = nowArmed
+                    com.music.spotui.di.Haptics.detent()
+                }
+                PlayerSheet.dismissProgress = (held / span).coerceIn(0f, 1f)
             }
 
             override fun release(velocity: Float) {
                 if (held.isNaN()) return
                 val from = held
+                val span = travelSpan()
+                dismissArmed = false
                 val close = when {
                     velocity >= FLING_VELOCITY -> true
                     velocity <= -FLING_VELOCITY -> false
-                    else -> from > heightPx / 2f
+                    else -> from > span * 0.24f
                 }
                 scope.launch {
                     offset.snapTo(from)
                     held = Float.NaN
                     if (close) {
-                        // The finger's own speed goes into the spring: the sheet carries on as it was moving.
+                        com.music.spotui.di.Haptics.light()
+                        // The finger's own speed goes into the spring: the artwork carries smoothly into the mini-player.
                         closeVelocity = velocity
                         PlayerSheet.close()
                     } else {
-                        offset.animateTo(0f, slideSpec(reduce), initialVelocity = velocity)
+                        offset.animateTo(0f, flightSpec(reduce), initialVelocity = velocity)
+                        PlayerSheet.dismissProgress = 0f
                     }
                 }
             }
         }
+    }
+
+    val touchBlocker = if (open) {
+        Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+    } else {
+        // While dismissing, pass touches immediately to the underlying page just like BitChord.
+        Modifier
     }
 
     Box(
@@ -150,17 +210,9 @@ fun ImmersivePlayerOverlay(navController: NavController) {
             .fillMaxSize()
             .onSizeChanged { heightPx = it.height }
             .graphicsLayer {
-                val y = if (held.isNaN()) offset.value else held
-                translationY = y
-                // The player rises as a card with rounded top corners, square once it is home.
-                if (y > 0.5f) {
-                    clip = true
-                    shape = PlayerCardShape
-                }
                 alpha = if (primed) 1f else 0f
             }
-            // Nothing under the player may take a touch the player leaves alone.
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+            .then(touchBlocker),
     ) {
         // The glass sheets opened from the player (sound quality, devices…) sample the player, not
         // the page under it: the player records itself and stands in for the page recording.
@@ -171,15 +223,26 @@ fun ImmersivePlayerOverlay(navController: NavController) {
         CompositionLocalProvider(
             LocalPageSettled provides settled,
             LocalPlayerSheetDrag provides sheetDrag,
+            com.music.spotui.ui.navigation.LocalPlayerDismissProgress provides dismissProgressProvider,
             LocalImmersiveBackdrop provides outerGlass?.let { playerPage },
             LocalImmersiveFrostPage provides outerFrost?.let { playerPage },
-            // Hidden until primed, like the player itself: no frame of it at rest in the glass.
-            LocalBackdropSourceAlpha provides { if (primed) 1f else 0f },
+            // Hidden until primed and fades with the backdrop during dismiss.
+            LocalBackdropSourceAlpha provides { if (primed) (1f - dismissProgressProvider() * 1.45f).coerceIn(0f, 1f) else 0f },
         ) {
             Box(Modifier.fillMaxSize().then(if (playerPage != null) Modifier.layerBackdrop(playerPage) else Modifier)) {
                 // A podcast episode gets the podcast player (15 s skips, speed); everything else the music one.
                 if (SongPlayer.isEpisode) {
-                    ImmersivePodcastPlayer(navController)
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val d = dismissProgressProvider()
+                                translationY = d * travelSpan() * 0.9f
+                                alpha = (1f - d * 1.35f).coerceIn(0f, 1f)
+                            },
+                    ) {
+                        ImmersivePodcastPlayer(navController)
+                    }
                 } else {
                     val bridge = rememberImmersivePlayer(navController)
                     ImmersivePlayer(bridge.state, bridge.actions, navController = navController)

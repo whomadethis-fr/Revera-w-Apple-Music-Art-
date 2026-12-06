@@ -24,7 +24,11 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,7 +39,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.myspoti.engine.R
@@ -46,9 +52,9 @@ import com.music.spotui.ui.immersive.Immersive
  * doubles as the submit button, a hint that gives way to the typed text, and a clear button once
  * there is something to clear. Stateless: keep [query] in the caller (the Search view model).
  *
- * @param onSubmit the keyboard's search key, or a tap on the magnifier with a non-blank query.
- * @param focusRequester lets the host focus it (re-tapping the Search tab).
- * @param placeholder what the empty field says it is for.
+ * When [selectAllToken] increments while [query] is populated (e.g. re-tapping the Search tab),
+ * the field focuses, selects the entire query (`0..query.length`), and opens the keyboard without
+ * wiping the current results until the user types or clears.
  */
 @Composable
 fun ImmersiveSearchField(
@@ -58,9 +64,23 @@ fun ImmersiveSearchField(
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester = remember { FocusRequester() },
     placeholder: String = stringResource(R.string.immersive_shell_search_hint),
+    selectAllToken: Int = 0,
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    var tfv by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
+    if (tfv.text != query) {
+        tfv = TextFieldValue(query, TextRange(query.length))
+    }
+    LaunchedEffect(selectAllToken) {
+        if (selectAllToken > 0) {
+            if (query.isNotEmpty()) {
+                tfv = TextFieldValue(text = query, selection = TextRange(0, query.length))
+            }
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
     // Both ways of saying "search this" do the same two things, so they are written once here.
     val submit = {
         onSubmit()
@@ -99,8 +119,11 @@ fun ImmersiveSearchField(
                 )
             }
             BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
+                value = tfv,
+                onValueChange = { updated ->
+                    tfv = updated
+                    if (updated.text != query) onQueryChange(updated.text)
+                },
                 singleLine = true,
                 textStyle = Immersive.Body,
                 cursorBrush = SolidColor(Immersive.Accent),
@@ -118,6 +141,7 @@ fun ImmersiveSearchField(
                     .size(28.dp)
                     .clip(CircleShape)
                     .clickable(role = Role.Button) {
+                        tfv = TextFieldValue("")
                         onQueryChange("")
                         // Clearing is an edit, not a dismissal: leave the user ready to type (if the
                         // field is still there: a detached requester throws, see SearchClearButton).
