@@ -73,6 +73,7 @@ import com.music.spotui.data.entity.HomeFeedModel
 import com.music.spotui.data.entity.HomeItem
 import com.music.spotui.data.entity.homeShortcuts
 import com.music.spotui.data.entity.withoutDj
+import com.music.spotui.data.entity.withoutNewReleases
 import com.music.spotui.data.entity.withoutPodcastShows
 import com.music.spotui.data.entity.HomeSection
 import com.music.spotui.ui.components.Loader
@@ -156,8 +157,9 @@ fun HomeFeedContent(navController: NavController, feed: HomeFeedModel, facet: St
             onFacet("")
         }
     }
-    val sections = remember(feed, hideDj, podcastsShown, audiobooksShown) {
-        val all = feed.sections.withoutPodcastShows()
+    val newReleasesHeading = androidx.compose.ui.res.stringResource(app.myspoti.engine.R.string.browse_new_releases)
+    val sections = remember(feed, hideDj, podcastsShown, audiobooksShown, newReleasesHeading) {
+        val all = feed.sections.withoutPodcastShows().withoutNewReleases(newReleasesHeading)
         if (hideDj && feed.provider == "spotify") all.withoutDj() else all
     }
     val gridSection = remember(sections) { sections.firstOrNull()?.takeIf { it.title.isBlank() && !it.speedDial } }

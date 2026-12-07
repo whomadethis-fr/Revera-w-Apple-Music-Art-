@@ -17,6 +17,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow
+import com.music.spotui.ui.immersive.sheets.LocalInPopover
+import com.music.spotui.ui.navigation.isImmersive
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -100,10 +104,12 @@ fun PlaylistOptionsSheet(
     onProfile: (String) -> Unit,
     /** "Add to this playlist" (search and suggestions), on your own playlists. */
     onAddSongs: (() -> Unit)? = null,
+    /** The page's own entries (download, smart shuffle, move), after the queue rows. */
+    extra: @Composable ColumnScope.() -> Unit = {},
 ) {
     if (page.uri.startsWith("ytmusic:")) {
         YtmItemMenu(com.music.spotui.data.entity.LibraryEntry(page.uri, page.name, page.ownerName, page.coverUri, true, uri = page.uri),
-            onDismiss, onChanged, onDeleted = onDeleted)
+            onDismiss, onChanged, onDeleted = onDeleted, anchorTop = true, extra = extra)
         return
     }
     val context = LocalContext.current
@@ -155,8 +161,11 @@ fun PlaylistOptionsSheet(
     }
 
     val onSpotify = !com.music.spotui.data.catalog.CatalogRuntime.isCatalogUri(page.uri)
-    com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = tone(0xFF282828)) {
-        Column(Modifier.navigationBarsPadding().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
+    // A dialog or picker of this menu takes the popover's place while it is up.
+    val covered = mergingInto || editing || deleting || renamingBlend || leavingBlend || leavingPlaylist || stoppingCollab
+    if (!covered || !isImmersive()) LookMenu(onDismissRequest = onDismiss, containerColor = tone(0xFF282828), coverUrl = page.coverUri, anchorTop = true) {
+        MenuColumn(scroll = true) {
+            if (!LocalInPopover.current) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(20.dp, 0.dp, 20.dp, 12.dp)) {
                 com.bumptech.glide.integration.compose.GlideImage(
                     model = page.coverUri, contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
@@ -170,13 +179,15 @@ fun PlaylistOptionsSheet(
             }
             androidx.compose.material3.HorizontalDivider(color = AppText.copy(alpha = 0.08f))
             Spacer(Modifier.height(6.dp))
+            }
+            if (onSpotify) {
+                if (page.uri.startsWith("spotify:playlist:")) OptionRow(Icons.Outlined.AddCircleOutline, stringResource(R.string.add_playlist_to_playlist)) { mergingInto = true }
+                QueueListRows(page.uri, page, onDismiss)
+            }
+            extra()
             val share = { SpotifyCode.show(ShareTarget(page.uri, page.name, page.ownerName, page.coverUri)); onDismiss() }
             OptionRow(Icons.Outlined.Share, stringResource(R.string.context_menu_share), onClick = share)
             OptionRow(Icons.Outlined.ContentCopy, stringResource(R.string.copy_link)) { SpotifyCode.copyLink(context, page.uri); onDismiss() }
-            if (onSpotify) {
-                QueueListRows(page.uri, page, onDismiss)
-                if (page.uri.startsWith("spotify:playlist:")) OptionRow(Icons.Outlined.AddCircleOutline, stringResource(R.string.add_playlist_to_playlist)) { mergingInto = true }
-            }
             if (!onSpotify) {
             } else if (page.isBlend) {
                 OptionRow(Icons.Outlined.Edit, stringResource(R.string.blend_rename)) { renamingBlend = true }
@@ -434,6 +445,10 @@ private fun coverJpeg(context: Context, uri: Uri): Pair<ByteArray, Bitmap> {
 
 @Composable
 internal fun OptionRow(icon: ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    if (LocalInPopover.current) {
+        ImmersivePopoverRow(icon, label, enabled = enabled, onClick = onClick)
+        return
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp)

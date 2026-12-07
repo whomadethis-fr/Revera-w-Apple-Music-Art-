@@ -81,6 +81,7 @@ import com.music.spotui.ui.immersive.shell.LocalBarControlSize
 import com.music.spotui.ui.immersive.shell.immersiveChromeScroll
 import com.music.spotui.ui.immersive.shell.immersiveHeaderContentPadding
 import com.music.spotui.ui.immersive.shell.rememberTopBarCollapse
+import com.music.spotui.data.entity.withoutNewReleases
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.TabReselect
 import com.music.spotui.ui.viewmodel.HomeViewModel
@@ -144,8 +145,9 @@ fun ImmersiveHomeScreen(navController: NavController) {
             homeViewModel.selectFacet("")
         }
     }
-    val sections = remember(feed, hideDj, podcastsShown, audiobooksShown) {
-        val all = feed?.sections.orEmpty().withoutPodcastShows()
+    val newReleasesHeading = stringResource(R.string.browse_new_releases)
+    val sections = remember(feed, hideDj, podcastsShown, audiobooksShown, newReleasesHeading) {
+        val all = feed?.sections.orEmpty().withoutPodcastShows().withoutNewReleases(newReleasesHeading)
         if (hideDj && feed?.provider == "spotify") all.withoutDj() else all
     }
     // Only the untitled section the web home starts with is a shortcut grid; a titled lead

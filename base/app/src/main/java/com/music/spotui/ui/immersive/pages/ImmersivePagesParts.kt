@@ -275,6 +275,11 @@ internal fun ImmersiveSheetRow(
     detail: String? = null,
     destructive: Boolean = false,
 ) {
+    if (com.music.spotui.ui.immersive.sheets.LocalInPopover.current) {
+        val red = Immersive.Destructive.takeIf { destructive }
+        com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow(icon, label, subtitle = detail, tint = red, labelColor = red, onClick = onClick)
+        return
+    }
     val tint = if (destructive) Immersive.Destructive else Immersive.Text
     Row(
         verticalAlignment = Alignment.CenterVertically,

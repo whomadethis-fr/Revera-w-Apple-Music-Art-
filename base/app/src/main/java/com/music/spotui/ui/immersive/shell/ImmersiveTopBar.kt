@@ -43,6 +43,7 @@ import com.music.spotui.ui.look.rememberReduceMotion
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
 import com.music.spotui.ui.components.titleMarquee
 import com.music.spotui.ui.components.wideClickable
@@ -145,6 +146,8 @@ fun immersiveTopContentPadding(): Dp = immersiveTopBarHeight() + ImmersiveTopBar
  * @param onBack shows the back chevron when set.
  * @param hazeState the page to blur, [LocalImmersiveHaze] by default; null falls back to a solid fill.
  * @param actions trailing controls, laid out in one glass pill; see [ImmersiveBarAction].
+ * @param scrim on a page tinted by its cover: that colour fading out downwards, in place of the
+ * glass panel (which smeared the cover into a bright slab). The controls stay glass.
  */
 @Composable
 fun ImmersiveTopBar(
@@ -153,14 +156,19 @@ fun ImmersiveTopBar(
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
     hazeState: HazeState? = LocalImmersiveHaze.current,
+    scrim: Color? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
-    val page = LocalImmersiveBackdrop.current
     val controlSize = rememberBarControlSize()
     val titleShown by remember(collapse) { derivedStateOf { collapse() >= 0.99f } }
     Box(modifier = modifier.fillMaxWidth().holdsTouches()) {
         // The glass panel hanging from the top (rounded bottom corners), fading in with the collapse.
-        ImmersiveTopGlass(collapse, Modifier.matchParentSize(), hazeState)
+        if (scrim == null) ImmersiveTopGlass(collapse, Modifier.matchParentSize(), hazeState)
+        else Box(
+            Modifier.matchParentSize()
+                .graphicsLayer { alpha = collapse() }
+                .background(Brush.verticalGradient(0f to scrim, 0.65f to scrim.copy(alpha = 0.92f), 1f to scrim.copy(alpha = 0f))),
+        )
         Layout(
             contents = listOf<@Composable () -> Unit>(
                 {
@@ -248,6 +256,7 @@ fun ImmersiveTopBar(
     onBack: (() -> Unit)? = null,
     hazeState: HazeState? = LocalImmersiveHaze.current,
     collapseDistance: Dp = 40.dp,
+    scrim: Color? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) = ImmersiveTopBar(
     title = title,
@@ -256,6 +265,7 @@ fun ImmersiveTopBar(
     onBack = onBack,
     hazeState = hazeState,
     actions = actions,
+    scrim = scrim,
 )
 
 /** [ImmersiveTopBar] collapsing as a [ScrollState] scrolls: [collapseDistance] of scroll takes it from 0 to 1. */

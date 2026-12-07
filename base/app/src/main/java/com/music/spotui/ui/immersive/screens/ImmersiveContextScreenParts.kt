@@ -84,8 +84,8 @@ internal fun rememberTrackTapper(): TrackTapper {
 
 /** [SwipeToQueue] drawn in the Immersive look's colours. */
 @Composable
-internal fun ImmersiveSwipeToQueue(song: SongsModel, content: @Composable () -> Unit) =
-    SwipeToQueue(song, strip = Immersive.Accent, iconTint = Color.White, background = Immersive.Page, content = content)
+internal fun ImmersiveSwipeToQueue(song: SongsModel, background: Color = Immersive.Page, content: @Composable () -> Unit) =
+    SwipeToQueue(song, strip = Immersive.Accent, iconTint = Color.White, background = background, content = content)
 
 /**
  * "About" under an artist page: a title and a few lines of [text] that open on a tap, with a
@@ -127,12 +127,12 @@ internal fun ImmersiveAboutText(
 
 /** A hairline between two rows, starting [inset] from the edge. */
 @Composable
-internal fun ImmersiveRowDivider(inset: Dp) {
+internal fun ImmersiveRowDivider(inset: Dp, color: Color = Immersive.Separator) {
     Box(
         Modifier
             .padding(start = inset)
             .fillMaxWidth()
             .height(0.5.dp)
-            .background(Immersive.Separator),
+            .background(color),
     )
 }

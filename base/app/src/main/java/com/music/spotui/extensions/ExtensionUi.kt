@@ -410,7 +410,9 @@ fun ExtensionMenuEntries(surface: Surface, uri: String, title: String, subtitle:
     var more by remember { mutableStateOf(false) }
     shown.shown.forEach { (owner, b) -> if (b is Block.MenuEntry) MenuEntryRow(owner, b) { Extensions.tap(owner, surface, b.action, input); onDone() } }
     if (shown.overflow.isNotEmpty()) {
-        Row(
+        if (com.music.spotui.ui.immersive.sheets.LocalInPopover.current) {
+            com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow(Icons.Rounded.Extension, stringResource(R.string.ext_overflow) + " ⋯") { more = !more }
+        } else Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().height(56.dp).clickable { more = !more }.padding(horizontal = 16.dp),
         ) {
@@ -426,6 +428,10 @@ fun ExtensionMenuEntries(surface: Surface, uri: String, title: String, subtitle:
 
 @Composable
 private fun MenuEntryRow(owner: String, b: Block.MenuEntry, showOwner: Boolean = true, indent: Boolean = false, onClick: () -> Unit) {
+    if (com.music.spotui.ui.immersive.sheets.LocalInPopover.current) {
+        com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow(blockIcon(b.icon), b.label, subtitle = nameOf(owner).takeIf { showOwner }, onClick = onClick)
+        return
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().height(56.dp).clickable(onClick = onClick).padding(start = if (indent) 32.dp else 16.dp, end = 16.dp),
@@ -472,7 +478,15 @@ fun ExtensionPlayerButtons(track: app.myspoti.extensions.TrackInfo?) {
         }
         if (shown.overflow.isNotEmpty()) Box {
             IconButton(onClick = { more = true }) { Icon(Icons.Rounded.MoreHoriz, stringResource(R.string.ext_overflow), tint = Color.White.copy(alpha = 0.8f)) }
-            DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+            if (com.music.spotui.ui.navigation.isImmersive()) {
+                if (more) com.music.spotui.ui.immersive.sheets.ImmersivePopoverMenu(onDismiss = { more = false }) {
+                    shown.overflow.forEach { (owner, b) ->
+                        if (b is Block.Button) com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow(blockIcon(b.icon), b.label, subtitle = nameOf(owner)) {
+                            more = false; Extensions.tap(owner, Surface.PLAYER, b.action, context)
+                        }
+                    }
+                }
+            } else DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
                 shown.overflow.forEach { (owner, b) ->
                     if (b is Block.Button) DropdownMenuItem(
                         text = { Text("${b.label} · ${nameOf(owner)}", color = AppText) },

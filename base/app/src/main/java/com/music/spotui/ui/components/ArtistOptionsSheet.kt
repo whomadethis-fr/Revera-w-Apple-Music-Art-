@@ -60,8 +60,9 @@ fun ArtistOptionsSheet(artistId: String, artistName: String, artistImage: String
             app.myspoti.host.android.MyspotiRuntime.api.extras.isArtistBanned(listOf(uri)).single()
         }.getOrNull()
     }
-    LookSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = tone(0xFF282828)) {
-        Column(Modifier.navigationBarsPadding().verticalScroll(rememberScrollState())) {
+    LookMenu(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = tone(0xFF282828), coverUrl = artistImage, anchorTop = true) {
+        MenuColumn(scroll = true) {
+            if (!com.music.spotui.ui.immersive.sheets.LocalInPopover.current) {
             Text(
                 artistName, color = AppText, fontSize = 18.sp, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -69,6 +70,7 @@ fun ArtistOptionsSheet(artistId: String, artistName: String, artistImage: String
             )
             HorizontalDivider(color = tone(0xFF3E3E3E), thickness = 0.5.dp)
             Spacer(Modifier.height(8.dp))
+            }
             ArtistMenuRow(Icons.Default.Share, stringResource(R.string.share_link), enabled = artistId.isNotBlank()) {
                 SpotifyCode.show(ShareTarget("spotify:artist:$artistId", artistName, coverUri = artistImage))
                 onDismiss()
@@ -95,7 +97,6 @@ fun ArtistOptionsSheet(artistId: String, artistName: String, artistImage: String
                 onDismiss()
             }
             com.music.spotui.extensions.ExtensionMenuEntries(app.myspoti.extensions.Surface.ARTIST_MENU, if (artistId.isBlank()) "" else uri, artistName, onDone = onDismiss)
-            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -103,6 +104,10 @@ fun ArtistOptionsSheet(artistId: String, artistName: String, artistImage: String
 /** One row of the artist menu, laid out like the track menu's rows. */
 @Composable
 private fun ArtistMenuRow(icon: ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    if (com.music.spotui.ui.immersive.sheets.LocalInPopover.current) {
+        com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow(icon, label, enabled = enabled, onClick = onClick)
+        return
+    }
     val tint = if (enabled) AppText else Color(0xFF6A6A6A)
     Row(
         verticalAlignment = Alignment.CenterVertically,

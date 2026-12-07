@@ -55,6 +55,21 @@ fun List<HomeSection>.withoutPodcastShows(): List<HomeSection> =
         hideAudiobooks = com.music.spotui.data.preferences.HideAudiobooksPref.on,
     )
 
+/**
+ * Home without its "New releases" / "New release from …" shelves, told by their heading
+ * ([localized] is the app's own wording, for a feed in the phone's language). New releases are
+ * still behind the bell and under Search.
+ */
+fun List<HomeSection>.withoutNewReleases(localized: String = ""): List<HomeSection> =
+    filterNot { section ->
+        listOf(section.title, section.subtitle).any { heading ->
+            NEW_RELEASE_HEADING.containsMatchIn(heading) ||
+                (localized.isNotBlank() && heading.contains(localized, ignoreCase = true))
+        }
+    }
+
+private val NEW_RELEASE_HEADING = Regex("""\bnew\s+releases?\b""", RegexOption.IGNORE_CASE)
+
 /** Spotify books and chapters have distinct URIs even though Home uses one show model. */
 fun List<HomeSection>.filterHomeShows(hidePodcasts: Boolean, hideAudiobooks: Boolean): List<HomeSection> =
     if (!hidePodcasts && !hideAudiobooks) this

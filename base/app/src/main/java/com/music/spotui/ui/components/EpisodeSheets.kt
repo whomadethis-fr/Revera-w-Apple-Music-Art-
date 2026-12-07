@@ -116,9 +116,9 @@ fun EpisodeOptionsSheet(
     // The + / ✓ follows Spotify's library: ask once for this episode's saved state.
     androidx.compose.runtime.LaunchedEffect(song.url) { SongPlayer.requestSaved(song.spotifyUri) }
     val saved = SongPlayer.library[song.spotifyUri] == true
-    com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = Sheet) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(20.dp, 4.dp, 20.dp, 16.dp)) {
+    LookMenu(onDismissRequest = onDismiss, containerColor = Sheet, coverUrl = song.coverUri) {
+        MenuColumn {
+            if (!com.music.spotui.ui.immersive.sheets.LocalInPopover.current) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(20.dp, 4.dp, 20.dp, 16.dp)) {
                 GlideImage(
                     model = song.coverUri,
                     contentDescription = "",
@@ -189,6 +189,10 @@ fun EpisodeOptionsSheet(
 
 @Composable
 private fun SheetAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    if (com.music.spotui.ui.immersive.sheets.LocalInPopover.current) {
+        com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow(icon, label, onClick = onClick)
+        return
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp),

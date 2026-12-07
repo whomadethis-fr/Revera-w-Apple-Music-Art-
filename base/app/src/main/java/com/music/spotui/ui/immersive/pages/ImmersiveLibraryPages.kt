@@ -86,7 +86,7 @@ fun ImmersiveFolderScreen(navController: NavController, uri: String, initialName
     // A change just written: the folder is read again once Spotify's list has had time to catch up.
     LaunchedEffect(uri) { LibraryEdits.reloads.collect { generation++ } }
 
-    if (menu) ImmersiveSheet(onDismiss = { menu = false }) {
+    if (menu) com.music.spotui.ui.immersive.sheets.ImmersivePopoverMenu(onDismiss = { menu = false }, anchorTop = true) {
         ImmersiveSheetRow(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.add_to_playlist_new_playlist_button_text), onClick = { menu = false; newPlaylist = true })
         ImmersiveSheetRow(Icons.Rounded.Edit, stringResource(R.string.context_menu_rename_folder), onClick = { menu = false; renaming = true })
         ImmersiveSheetRow(Icons.Rounded.DeleteOutline, stringResource(R.string.folder_delete), destructive = true, onClick = { menu = false; deletingFolder = true })
@@ -178,7 +178,7 @@ fun ImmersiveLocalPlaylistScreen(navController: NavController, id: String) {
         return
     }
     val context = LocalContext.current
-    if (menu) ImmersiveSheet(onDismiss = { menu = false }) {
+    if (menu) com.music.spotui.ui.immersive.sheets.ImmersivePopoverMenu(onDismiss = { menu = false }, anchorTop = true) {
         ImmersiveSheetRow(Icons.Rounded.Share, stringResource(R.string.context_menu_share), onClick = {
             menu = false
             val body = buildString {

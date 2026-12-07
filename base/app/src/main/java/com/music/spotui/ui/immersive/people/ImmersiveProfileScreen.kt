@@ -23,9 +23,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material3.Text
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
@@ -237,20 +236,19 @@ fun ImmersiveProfileScreen(navController: NavController, userId: String, userNam
                             contentDescription = stringResource(R.string.profile_more_options),
                             onClick = { barMenu = true },
                         )
-                        DropdownMenu(expanded = barMenu, onDismissRequest = { barMenu = false }, containerColor = Immersive.Raised) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(if (b) R.string.profile_unblock else R.string.profile_block), style = Immersive.Body) },
-                                onClick = {
-                                    barMenu = false
-                                    if (b) scope.launch {
-                                        blocked = false
-                                        runCatching { MyspotiRuntime.api.users.unblockUser(uri) }.onFailure {
-                                            blocked = true
-                                            android.widget.Toast.makeText(context, R.string.profile_block_failed, android.widget.Toast.LENGTH_SHORT).show()
-                                        }
-                                    } else blockAsk = true
-                                },
-                            )
+                        if (barMenu) com.music.spotui.ui.immersive.sheets.ImmersivePopoverMenu(onDismiss = { barMenu = false }, anchorTop = true) {
+                            com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow(
+                                Icons.Rounded.Block, stringResource(if (b) R.string.profile_unblock else R.string.profile_block),
+                            ) {
+                                barMenu = false
+                                if (b) scope.launch {
+                                    blocked = false
+                                    runCatching { MyspotiRuntime.api.users.unblockUser(uri) }.onFailure {
+                                        blocked = true
+                                        android.widget.Toast.makeText(context, R.string.profile_block_failed, android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                } else blockAsk = true
+                            }
                         }
                     }
                 },

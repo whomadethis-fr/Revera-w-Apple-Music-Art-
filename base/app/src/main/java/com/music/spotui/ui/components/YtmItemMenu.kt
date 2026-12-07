@@ -44,6 +44,8 @@ fun YtmItemMenu(
     onOpenQueue: (() -> Unit)? = null,
     currentPlaylistId: String? = null,
     onDeleted: (() -> Unit)? = null,
+    anchorTop: Boolean = false,
+    extra: @Composable ColumnScope.() -> Unit = {},
 ) {
     val context = LocalContext.current
     var showPlaylists by remember { mutableStateOf(false) }
@@ -108,8 +110,11 @@ fun YtmItemMenu(
         onDismiss()
     }
     val body: @Composable ColumnScope.() -> Unit = {
-        ImmersiveSheetHeader(entry.name, entry.subtitle, entry.coverUri, round = entry.uri.startsWith("ytmusic:artist:"))
-        ImmersiveSheetDivider()
+        if (!com.music.spotui.ui.immersive.sheets.LocalInPopover.current) {
+            ImmersiveSheetHeader(entry.name, entry.subtitle, entry.coverUri, round = entry.uri.startsWith("ytmusic:artist:"))
+            ImmersiveSheetDivider()
+        }
+        extra()
         val current = state
         if (current?.pinned != null) ImmersiveSheetRow(Icons.Rounded.PushPin,
             stringResource(if (current.pinned == true) R.string.ytm_unpin_speed_dial else R.string.ytm_pin_speed_dial)) {
@@ -203,8 +208,8 @@ fun YtmItemMenu(
         if (current?.hide != null) ImmersiveSheetRow(Icons.Rounded.NotInterested, stringResource(R.string.ytm_not_interested)) { act(YtmHome.Action.HIDE) }
         if (failed) ImmersiveSheetRow(Icons.Rounded.Refresh, stringResource(R.string.home_retry)) { attempt++ }
     }
-    if (isImmersive()) ImmersiveSheet(onDismiss = onDismiss, imageUrl = entry.coverUri, content = body)
-    else LookSheet(onDismissRequest = onDismiss, containerColor = com.music.spotui.ui.theme.tone(0xFF282828), content = body)
+    LookMenu(onDismissRequest = onDismiss, containerColor = com.music.spotui.ui.theme.tone(0xFF282828),
+        coverUrl = entry.coverUri, anchorTop = anchorTop, content = body)
 }
 
 internal fun HomeItem.asLibraryEntry(): LibraryEntry = LibraryEntry(

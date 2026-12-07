@@ -376,7 +376,7 @@ private fun LazyListScope.recentSearches(
         ) }
         // A recent song slides into the queue like a result does.
         val song = item.toSong()
-        if (song != null) ImmersiveSwipeToQueue(song, row) else row()
+        if (song != null) ImmersiveSwipeToQueue(song, content = row) else row()
     }
 }
 

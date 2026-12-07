@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Apple Music album editorial bio (BitChord AboutSection style) -->
-    <string name="about_album">About</string>
+    <string name="about_album">About the album</string>
+    <string name="about_playlist">About the playlist</string>
+    <string name="detail_download_all">Download all</string>
+    <string name="detail_find_in_album">Find in album</string>
     <string name="album_bio_more">More</string>
     <string name="album_bio_less">Less</string>
 

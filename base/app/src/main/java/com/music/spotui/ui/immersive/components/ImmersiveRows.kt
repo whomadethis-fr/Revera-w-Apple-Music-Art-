@@ -62,6 +62,11 @@ private val TrackNumberWidth = 24.dp
  */
 private val RowMoreOutset = 20.dp
 
+/** The colours of a tinted page's rows (an album, a playlist); null elsewhere: the app's own. */
+data class ImmersiveRowColors(val secondary: Color, val accent: Color)
+
+val LocalImmersiveRowColors = androidx.compose.runtime.compositionLocalOf<ImmersiveRowColors?> { null }
+
 /** Where a divider under a track row starts: clear of the cover. */
 val ImmersiveRowDividerInset = Immersive.Gutter + RowCover + 14.dp
 
@@ -98,8 +103,11 @@ fun ImmersiveSongRow(
     offline: OfflineStatus? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    val page = LocalImmersiveRowColors.current
+    val accent = page?.accent ?: Immersive.Accent
+    val secondary = page?.secondary ?: Immersive.TextSecondary
     val titleColor by animateColorAsState(
-        targetValue = if (current) Immersive.Accent else Immersive.Text,
+        targetValue = if (current) accent else Immersive.Text,
         label = "immersive song row title",
     )
     val subtitle = if (showAlbum && song.album.isNotBlank() && song.singer.isNotBlank()) {
@@ -123,11 +131,11 @@ fun ImmersiveSongRow(
                         Icon(
                             imageVector = if (playing) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
                             contentDescription = stringResource(R.string.immersive_shell_now_playing),
-                            tint = Immersive.Accent,
+                            tint = accent,
                             modifier = Modifier.size(22.dp),
                         )
                     } else {
-                        Text(text = "$trackNumber", style = Immersive.Body.copy(color = Immersive.TextSecondary), maxLines = 1)
+                        Text(text = "$trackNumber", style = Immersive.Body.copy(color = secondary), maxLines = 1)
                     }
                 }
             } else {
@@ -150,7 +158,7 @@ fun ImmersiveSongRow(
             Icon(
                 Icons.Rounded.Star,
                 contentDescription = stringResource(R.string.liked_song),
-                tint = Immersive.Accent,
+                tint = accent,
                 modifier = Modifier.size(18.dp),
             )
         }) else trailing,
@@ -179,8 +187,9 @@ fun ImmersiveListRow(
     playing: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    val accent = LocalImmersiveRowColors.current?.accent ?: Immersive.Accent
     val titleColor by animateColorAsState(
-        targetValue = if (playing) Immersive.Accent else Immersive.Text,
+        targetValue = if (playing) accent else Immersive.Text,
         label = "immersive list row title",
     )
     RowScaffold(
@@ -226,6 +235,7 @@ private fun RowScaffold(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val haptics = LocalHapticFeedback.current
+    val page = LocalImmersiveRowColors.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -254,7 +264,7 @@ private fun RowScaffold(
                     subtitleLeading?.invoke()
                     Text(
                         text = subtitle,
-                        style = Immersive.Subhead,
+                        style = page?.let { Immersive.Subhead.copy(color = it.secondary) } ?: Immersive.Subhead,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -264,7 +274,7 @@ private fun RowScaffold(
         trailing?.invoke()
         if (trailingText != null) {
             Spacer(Modifier.width(8.dp))
-            Text(text = trailingText, style = Immersive.Caption)
+            Text(text = trailingText, style = page?.let { Immersive.Caption.copy(color = it.secondary) } ?: Immersive.Caption)
         }
         if (onMore != null) ImmersiveMoreButton(onClick = onMore)
     }
@@ -279,7 +289,7 @@ private fun RowScaffold(
 fun ImmersiveMoreButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    tint: Color = Immersive.TextSecondary,
+    tint: Color = LocalImmersiveRowColors.current?.secondary ?: Immersive.TextSecondary,
     iconSize: Dp = 20.dp,
 ) {
     Box(

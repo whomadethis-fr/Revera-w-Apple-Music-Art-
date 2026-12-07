@@ -310,7 +310,8 @@ fun ImmersiveSheetHeader(
 /** The hairline under a header. */
 @Composable
 fun ImmersiveSheetDivider(modifier: Modifier = Modifier) {
-    HorizontalDivider(modifier, thickness = 0.5.dp, color = Immersive.Separator)
+    if (LocalInPopover.current) ImmersivePopoverSeparator()
+    else HorizontalDivider(modifier, thickness = 0.5.dp, color = Immersive.Separator)
 }
 
 /**
@@ -331,6 +332,10 @@ fun ImmersiveSheetRow(
     leading: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    if (LocalInPopover.current) {
+        ImmersivePopoverRow(icon, label, modifier, value = value, tint = tint, enabled = enabled, leading = leading, onClick = onClick)
+        return
+    }
     val menu = LocalImmersiveRowStyle.current == ImmersiveRowStyle.Menu
     val alpha = if (enabled) 1f else 0.4f
     val glyph: @Composable () -> Unit = {

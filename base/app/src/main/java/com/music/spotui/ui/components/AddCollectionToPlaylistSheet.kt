@@ -183,22 +183,34 @@ fun AddCollectionToPlaylistSheet(sourceUri: String, title: String, onDismiss: ()
 /** The ⋯ menu of an album page (or Liked Songs): play it next, queue it, and the album's "Add to playlist". */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AlbumOptionsSheet(albumUri: String, name: String, known: com.music.spotui.data.entity.ContextPageModel? = null, onDismiss: () -> Unit) {
+fun AlbumOptionsSheet(
+    albumUri: String,
+    name: String,
+    known: com.music.spotui.data.entity.ContextPageModel? = null,
+    /** The page's own entries (download), after the queue rows. */
+    extra: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {},
+    onDismiss: () -> Unit,
+) {
     if (albumUri.startsWith("ytmusic:")) {
-        YtmItemMenu(com.music.spotui.data.entity.LibraryEntry(albumUri, name, "", known?.coverUri.orEmpty(), false, uri = albumUri), onDismiss)
+        YtmItemMenu(com.music.spotui.data.entity.LibraryEntry(albumUri, name, "", known?.coverUri.orEmpty(), false, uri = albumUri), onDismiss,
+            anchorTop = true, extra = extra)
         return
     }
 
     var adding by remember { mutableStateOf(false) }
     if (adding) { AddCollectionToPlaylistSheet(albumUri, name, onDismiss); return }
     val linkContext = LocalContext.current
-    com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = tone(0xFF282828)) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
-            Text(name, color = AppText, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 8.dp))
-            QueueListRows(albumUri, known, onDismiss)
+    val catalog = com.music.spotui.data.catalog.CatalogRuntime.isCatalogUri(albumUri)
+    LookMenu(onDismissRequest = onDismiss, containerColor = tone(0xFF282828), coverUrl = known?.coverUri, anchorTop = true) {
+        MenuColumn {
+            if (!com.music.spotui.ui.immersive.sheets.LocalInPopover.current) {
+                Text(name, color = AppText, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 8.dp))
+            }
             // Liked Songs has no playlist to copy from: only the albums.
             if (albumUri.startsWith("spotify:album:")) OptionRow(Icons.Outlined.AddCircleOutline, stringResource(R.string.context_menu_add_to_playlist)) { adding = true }
+            if (!catalog) QueueListRows(albumUri, known, onDismiss)
+            extra()
             // Shared as a playlist is: its Spotify Code and its link (reported: only songs could be shared).
             if (albumUri.startsWith("spotify:album:")) OptionRow(androidx.compose.material.icons.Icons.Outlined.Share, stringResource(R.string.context_menu_share)) {
                 SpotifyCode.show(ShareTarget(albumUri, name, known?.ownerName.orEmpty(), known?.coverUri.orEmpty())); onDismiss()

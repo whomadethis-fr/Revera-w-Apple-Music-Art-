@@ -138,6 +138,10 @@ fun NameDialog(title: String, initial: String, confirm: String, onDismiss: () ->
 
 @Composable
 private fun SheetRow(icon: ImageVector, label: String, detail: String? = null, onClick: () -> Unit) {
+    if (com.music.spotui.ui.immersive.sheets.LocalInPopover.current) {
+        com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow(icon, label, subtitle = detail, onClick = onClick)
+        return
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
@@ -640,9 +644,12 @@ fun LibraryItemSheet(entry: LibraryEntry, onDismiss: () -> Unit, onChanged: () -
         onDismiss()
     }
     val api = app.myspoti.host.android.MyspotiRuntime.api
-    com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = SheetColor) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
-            Text(entry.name, color = AppText, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+    // The playlist picker and the delete question take the popover's place while they are up.
+    if (!(merging || deleting) || !com.music.spotui.ui.navigation.isImmersive()) com.music.spotui.ui.components.LookMenu(
+        onDismissRequest = onDismiss, containerColor = SheetColor, coverUrl = entry.coverUri,
+    ) {
+        com.music.spotui.ui.components.MenuColumn {
+            if (!com.music.spotui.ui.immersive.sheets.LocalInPopover.current) Text(entry.name, color = AppText, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 8.dp))
             if (!moving) {
                 val shareable = entry.uri.startsWith("spotify:playlist:") ||

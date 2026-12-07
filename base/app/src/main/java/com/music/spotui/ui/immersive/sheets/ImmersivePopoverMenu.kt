@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -73,6 +74,9 @@ import com.music.spotui.ui.look.rememberReduceMotion
 
 private val PopoverShape = RoundedCornerShape(26.dp)
 private val PopoverWidth = 256.dp
+
+/** True inside an [ImmersivePopoverMenu]: the menu rows shared with the bottom sheets draw as popover rows. */
+val LocalInPopover = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 /**
  * BitChord / Apple Music floating frosted-glass three-dot menu popover.
@@ -124,12 +128,13 @@ fun ImmersivePopoverMenu(
             }
         }
 
-        CompositionLocalProvider(LocalImmersiveSheetTint provides tint) {
+        CompositionLocalProvider(LocalImmersiveSheetTint provides tint, LocalInPopover provides true) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) }
-                    .background(Color.Black.copy(alpha = 0.28f))
+                    // Only the dim fades here: the panel has its own fade, and fading both left it
+                    // washed out for the first frames.
+                    .drawBehind { drawRect(Color.Black.copy(alpha = 0.28f * progress.value.coerceIn(0f, 1f))) }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -153,7 +158,8 @@ fun ImmersivePopoverMenu(
                                 scaleX = scale
                                 scaleY = scale
                             }
-                            compositingStrategy = CompositingStrategy.Offscreen
+                            // Not an offscreen layer: that cut the shadow off in a hard rectangle.
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
                         }
                         .shadow(
                             elevation = 24.dp,
@@ -162,7 +168,8 @@ fun ImmersivePopoverMenu(
                             spotColor = Color.Black.copy(alpha = 0.40f),
                         )
                         .clip(PopoverShape)
-                        .background(tint.background.copy(alpha = 0.72f))
+                        // Translucent only over its blurred cover; with none, the page's text showed through.
+                        .background(tint.background.copy(alpha = if (canBlur && !coverUrl.isNullOrBlank()) 0.72f else 0.97f))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -300,6 +307,7 @@ fun ImmersivePopoverRow(
     tint: Color? = null,
     enabled: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
+    labelColor: Color? = null,
     onClick: () -> Unit,
 ) {
     val alpha = if (enabled) 1f else 0.38f
@@ -337,12 +345,12 @@ fun ImmersivePopoverRow(
             Text(
                 text = label,
                 style = Immersive.Body.copy(
-                    color = Color.White.copy(alpha = 0.94f * alpha),
+                    color = labelColor?.copy(alpha = alpha) ?: Color.White.copy(alpha = 0.94f * alpha),
                     fontSize = 15.sp,
                     lineHeight = 19.sp,
                     fontWeight = FontWeight.Normal,
                 ),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
