@@ -7,7 +7,6 @@ package com.music.spotui.ui.immersive.screens
 import kotlinx.coroutines.flow.drop
 import com.music.spotui.ui.immersive.shell.immersiveGlassSurface
 import com.music.spotui.ui.immersive.sheets.ImmersiveAlertDialog
-import com.music.spotui.ui.immersive.sheets.ImmersiveGlassSheet
 import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
@@ -1113,42 +1112,23 @@ private fun LikedSleeve(modifier: Modifier) {
 }
 
 /** Picking the current sort again reverses its direction. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TrackSortSheet(options: List<TrackSort>, sort: TrackOrder, onDismiss: () -> Unit, onSort: (TrackOrder) -> Unit) {
-    ImmersiveGlassSheet(onDismiss) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 16.dp)) {
-            Text(
-                text = stringResource(R.string.filter_and_sort_sort_section_title),
-                style = Immersive.Title,
-                modifier = Modifier.padding(horizontal = Immersive.Gutter, vertical = 8.dp),
-            )
-            for (option in options) {
-                val selected = option == sort.sort
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(role = Role.Button) {
-                            onSort(if (selected) sort.copy(reversed = !sort.reversed) else TrackOrder(option))
-                            onDismiss()
-                        }
-                        .padding(horizontal = Immersive.Gutter, vertical = 14.dp),
-                ) {
-                    Text(
-                        text = stringResource(option.label),
-                        style = Immersive.Body.copy(color = if (selected) Immersive.Accent else Immersive.Text),
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (selected) {
-                        Icon(
-                            if (sort.reversed) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
-                            contentDescription = null,
-                            tint = Immersive.Accent,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
+    com.music.spotui.ui.immersive.sheets.ImmersivePopoverMenu(onDismiss = onDismiss, anchorTop = true) {
+        Text(
+            text = stringResource(R.string.filter_and_sort_sort_section_title),
+            style = Immersive.Caption.copy(color = Color.White.copy(alpha = 0.56f)),
+            modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
+        )
+        for (option in options) {
+            val selected = option == sort.sort
+            com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow(
+                icon = if (selected) (if (sort.reversed) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward) else null,
+                label = stringResource(option.label),
+                tint = if (selected) Immersive.Accent else null,
+            ) {
+                onSort(if (selected) sort.copy(reversed = !sort.reversed) else TrackOrder(option))
+                onDismiss()
             }
         }
     }

@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -92,7 +94,6 @@ import com.music.spotui.ui.immersive.components.immersiveClickable
 import com.music.spotui.ui.immersive.components.immersiveSongListSkeleton
 import com.music.spotui.ui.immersive.shell.ImmersiveTopBar
 import com.music.spotui.ui.immersive.shell.immersiveLargeTitle
-import com.music.spotui.ui.immersive.shell.immersiveTopContentPadding
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.TabReselect
 import com.music.spotui.ui.navigation.albumRoute
@@ -186,10 +187,13 @@ fun ImmersiveSearchScreen(navController: NavController) {
             minOf(maxWidth, com.music.spotui.ui.components.WindowSize.MaxPageWidth), 2, 220.dp)
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(top = immersiveTopContentPadding(), bottom = Immersive.BottomChrome),
+            contentPadding = PaddingValues(bottom = Immersive.BottomChrome),
             // The field and the results capped at a readable width, centred, on wide windows
             // (they ran 1800 dp long).
-            modifier = Modifier.fillMaxSize().cappedPageWidth().immersiveHazeSource().immersiveChromeScroll(),
+            // Padded below the status bar as a whole, so the pinned search field stops under it, not behind the clock.
+            modifier = Modifier.fillMaxSize()
+                .padding(top = androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding())
+                .cappedPageWidth().immersiveHazeSource().immersiveChromeScroll(),
         ) {
             immersiveLargeTitle(title)
             stickyHeader(key = "search:field") {
@@ -297,7 +301,6 @@ fun ImmersiveSearchScreen(navController: NavController) {
                 )
             }
         }
-        ImmersiveTopBar(title, listState)
     }
 }
 
