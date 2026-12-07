@@ -92,6 +92,13 @@ fun ImmersiveSleepTimerSheet(onDismiss: () -> Unit) {
 
     ImmersiveSheet(onDismiss = onDismiss) {
         val accent = LocalImmersiveSheetTint.current.accent
+        val isLight = LocalImmersiveSheetLight.current
+        val ink = if (isLight) Color(0xFF111114) else Color.White
+        val muted = ink.copy(alpha = 0.60f)
+        val cardBg = if (isLight) Color.Black.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.06f)
+        val cardBorder = if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.09f)
+        val pillBg = if (isLight) Color.Black.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.12f)
+        val trackInactive = if (isLight) Color.Black.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.16f)
         val isEndOfTrack = sleepEndsAt != null && sleepEndsAt < 0L
         val isTimed = sleepEndsAt != null && sleepEndsAt > 0L && (remainingMs ?: 0L) > 0L
         val active = isEndOfTrack || isTimed
@@ -142,7 +149,7 @@ fun ImmersiveSleepTimerSheet(onDismiss: () -> Unit) {
                                     formatSleepCountdown(remainingMs ?: 0L)
                                 },
                                 style = Immersive.Title.copy(
-                                    color = Immersive.Text,
+                                    color = ink,
                                     fontSize = if (isEndOfTrack) 17.sp else 24.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFeatureSettings = "tnum",
@@ -154,7 +161,7 @@ fun ImmersiveSleepTimerSheet(onDismiss: () -> Unit) {
                                 } else {
                                     stringResource(R.string.sleep_timer_fade_note)
                                 },
-                                style = Immersive.Caption.copy(color = Immersive.TextSecondary),
+                                style = Immersive.Caption.copy(color = muted),
                             )
                         }
                     }
@@ -168,7 +175,7 @@ fun ImmersiveSleepTimerSheet(onDismiss: () -> Unit) {
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.12f))
+                                .background(pillBg)
                                 .clickable {
                                     Haptics.confirm()
                                     SongPlayer.extendSleepTimer(5)
@@ -178,7 +185,7 @@ fun ImmersiveSleepTimerSheet(onDismiss: () -> Unit) {
                         ) {
                             Text(
                                 text = stringResource(R.string.sleep_timer_add_five),
-                                color = Immersive.Text,
+                                color = ink,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -188,7 +195,7 @@ fun ImmersiveSleepTimerSheet(onDismiss: () -> Unit) {
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFFFF453A).copy(alpha = 0.18f))
+                            .background(Color(0xFFFF453A).copy(alpha = 0.16f))
                             .border(0.75.dp, Color(0xFFFF453A).copy(alpha = 0.36f), RoundedCornerShape(12.dp))
                             .clickable {
                                 Haptics.toggle(false)
@@ -200,7 +207,7 @@ fun ImmersiveSleepTimerSheet(onDismiss: () -> Unit) {
                     ) {
                         Text(
                             text = stringResource(R.string.context_menu_sleep_timer_turn_off),
-                            color = Color(0xFFFF6961),
+                            color = if (isLight) Color(0xFFD93025) else Color(0xFFFF6961),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -236,8 +243,8 @@ fun ImmersiveSleepTimerSheet(onDismiss: () -> Unit) {
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .clip(RoundedCornerShape(18.dp))
-                .background(Color.White.copy(alpha = 0.06f))
-                .border(0.75.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(18.dp))
+                .background(cardBg)
+                .border(0.75.dp, cardBorder, RoundedCornerShape(18.dp))
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -248,7 +255,7 @@ fun ImmersiveSleepTimerSheet(onDismiss: () -> Unit) {
             ) {
                 Text(
                     text = stringResource(R.string.sleep_timer_custom_title),
-                    color = Immersive.Text,
+                    color = ink,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -256,7 +263,7 @@ fun ImmersiveSleepTimerSheet(onDismiss: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    TimerStepButton(Icons.Rounded.Remove) {
+                    TimerStepButton(Icons.Rounded.Remove, ink = ink, bg = pillBg) {
                         val next = (customMinutes - 5).coerceAtLeast(1)
                         if (next != customMinutes) {
                             customMinutes = next
@@ -271,7 +278,7 @@ fun ImmersiveSleepTimerSheet(onDismiss: () -> Unit) {
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                     )
-                    TimerStepButton(Icons.Rounded.Add) {
+                    TimerStepButton(Icons.Rounded.Add, ink = ink, bg = pillBg) {
                         val next = (customMinutes + 5).coerceAtMost(120)
                         if (next != customMinutes) {
                             customMinutes = next
@@ -293,9 +300,9 @@ fun ImmersiveSleepTimerSheet(onDismiss: () -> Unit) {
                 },
                 valueRange = 1f..120f,
                 colors = SliderDefaults.colors(
-                    thumbColor = Color.White,
+                    thumbColor = if (isLight) accent else Color.White,
                     activeTrackColor = accent,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.16f),
+                    inactiveTrackColor = trackInactive,
                 ),
             )
             Row(
@@ -305,7 +312,7 @@ fun ImmersiveSleepTimerSheet(onDismiss: () -> Unit) {
             ) {
                 Text(
                     text = stringResource(R.string.sleep_timer_fade_note),
-                    color = Immersive.TextSecondary,
+                    color = muted,
                     fontSize = 11.5.sp,
                     modifier = Modifier.weight(1f),
                 )
@@ -325,12 +332,12 @@ fun ImmersiveSleepTimerSheet(onDismiss: () -> Unit) {
                     Icon(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = null,
-                        tint = Color.Black,
+                        tint = Color.White,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
                         text = stringResource(R.string.sleep_timer_start),
-                        color = Color.Black,
+                        color = Color.White,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -344,16 +351,18 @@ fun ImmersiveSleepTimerSheet(onDismiss: () -> Unit) {
 @Composable
 private fun TimerStepButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    ink: Color,
+    bg: Color,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .size(28.dp)
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.10f))
+            .background(bg)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = null, tint = Immersive.Text, modifier = Modifier.size(16.dp))
+        Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
     }
 }

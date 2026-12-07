@@ -33,6 +33,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,6 +68,14 @@ internal fun pitchRatioToSemitones(ratio: Float): Float =
 internal fun semitonesToPitchRatio(semitones: Float): Float =
     2.0.pow(semitones.coerceIn(-12f, 12f).toDouble() / 12.0).toFloat()
 
+/** Maps playback speed (0.50×..2.00×) onto a symmetric octave coordinate [-1f..+1f] so 1.00× sits at exact 0.0 (50% center). */
+private fun speedToOctave(speed: Float): Float =
+    (ln(speed.coerceIn(0.5f, 2f).toDouble()) / ln(2.0)).toFloat().coerceIn(-1f, 1f)
+
+/** Inverse of [speedToOctave]: converts symmetric [-1f..+1f] slider position back to 0.50×..2.00× speed. */
+private fun octaveToSpeed(octave: Float): Float =
+    2.0.pow(octave.coerceIn(-1f, 1f).toDouble()).toFloat()
+
 /** Formats a compact summary of the current speed & pitch for menu rows. */
 internal fun formatSpeedPitchSummary(speed: Float, pitch: Float, synced: Boolean): String {
     val spdText = String.format(Locale.US, "%.2f×", speed)
@@ -84,23 +93,35 @@ private val PRESET_RATES = listOf(0.80f, 0.85f, 0.90f, 1.00f, 1.15f, 1.25f)
 /**
  * Unified Pitch & Speed control sheet opened from the Now Playing three-dot menu.
  *
- * Defaults to synced mode ("Sync Pitch & Speed"), where one fluid control adjusts tempo and pitch
- * together like a turntable/tape deck (slowed & reverb / nightcore). Unlinking lets you tune
- * speed and pitch independently in semitones.
+ * Uses a symmetric logarithmic octave scale (`-1..+1`, i.e. `0.50×..2.00×`) so `1.00×` (0 st)
+ * sits mathematically and visually in the exact center of the slider with a subtle detent tick
+ * and haptic snap.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PitchSpeedSheet(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val immersive = isImmersive()
-    val ink = if (immersive) Immersive.Text else AppText
-    val muted = if (immersive) Immersive.TextSecondary else AppMuted
+    val overPlayer = com.music.spotui.ui.navigation.PlayerSheet.open.value
+    val isLight = immersive && Immersive.isLight && !overPlayer
+    val ink = if (immersive) (if (isLight) Color(0xFF111114) else Color.White) else AppText
+    val muted = if (immersive) ink.copy(alpha = 0.60f) else AppMuted
     val accent = if (immersive) Immersive.Accent else AppAccent
-    val cardBg = if (immersive) Color.White.copy(alpha = 0.07f) else tone(0xFF282828)
+    val sheetBg = if (immersive) (if (isLight) Color(0xFFF7F7FA) else Color(0xFF141418)) else tone(0xFF1C1C1E)
+    val cardBg = when {
+        !immersive -> tone(0xFF282828)
+        isLight -> Color.Black.copy(alpha = 0.045f)
+        else -> Color.White.copy(alpha = 0.07f)
+    }
+    val cardBorder = if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.09f)
+    val pillBg = if (isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.09f)
+    val trackInactive = if (isLight) Color.Black.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.16f)
 
     val synced = EqualizerPref.pitchSpeedSynced
     var speedDraft by remember(EqualizerPref.speed) { mutableFloatStateOf(EqualizerPref.speed) }
     var pitchDraft by remember(EqualizerPref.pitch) { mutableFloatStateOf(EqualizerPref.pitch) }
+    var speedCentered by remember { mutableStateOf(abs(speedDraft - 1f) < 0.005f) }
+    var pitchCentered by remember { mutableStateOf(abs(pitchDraft - 1f) < 0.005f) }
 
     val effectivePitch = if (synced) speedDraft else pitchDraft
     val semitones = pitchRatioToSemitones(effectivePitch)
@@ -112,13 +133,15 @@ fun PitchSpeedSheet(onDismiss: () -> Unit) {
         val cp = if (sync) cs else ((p * 100f).roundToInt() / 100f).coerceIn(0.5f, 2f)
         speedDraft = cs
         pitchDraft = cp
+        speedCentered = abs(cs - 1f) < 0.005f
+        pitchCentered = abs(cp - 1f) < 0.005f
         EqualizerPref.setSpeedAndPitch(ctx, cs, cp, sync)
     }
 
     LookSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = tone(0xFF1C1C1E),
+        containerColor = sheetBg,
     ) {
         Column(
             modifier = Modifier
@@ -151,11 +174,13 @@ fun PitchSpeedSheet(onDismiss: () -> Unit) {
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.10f))
+                            .background(pillBg)
                             .clickable {
                                 Haptics.tick()
                                 speedDraft = 1f
                                 pitchDraft = 1f
+                                speedCentered = true
+                                pitchCentered = true
                                 EqualizerPref.resetSpeedAndPitch(ctx)
                             }
                             .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -184,12 +209,15 @@ fun PitchSpeedSheet(onDismiss: () -> Unit) {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(cardBg)
-                    .border(0.75.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(16.dp))
+                    .border(0.75.dp, cardBorder, RoundedCornerShape(16.dp))
                     .clickable {
                         Haptics.tick()
                         val next = !synced
                         EqualizerPref.setPitchSpeedSynced(ctx, next)
-                        if (next) pitchDraft = speedDraft
+                        if (next) {
+                            pitchDraft = speedDraft
+                            pitchCentered = speedCentered
+                        }
                     }
                     .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -220,7 +248,10 @@ fun PitchSpeedSheet(onDismiss: () -> Unit) {
                     onCheckedChange = { next ->
                         Haptics.tick()
                         EqualizerPref.setPitchSpeedSynced(ctx, next)
-                        if (next) pitchDraft = speedDraft
+                        if (next) {
+                            pitchDraft = speedDraft
+                            pitchCentered = speedCentered
+                        }
                     },
                     colors = SwitchDefaults.colors(
                         checkedTrackColor = accent,
@@ -230,13 +261,13 @@ fun PitchSpeedSheet(onDismiss: () -> Unit) {
             }
 
             if (synced) {
-                // Unified Pitch + Speed slider (linked as one)
+                // Unified Pitch + Speed slider (symmetric octave scale: -1..+1 -> 0.50×..2.00× with 1.00× dead center)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(cardBg)
-                        .border(0.75.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+                        .border(0.75.dp, cardBorder, RoundedCornerShape(18.dp))
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -255,7 +286,7 @@ fun PitchSpeedSheet(onDismiss: () -> Unit) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            StepPill(Icons.Rounded.Remove, ink) {
+                            StepPill(Icons.Rounded.Remove, ink, pillBg) {
                                 Haptics.tick()
                                 commit(speedDraft - 0.05f, speedDraft - 0.05f, sync = true)
                             }
@@ -268,68 +299,90 @@ fun PitchSpeedSheet(onDismiss: () -> Unit) {
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                             )
-                            StepPill(Icons.Rounded.Add, ink) {
+                            StepPill(Icons.Rounded.Add, ink, pillBg) {
                                 Haptics.tick()
                                 commit(speedDraft + 0.05f, speedDraft + 0.05f, sync = true)
                             }
                         }
                     }
-                    Slider(
-                        value = speedDraft,
-                        onValueChange = { v ->
-                            val snapped = if (abs(v - 1f) < 0.02f) 1f else v
-                            speedDraft = snapped
-                            pitchDraft = snapped
-                            EqualizerPref.setSpeedAndPitch(ctx, snapped, snapped, synced = true)
+                    CenteredDetentSlider(
+                        value = speedToOctave(speedDraft),
+                        valueRange = -1f..1f,
+                        accent = accent,
+                        trackInactive = trackInactive,
+                        detentColor = muted.copy(alpha = 0.50f),
+                        isLight = isLight,
+                        onValueChange = { t ->
+                            val snappedT = if (abs(t) < 0.045f) 0f else t
+                            val atCenter = snappedT == 0f
+                            if (atCenter && !speedCentered) Haptics.tick()
+                            speedCentered = atCenter
+                            pitchCentered = atCenter
+                            val next = if (atCenter) 1f else ((octaveToSpeed(snappedT) * 100f).roundToInt() / 100f).coerceIn(0.5f, 2f)
+                            speedDraft = next
+                            pitchDraft = next
+                            EqualizerPref.setSpeedAndPitch(ctx, next, next, synced = true)
                         },
-                        valueRange = 0.5f..1.75f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = accent,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.16f),
-                        ),
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text("0.50× (-12 st)", color = muted, fontSize = 11.sp)
-                        Text("1.00× (0 st)", color = muted, fontSize = 11.sp)
-                        Text("1.75× (+9.7 st)", color = muted, fontSize = 11.sp)
+                        Text(
+                            text = "1.00× (0 st)",
+                            color = if (speedCentered) accent else muted,
+                            fontSize = 11.sp,
+                            fontWeight = if (speedCentered) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                        Text("2.00× (+12 st)", color = muted, fontSize = 11.sp)
                     }
                 }
             } else {
-                // Separate Speed & Pitch sliders when unlinked
+                // Separate Speed & Pitch sliders when unlinked (both centered at 1.00× / 0.0 st)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(cardBg)
-                        .border(0.75.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+                        .border(0.75.dp, cardBorder, RoundedCornerShape(18.dp))
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(stringResource(R.string.playback_speed), color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             Text(String.format(Locale.US, "%.2f×", speedDraft), color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         }
-                        Slider(
-                            value = speedDraft,
-                            onValueChange = { v ->
-                                val snapped = if (abs(v - 1f) < 0.02f) 1f else v
-                                speedDraft = snapped
-                                EqualizerPref.setSpeedAndPitch(ctx, snapped, pitchDraft, synced = false)
+                        CenteredDetentSlider(
+                            value = speedToOctave(speedDraft),
+                            valueRange = -1f..1f,
+                            accent = accent,
+                            trackInactive = trackInactive,
+                            detentColor = muted.copy(alpha = 0.50f),
+                            isLight = isLight,
+                            onValueChange = { t ->
+                                val snappedT = if (abs(t) < 0.045f) 0f else t
+                                val atCenter = snappedT == 0f
+                                if (atCenter && !speedCentered) Haptics.tick()
+                                speedCentered = atCenter
+                                val next = if (atCenter) 1f else ((octaveToSpeed(snappedT) * 100f).roundToInt() / 100f).coerceIn(0.5f, 2f)
+                                speedDraft = next
+                                EqualizerPref.setSpeedAndPitch(ctx, next, pitchDraft, synced = false)
                             },
-                            valueRange = 0.5f..2.0f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = accent,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.16f),
-                            ),
                         )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("0.50×", color = muted, fontSize = 10.5.sp)
+                            Text(
+                                text = "1.00×",
+                                color = if (speedCentered) accent else muted,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (speedCentered) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                            Text("2.00×", color = muted, fontSize = 10.5.sp)
+                        }
                     }
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         val stVal = pitchRatioToSemitones(pitchDraft)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(stringResource(R.string.pitch_label), color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -340,21 +393,33 @@ fun PitchSpeedSheet(onDismiss: () -> Unit) {
                                 fontWeight = FontWeight.Bold,
                             )
                         }
-                        Slider(
+                        CenteredDetentSlider(
                             value = stVal,
+                            valueRange = -12f..12f,
+                            accent = accent,
+                            trackInactive = trackInactive,
+                            detentColor = muted.copy(alpha = 0.50f),
+                            isLight = isLight,
                             onValueChange = { st ->
-                                val snappedSt = if (abs(st) < 0.25f) 0f else st
-                                val ratio = semitonesToPitchRatio(snappedSt)
+                                val snappedSt = if (abs(st) < 0.45f) 0f else st
+                                val atCenter = snappedSt == 0f
+                                if (atCenter && !pitchCentered) Haptics.tick()
+                                pitchCentered = atCenter
+                                val ratio = if (atCenter) 1f else semitonesToPitchRatio(snappedSt)
                                 pitchDraft = ratio
                                 EqualizerPref.setSpeedAndPitch(ctx, speedDraft, ratio, synced = false)
                             },
-                            valueRange = -12f..12f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = accent,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.16f),
-                            ),
                         )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("-12 st", color = muted, fontSize = 10.5.sp)
+                            Text(
+                                text = "0 st",
+                                color = if (pitchCentered) accent else muted,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (pitchCentered) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                            Text("+12 st", color = muted, fontSize = 10.5.sp)
+                        }
                     }
                 }
             }
@@ -370,10 +435,10 @@ fun PitchSpeedSheet(onDismiss: () -> Unit) {
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (active) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.07f))
+                            .background(if (active) accent.copy(alpha = if (isLight) 0.16f else 0.24f) else pillBg)
                             .border(
                                 width = 0.75.dp,
-                                color = if (active) accent.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.08f),
+                                color = if (active) accent.copy(alpha = 0.75f) else cardBorder,
                                 shape = RoundedCornerShape(12.dp),
                             )
                             .clickable {
@@ -407,16 +472,53 @@ fun PitchSpeedSheet(onDismiss: () -> Unit) {
 }
 
 @Composable
+private fun CenteredDetentSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    accent: Color,
+    trackInactive: Color,
+    detentColor: Color,
+    isLight: Boolean,
+    onValueChange: (Float) -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(38.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Center tick mark indicating exact 1.00× / 0 st neutral midpoint.
+        Box(
+            modifier = Modifier
+                .size(width = 2.dp, height = 11.dp)
+                .clip(CircleShape)
+                .background(detentColor),
+        )
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            colors = SliderDefaults.colors(
+                thumbColor = if (isLight) accent else Color.White,
+                activeTrackColor = accent,
+                inactiveTrackColor = trackInactive,
+            ),
+        )
+    }
+}
+
+@Composable
 private fun StepPill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     tint: Color,
+    bg: Color,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .size(28.dp)
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.10f))
+            .background(bg)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

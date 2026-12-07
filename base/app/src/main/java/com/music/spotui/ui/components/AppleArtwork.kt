@@ -41,6 +41,18 @@ fun rememberMotionCover(album: String, artist: String, allowed: Boolean): AppleL
     }
 }
 
+/** Square (1:1) animated album cover lookup for framed square sleeves. */
+@Composable
+fun rememberSquareMotionCover(album: String, artist: String, allowed: Boolean): AppleLookup {
+    val context = LocalContext.current.applicationContext
+    return key(album, artist, allowed, com.music.spotui.data.preferences.AppleArtworkPref.on) {
+        val result by produceState(AppleLookup(!allowed)) {
+            if (allowed) value = AppleLookup(true, withTimeoutOrNull(8000) { AppleCatalog.squareMotionCover(context, album, artist) })
+        }
+        result
+    }
+}
+
 /** Apple Music's editorial bio for an album, or null when unavailable. */
 @Composable
 fun rememberAlbumBio(album: String, artist: String): String? {

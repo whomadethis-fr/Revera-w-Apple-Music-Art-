@@ -3,19 +3,29 @@ package com.music.spotui.ui.immersive.motion
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.DecayAnimationSpec
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.IntOffset
 import androidx.navigation.NavBackStackEntry
 import com.music.spotui.ui.look.rememberReduceMotion
 import com.music.spotui.ui.navigation.Routes
+import kotlinx.coroutines.CancellationException
+import kotlin.math.abs
 
 /**
  * The motion constants of the Immersive look in one place, so screens share one feel instead of
@@ -172,4 +182,51 @@ fun LazyItemScope.immersiveItemPlacement(): Modifier {
         fadeOutSpec = null,
         placementSpec = ImmersiveMotion.placementSpring(),
     )
+}
+
+/**
+ * Momentum-based kinetic fling behavior modeled after iOS UIScrollView: uses a low-friction
+ * exponential deceleration curve with a gentle carry boost on brisk flicks so queues, albums,
+ * libraries, and lyrics coast smoothly to a natural stop while slow drags remain 1:1.
+ */
+private class KineticFlingBehavior(
+    private val decay: DecayAnimationSpec<Float>,
+) : FlingBehavior {
+    override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+        if (abs(initialVelocity) <= 1f) return initialVelocity
+        val speed = abs(initialVelocity)
+        val boost = if (speed > 600f) {
+            1f + ((speed - 600f) / 3600f).coerceIn(0f, 0.22f)
+        } else {
+            1f
+        }
+        var velocityLeft = initialVelocity * boost
+        var lastValue = 0f
+        val state = AnimationState(initialValue = 0f, initialVelocity = velocityLeft)
+        try {
+            state.animateDecay(decay) {
+                val delta = value - lastValue
+                val consumed = scrollBy(delta)
+                lastValue = value
+                velocityLeft = velocity
+                if (abs(delta - consumed) > 0.5f) cancelAnimation()
+            }
+        } catch (_: CancellationException) {
+            velocityLeft = state.velocity
+        }
+        return velocityLeft
+    }
+}
+
+/** Smooth kinetic momentum fling for Immersive list views and queue; falls back cleanly under Reduce Motion. */
+@Composable
+fun rememberKineticFlingBehavior(): FlingBehavior {
+    if (rememberReduceMotion()) return ScrollableDefaults.flingBehavior()
+    val decay = remember {
+        exponentialDecay<Float>(
+            frictionMultiplier = 0.68f,
+            absVelocityThreshold = 0.5f,
+        )
+    }
+    return remember(decay) { KineticFlingBehavior(decay) }
 }

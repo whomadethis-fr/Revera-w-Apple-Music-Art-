@@ -77,6 +77,7 @@ internal fun ImmersivePage(
     ImmersivePageFrame {
         LazyColumn(
             state = listState,
+            flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
             contentPadding = PaddingValues(top = immersiveTopContentPadding(), bottom = bottomPadding),
             verticalArrangement = verticalArrangement,
             modifier = modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),

@@ -153,8 +153,7 @@ fun playingSourceLabel(): String {
         SongPlayer.activeDevice.value == null &&
         soloistState.running && soloistState.loggedIn && (soloistState.active || soloistState.playing)
     ) {
-        val ctx = androidx.compose.ui.platform.LocalContext.current
-        return com.music.spotui.soloist.SoloistEngine.qualityLabel(ctx)
+        return "SOLOIST"
     }
     val label = if (!com.music.spotui.di.LocalPlayer.active.value) spotifyQualityLabel(uri) else remember(uri, answers, downloaded) {
         com.music.spotui.di.LocalPlayer.current()?.let { com.music.spotui.extensions.ExtensionAudio.sourceLabel(it, downloaded) }.orEmpty()
@@ -238,7 +237,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                         val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
                         val soloistActive = soloistState.running && soloistState.loggedIn && (soloistState.active || soloistState.playing)
                         if (remote == null) Text(
-                            if (soloistActive) com.music.spotui.soloist.SoloistEngine.qualityLabel(context)
+                            if (soloistActive) com.music.spotui.soloist.SoloistEngine.compactQualityLabel(context)
                             else stringResource(streamingLabel(com.music.spotui.data.preferences.getStreamingQuality(context, com.music.spotui.data.DataSaver.metered))),
                             color = Color(0xFFDDDDDD), fontSize = 12.sp, fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF4A4A4A))
@@ -338,28 +337,41 @@ internal fun streamingLabel(q: com.music.spotui.data.preferences.StreamingQualit
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QualitySheet(onDismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val local = com.music.spotui.di.LocalPlayer.active.value
+    val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
+    val soloistActive = !local &&
+        SongPlayer.activeDevice.value == null &&
+        soloistState.running && soloistState.loggedIn &&
+        (soloistState.active || soloistState.playing)
     val sourceLabel = if (local && com.music.spotui.di.LocalPlayer.current()?.uri?.scheme == "file") playingSourceLabel() else ""
     // Read again when another source plays the song (picked below, see SourcePicker).
     val answers = com.music.spotui.extensions.ExtensionAudio.answers.intValue
-    val now by androidx.compose.runtime.produceState<String?>(null, local, answers) {
-        value = if (local) {
-            val t = com.music.spotui.di.LocalPlayer.current()
-            val file = t?.let { com.music.spotui.data.offline.OfflineStore.byLocalId(it.id) }
-            file?.let { "${it.file.substringAfterLast('.').uppercase()} · ${it.source}" }
-                // A stream an extension gives: the quality it announced, as it said it.
-                ?: t?.uri?.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }
-                    ?.let { com.music.spotui.extensions.ExtensionAudio.qualityOf(it.lastPathSegment.orEmpty()) }
-                ?: ""
-        } else {
-            val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo()
-            if (bitrate <= 0) "" else "${codecName(mime)} · ${bitrate / 1000} kbit/s"
+    val now by androidx.compose.runtime.produceState<String?>(null, local, answers, soloistActive, soloistState.codec, soloistState.bitrateBps) {
+        value = when {
+            soloistActive -> com.music.spotui.soloist.SoloistEngine.detailedQualityLabel(context)
+            local -> {
+                val t = com.music.spotui.di.LocalPlayer.current()
+                val file = t?.let { com.music.spotui.data.offline.OfflineStore.byLocalId(it.id) }
+                file?.let { "${it.file.substringAfterLast('.').uppercase()} · ${it.source}" }
+                    // A stream an extension gives: the quality it announced, as it said it.
+                    ?: t?.uri?.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }
+                        ?.let { com.music.spotui.extensions.ExtensionAudio.qualityOf(it.lastPathSegment.orEmpty()) }
+                    ?: ""
+            }
+            else -> {
+                val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo()
+                if (bitrate <= 0) "" else "${codecName(mime)} · ${bitrate / 1000} kbit/s"
+            }
         }
     }
     com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = SheetColor) {
         Column(Modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
-            Text(stringResource(R.string.quality_sheet_title), color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+            Text(
+                if (soloistActive) "Soloist Quality" else stringResource(R.string.quality_sheet_title),
+                color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            )
             val text = now
             Text(
                 when {
@@ -385,9 +397,64 @@ fun QualitySheet(onDismiss: () -> Unit) {
             }
             // Another audio source for this song and the next ones, until the app restarts.
             SourcePicker(Modifier.padding(top = 12.dp))
-            // The level of the network in use now (Wi-Fi and mobile data each keep their own).
-            if (!local) StreamingQualityPicker(Modifier.padding(top = 12.dp), cellular = com.music.spotui.data.DataSaver.metered,
-                title = if (com.music.spotui.data.DataSaver.metered) R.string.quality_streaming_cell_title else R.string.quality_streaming_wifi_title)
+            if (soloistActive) {
+                SoloistQualityPicker(Modifier.padding(top = 12.dp))
+            } else if (!local) {
+                // The level of the network in use now (Wi-Fi and mobile data each keep their own).
+                StreamingQualityPicker(Modifier.padding(top = 12.dp), cellular = com.music.spotui.data.DataSaver.metered,
+                    title = if (com.music.spotui.data.DataSaver.metered) R.string.quality_streaming_cell_title else R.string.quality_streaming_wifi_title)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SoloistQualityPicker(modifier: Modifier = Modifier) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var selected by remember { mutableStateOf(com.music.spotui.soloist.SoloistEngine.quality(context)) }
+    val tiers = listOf(
+        Triple(com.music.spotui.soloist.SoloistEngine.QUALITY_LOSSLESS, "Lossless", "FLAC · up to 24-bit / 44.1 kHz"),
+        Triple(com.music.spotui.soloist.SoloistEngine.QUALITY_VERY_HIGH, "Very High", "Ogg Vorbis · 320 kbit/s"),
+        Triple(com.music.spotui.soloist.SoloistEngine.QUALITY_HIGH, "High", "Ogg Vorbis · 160 kbit/s"),
+        Triple(com.music.spotui.soloist.SoloistEngine.QUALITY_NORMAL, "Normal", "Ogg Vorbis · 96 kbit/s"),
+    )
+    Column(modifier.fillMaxWidth()) {
+        Text(
+            "SOLOIST STREAMING QUALITY",
+            color = AppMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+        )
+        tiers.forEach { (level, title, detail) ->
+            val current = selected == level
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        if (!current) {
+                            com.music.spotui.di.Haptics.light()
+                            selected = level
+                            com.music.spotui.soloist.SoloistEngine.setQuality(context, level)
+                        }
+                    }
+                    .padding(horizontal = 20.dp, vertical = 11.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        color = if (current) Green else AppText,
+                        fontSize = 15.sp,
+                        fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                    Text(detail, color = AppMuted, fontSize = 12.sp)
+                }
+                Box(
+                    Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(if (current) Green else Color.Transparent),
+                )
+            }
         }
     }
 }

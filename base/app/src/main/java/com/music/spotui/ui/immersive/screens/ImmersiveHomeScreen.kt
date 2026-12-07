@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.foundation.lazy.LazyColumn
@@ -81,7 +83,6 @@ import com.music.spotui.ui.immersive.shell.LocalBarControlSize
 import com.music.spotui.ui.immersive.shell.immersiveChromeScroll
 import com.music.spotui.ui.immersive.shell.immersiveHeaderContentPadding
 import com.music.spotui.ui.immersive.shell.rememberTopBarCollapse
-import com.music.spotui.data.entity.withoutNewReleases
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.TabReselect
 import com.music.spotui.ui.viewmodel.HomeViewModel
@@ -145,9 +146,8 @@ fun ImmersiveHomeScreen(navController: NavController) {
             homeViewModel.selectFacet("")
         }
     }
-    val newReleasesHeading = stringResource(R.string.browse_new_releases)
-    val sections = remember(feed, hideDj, podcastsShown, audiobooksShown, newReleasesHeading) {
-        val all = feed?.sections.orEmpty().withoutPodcastShows().withoutNewReleases(newReleasesHeading)
+    val sections = remember(feed, hideDj, podcastsShown, audiobooksShown) {
+        val all = feed?.sections.orEmpty().withoutPodcastShows()
         if (hideDj && feed?.provider == "spotify") all.withoutDj() else all
     }
     // Only the untitled section the web home starts with is a shortcut grid; a titled lead
@@ -173,6 +173,7 @@ fun ImmersiveHomeScreen(navController: NavController) {
         androidx.compose.material3.pulltorefresh.PullToRefreshBox(isRefreshing = refreshing, onRefresh = homeViewModel::refresh) {
         LazyColumn(
             state = listState,
+            flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
             // The greeting is the floating header's own title, so the feed starts right under it
             // (it used to be a large title under an empty bar row: the gap at the top of Home).
             contentPadding = PaddingValues(top = immersiveHeaderContentPadding(), bottom = Immersive.BottomChrome),
@@ -247,21 +248,22 @@ fun ImmersiveHomeScreen(navController: NavController) {
         // The greeting, the bell and the profile disc on floating glass; the feed scrolls under it.
         ImmersiveFloatingHeader(title, collapse = rememberTopBarCollapse(listState, 24.dp)) {
             // Friend activity, out of the tab bar: beside the profile, as Spotify has it.
+            val size = LocalBarControlSize.current
             com.music.spotui.ui.immersive.shell.ImmersiveBarAction(
                 androidx.compose.ui.graphics.vector.ImageVector.vectorResource(R.drawable.ic_friends_big),
                 contentDescription = stringResource(R.string.friends_title),
                 onClick = { navController.navigate(com.music.spotui.ui.navigation.Routes.Friends.route) },
             )
-            val size = LocalBarControlSize.current
+            Spacer(Modifier.width(4.dp))
             WhatsNewBell(size) { navController.navigate(Routes.WhatsNew.route) }
-            // The tap area is the header's full height and reaches past the disc toward the
-            // title, so the small disc of the minimized bar is still easy to hit.
+            Spacer(Modifier.width(8.dp))
             Box(
                 Modifier
+                    .padding(end = 4.dp)
                     .height(ImmersiveHeaderContentHeight)
-                    .width(size + 20.dp)
+                    .width(size)
                     .immersiveClickable(onClick = { if (feed?.provider == "ytmusic") navController.navigate(Routes.Settings.route) else showProfile = true }),
-                contentAlignment = Alignment.CenterEnd,
+                contentAlignment = Alignment.Center,
             ) {
                 Box(
                     Modifier.size(size).graphicsLayer { scaleX = size / 44.dp; scaleY = scaleX },
@@ -276,13 +278,13 @@ fun ImmersiveHomeScreen(navController: NavController) {
     }
 }
 
-/** The bell left of the profile disc: opens "What's New". Its tap area is the header's full height, as the disc's is. */
+/** The bell left of the profile disc: opens "What's New". Matches ImmersiveBarAction's geometry and padding. */
 @Composable
 private fun WhatsNewBell(size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
     Box(
         Modifier
-            .height(ImmersiveHeaderContentHeight)
-            .width(size)
+            .size(size)
+            .clip(CircleShape)
             .immersiveClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -290,7 +292,7 @@ private fun WhatsNewBell(size: androidx.compose.ui.unit.Dp, onClick: () -> Unit)
             androidx.compose.material.icons.Icons.Rounded.NotificationsNone,
             contentDescription = stringResource(R.string.whats_new_title),
             tint = Immersive.Text,
-            modifier = Modifier.size(size * 0.55f),
+            modifier = Modifier.size(size * 0.54f),
         )
     }
 }

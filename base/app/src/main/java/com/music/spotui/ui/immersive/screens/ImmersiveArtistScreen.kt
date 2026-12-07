@@ -335,6 +335,7 @@ private fun ArtistOverviewContent(
         )
         LazyColumn(
             state = listState,
+            flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
             contentPadding = PaddingValues(bottom = Immersive.BottomChrome),
             modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),
         ) {
@@ -388,7 +389,7 @@ private fun ArtistOverviewContent(
                         },
                         size = PlayButton,
                         iconScale = PLAY_ICON_SCALE,
-                        containerColor = Color.White,
+                        containerColor = Immersive.Text,
                     )
                     if (onSpotify) {
                         if (followBusy) {

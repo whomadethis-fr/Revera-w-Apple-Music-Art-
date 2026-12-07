@@ -61,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -277,7 +278,10 @@ internal fun CurrentLyricStrip(
     CurrentLyricLine(
         lyricsState = lyricsState,
         playing = state.playing && !state.buffering,
-        position = { if (hold && state.blend != null) state.blend.positionMs() else state.positionMs() },
+        position = {
+            if (hold && state.blend != null) state.blend.positionMs()
+            else com.music.spotui.soloist.SoloistEngine.adjustLyricsPosition(state.positionMs())
+        },
         onOpenLyrics = onOpenLyrics,
         modifier = modifier,
     )
@@ -571,15 +575,10 @@ internal fun PlayerScrubber(
             activeColor = androidx.compose.ui.graphics.lerp(Color.White, tint, 0.30f).copy(alpha = 0.95f),
             inactiveColor = tint.copy(alpha = 0.30f),
         )
-        PlayerScrubberReadout(
-            times = { ScrubTimes(frame, scrub, state) },
-            source = {
-                if (onSource != null) PlaybackQualityBadge(
-                    state = state,
-                    onSource = onSource,
-                    onSourceLong = onSourceLong ?: {},
-                )
-            },
+        ScrubTimesWithQuality(
+            frame = frame,
+            scrub = scrub,
+            state = state,
         )
         val ab by com.music.spotui.di.SongPlayer.abLoop
         if (ab.aMs != null) {
@@ -606,7 +605,7 @@ internal fun PlayerScrubber(
     }
 }
 
-/** Keep the source below the times rather than layering a variable-width badge between them. */
+/** Kept for compatibility; the Immersive player uses [ScrubTimesWithQuality] inline between the times. */
 @Composable
 internal fun PlayerScrubberReadout(times: @Composable () -> Unit, source: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -615,8 +614,13 @@ internal fun PlayerScrubberReadout(times: @Composable () -> Unit, source: @Compo
     }
 }
 
+/**
+ * BitChord-style timestamp + quality/source row: elapsed on the left, non-interactive
+ * lossless/source readout centered between the timestamps, remaining time on the right.
+ * Quality and audio source are changed solely from the three-dot menu.
+ */
 @Composable
-private fun ScrubTimes(
+private fun ScrubTimesWithQuality(
     frame: State<Long>,
     scrub: PlayerScrub,
     state: ImmersivePlayerState,
@@ -625,21 +629,37 @@ private fun ScrubTimes(
     val shown = scrub.shown(state.positionMs(), state.durationMs)
     val duration = state.durationMs.coerceAtLeast(0L)
     val elapsed = (shown * duration).toLong()
-    PlayerTimeLabels {
+    val timeColor = LocalPlayerTint.current.copy(alpha = 0.72f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
             text = formatTime(elapsed),
             style = Immersive.Caption,
-            color = LocalPlayerTint.current.copy(alpha = 0.72f),
+            color = timeColor,
+            maxLines = 1,
         )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            PlaybackQualityBadge(state = state)
+        }
         Text(
             text = "-" + formatTime(duration - elapsed),
             style = Immersive.Caption,
-            color = LocalPlayerTint.current.copy(alpha = 0.72f),
+            color = timeColor,
+            maxLines = 1,
         )
     }
 }
 
-/** Source metadata never shares this row. Very large times can wrap onto separate rows. */
+/** Used by Classic player for wrap-safe time labels. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlayerTimeLabels(modifier: Modifier = Modifier, labels: @Composable () -> Unit) {
@@ -648,15 +668,13 @@ internal fun PlayerTimeLabels(modifier: Modifier = Modifier, labels: @Composable
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlaybackQualityBadge(
     state: ImmersivePlayerState,
-    onSource: () -> Unit,
-    onSourceLong: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (!com.music.spotui.data.preferences.PlayerSourceLinePref.shown || state.adPlaying) return
+    val context = androidx.compose.ui.platform.LocalContext.current
     val mixing = state.blend != null
     if (mixing) {
         QualityBadgeRow(
@@ -675,25 +693,36 @@ private fun PlaybackQualityBadge(
     val stream = remember(localTrack, answers) {
         localTrack?.uri?.takeIf { it.scheme == ExtensionAudio.SCHEME }?.lastPathSegment?.let(ExtensionAudio::streamOf)
     }
-    val clickableModifier = modifier.combinedClickable(
-        interactionSource = remember { MutableInteractionSource() },
-        indication = null,
-        onClick = { Haptics.click(); onSource() },
-        onLongClick = { Haptics.click(); onSourceLong() },
-    )
     if (routing) {
         QualityBadgeRow(
             text = stringResource(R.string.player_badge_upgrading),
             iconPainter = painterResource(R.drawable.ic_bc_lossless),
             animated = false,
             pulsing = true,
-            modifier = clickableModifier,
+            modifier = modifier,
+        )
+        return
+    }
+    val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
+    val soloistActive = !com.music.spotui.di.LocalPlayer.active.value &&
+        SongPlayer.activeDevice.value == null &&
+        soloistState.running && soloistState.loggedIn &&
+        (soloistState.active || soloistState.playing)
+    if (soloistActive) {
+        val compactQ = com.music.spotui.soloist.SoloistEngine.compactQualityLabel(context)
+        val label = if (compactQ.isNotBlank()) "Soloist · $compactQ" else "Soloist"
+        QualityBadgeRow(
+            text = label,
+            iconPainter = if (soloistState.isLossless) painterResource(R.drawable.ic_bc_lossless) else rememberVectorPainter(Icons.Rounded.Headphones),
+            iconSize = if (soloistState.isLossless) Dp.Unspecified else 13.dp,
+            animated = soloistState.isLossless,
+            modifier = modifier,
         )
         return
     }
     // A download's metadata should not be mistaken for a live lossless/high-quality stream badge.
     if (localTrack?.uri?.scheme == "file" && sourceLabel.isNotBlank()) {
-        QualityBadgeRow(sourceLabel, iconPainter = null, animated = false, modifier = clickableModifier)
+        QualityBadgeRow(sourceLabel, iconPainter = null, animated = false, modifier = modifier)
         return
     }
     val codec = stream?.codec.orEmpty()
@@ -718,7 +747,7 @@ private fun PlaybackQualityBadge(
             text = stringResource(if (isHiRes) R.string.player_badge_hi_res_lossless else R.string.player_badge_lossless),
             iconPainter = painterResource(R.drawable.ic_bc_lossless),
             animated = true,
-            modifier = clickableModifier,
+            modifier = modifier,
         )
         return
     }
@@ -730,14 +759,14 @@ private fun PlaybackQualityBadge(
             iconPainter = rememberVectorPainter(Icons.Rounded.Headphones),
             iconSize = 13.dp,
             animated = false,
-            modifier = clickableModifier,
+            modifier = modifier,
         )
     } else {
         QualityBadgeRow(
             text = sourceLabel,
             iconPainter = null,
             animated = false,
-            modifier = clickableModifier,
+            modifier = modifier,
         )
     }
 }

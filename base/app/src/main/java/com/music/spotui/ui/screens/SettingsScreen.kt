@@ -207,12 +207,6 @@ fun SettingsScreen(navController: NavController) {
                     Text(stringResource(R.string.soloist_settings_detail, connectName), color = AppMuted, fontSize = 12.sp)
                 }
             }
-            if (com.music.spotui.di.MusicHaptics.supported()) OptionRow(
-                label = stringResource(R.string.music_haptics_title),
-                detail = stringResource(R.string.music_haptics_detail),
-                checked = com.music.spotui.di.MusicHaptics.enabled,
-                onChecked = { com.music.spotui.di.MusicHaptics.setEnabled(ctx, it) },
-            )
             OptionRow(
                 label = stringResource(R.string.volume_pause_zero_title),
                 detail = stringResource(R.string.volume_pause_zero_detail),
@@ -528,6 +522,12 @@ fun SettingsScreen(navController: NavController) {
                 detail = "Artist logos and photos, moving portraits and animated album covers. Moving ones also follow your Canvas data and battery settings.",
                 checked = com.music.spotui.data.preferences.AppleArtworkPref.on,
                 onChecked = { com.music.spotui.data.preferences.AppleArtworkPref.set(ctx, it) },
+            )
+            if (com.music.spotui.data.preferences.AppleArtworkPref.on) OptionRow(
+                label = stringResource(R.string.settings_motion_album_covers_title),
+                detail = stringResource(R.string.settings_motion_album_covers_detail),
+                checked = com.music.spotui.data.preferences.FullscreenMotionCoverPref.on,
+                onChecked = { com.music.spotui.data.preferences.FullscreenMotionCoverPref.set(ctx, it) },
             )
             OptionRow(
                 label = stringResource(R.string.settings_music_video_title),

@@ -39,6 +39,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -189,7 +190,7 @@ internal val PLAYER_MAX_WIDTH = 560.dp
 /** How long the sleeve takes to travel between the full player and the header. */
 private const val PANEL_TRAVEL_MS = com.music.spotui.ui.immersive.motion.ImmersiveMotion.LONG_MS
 
-private val ArtCorner = RoundedCornerShape(8.dp)
+private val ArtCorner = RoundedCornerShape(12.dp)
 private const val HERO_FADE_FRACTION = 0.42f
 private const val MIX_BEAT_GROW = 0.025f
 
@@ -660,6 +661,11 @@ fun ImmersivePlayer(
         mutableStateOf(canvasUrl != null && com.music.spotui.ui.components.CanvasPlayer.isReady(canvasUrl))
     }
     val canvasOn = canvasUrl != null && canvasShown && !state.adPlaying && panel == Panel.NONE
+    val squareMotionUrl = com.music.spotui.ui.components.rememberSquareAlbumMotion(
+        album = state.album,
+        artist = state.artist,
+        allowedExtra = !state.adPlaying && !canvasOn && state.album.isNotBlank(),
+    )
     // Opening on a clip already showing starts at the end; every later change animates from where it is.
     val canvasOpen = remember { androidx.compose.animation.core.Animatable(if (canvasOn) 1f else 0f) }
     // Opening the player: the heart of the song shown is checked again if its state is old.
@@ -1096,11 +1102,23 @@ fun ImmersivePlayer(
                                 contentScale = ContentScale.Crop,
                                 loading = placeholder(R.drawable.placeholder),
                                 failure = placeholder(R.drawable.placeholder),
-                                modifier = Modifier.fillMaxSize().artworkLoop(PlayerSheet.open.value && state.playing && !state.buffering && !state.adPlaying && !canvasOn && panel == Panel.NONE),
+                                modifier = Modifier.fillMaxSize().artworkLoop(
+                                    PlayerSheet.open.value && state.playing && !state.buffering && !state.adPlaying && !canvasOn && squareMotionUrl == null && panel == Panel.NONE,
+                                ),
                                 requestBuilderTransform = { it.override(COVER_DECODE_PX) },
                             )
+                            if (squareMotionUrl != null && !heroMode && !canvasOn && coverSwipe.overrideCoverUrl == null && coverSwipe.outgoingCoverUrl == null) {
+                                com.music.spotui.ui.components.MotionVideo(
+                                    url = squareMotionUrl,
+                                    modifier = Modifier.fillMaxSize().clip(ArtCorner),
+                                    active = PlayerSheet.open.value && state.playing && !state.buffering && !state.adPlaying && panel == Panel.NONE && !canvasOn,
+                                )
+                            }
                             if (coverSwipe.overrideCoverUrl == null && coverSwipe.outgoingCoverUrl == null) {
                                 SongBlendCover(blend, Modifier.fillMaxSize()) { it.override(COVER_DECODE_PX) }
+                            }
+                            if (!heroMode) {
+                                Box(Modifier.fillMaxSize().border(0.5.dp, Color.White.copy(alpha = 0.14f), ArtCorner))
                             }
                         }
                     }
@@ -1416,10 +1434,11 @@ private fun rememberImmersiveCanvas(state: ImmersivePlayerState): String? {
     // Known already (looked up when the song started): this very frame, not one later.
     val known = remember(trackId) { com.music.spotui.di.Graph.api.knownCanvas(trackId)?.getOrNull() }
     val show = allowed && trackId.isNotBlank() && !state.adPlaying
-    // Apple Music's moving cover wins; the Canvas waits for Apple's answer so one never replaces the other.
-    val apple = com.music.spotui.ui.components.rememberMotionCover(state.album, state.artist, show)
-    if (!show || !apple.done) return null
-    return apple.url ?: if (canvas.trackId == trackId) canvas.url else known
+    // Apple Music's moving cover wins when full-screen motion covers are enabled; otherwise fall back to regular cover/Canvas.
+    val motionCoverAllowed = show && com.music.spotui.data.preferences.FullscreenMotionCoverPref.on
+    val apple = com.music.spotui.ui.components.rememberMotionCover(state.album, state.artist, motionCoverAllowed)
+    if (!show || (motionCoverAllowed && !apple.done)) return null
+    return (if (motionCoverAllowed) apple.url else null) ?: if (canvas.trackId == trackId) canvas.url else known
 }
 
 @OptIn(ExperimentalGlideComposeApi::class)
@@ -1842,9 +1861,22 @@ private fun LandscapePlayer(
                                         modifier = Modifier.fillMaxSize(),
                                         requestBuilderTransform = { it.override(COVER_DECODE_PX) },
                                     )
+                                    val landscapeSquareMotion = com.music.spotui.ui.components.rememberSquareAlbumMotion(
+                                        album = state.album,
+                                        artist = state.artist,
+                                        allowedExtra = !state.adPlaying && state.album.isNotBlank(),
+                                    )
+                                    if (landscapeSquareMotion != null && coverSwipe.overrideCoverUrl == null && coverSwipe.outgoingCoverUrl == null) {
+                                        com.music.spotui.ui.components.MotionVideo(
+                                            url = landscapeSquareMotion,
+                                            modifier = Modifier.fillMaxSize().clip(ArtCorner),
+                                            active = PlayerSheet.open.value && state.playing && !state.buffering && !state.adPlaying,
+                                        )
+                                    }
                                     if (coverSwipe.overrideCoverUrl == null && coverSwipe.outgoingCoverUrl == null) {
                                         SongBlendCover(state.blend, Modifier.fillMaxSize()) { it.override(COVER_DECODE_PX) }
                                     }
+                                    Box(Modifier.fillMaxSize().border(0.5.dp, Color.White.copy(alpha = 0.14f), ArtCorner))
                                 }
                             }
                         }

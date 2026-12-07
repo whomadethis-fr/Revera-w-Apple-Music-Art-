@@ -4,6 +4,7 @@ package com.music.spotui.soloist
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.os.Build
 import android.system.Os
 import android.util.Log
 import java.io.File
@@ -34,8 +35,17 @@ object SoloistRuntime {
 
     /** Soloist is built for arm64 only: elsewhere the APK carries no runtime. */
     fun isSupported(context: Context): Boolean =
-        android.os.Build.SUPPORTED_64_BIT_ABIS.contains("arm64-v8a") &&
-            File(native(context), "libsqlaunch.so").exists()
+        File(native(context), "libsqlaunch.so").exists()
+
+    /** Short diagnostic line for troubleshooting runtime extraction / ABI mismatches. */
+    fun diagnostics(context: Context): String {
+        val nativeDir = native(context)
+        val launch = File(nativeDir, "libsqlaunch.so")
+        val ld = File(nativeDir, "libsqld.so")
+        val bin = binary(context)
+        val abis = Build.SUPPORTED_ABIS.joinToString(",")
+        return "abis=[$abis] nativeDir=${nativeDir.path} launch=${launch.exists()} ld=${ld.exists()} bin=${bin.exists()}(${bin.length()}B)"
+    }
 
     /** Links the runtime when the APK path changed, updates CA certs, and copies any staged files. */
     fun install(context: Context): File {
@@ -80,7 +90,7 @@ object SoloistRuntime {
         val marker = File(dst, "runtime.version")
         val lib = File(dst, "lib")
         if (marker.exists() && runCatching { marker.readText() }.getOrNull() == nativeDir.path &&
-            File(lib, "libc.so.6").exists()
+            File(lib, "libc.so.6").exists() && File(lib, "libpulse.so.0").exists()
         ) return
         lib.deleteRecursively()
         lib.mkdirs()
@@ -112,9 +122,10 @@ object SoloistRuntime {
 
     /** The listener's Soloist key, from Spotify for Developers; kept only in private app storage. */
     fun setKey(context: Context, key: String) {
+        val cleaned = key.trim().filter { !it.isISOControl() }
         val file = File(home(context).apply { mkdirs() }, "key")
-        if (key.isBlank()) file.delete() else file.writeText(key.trim())
-        SoloistEngine.onConfigChanged(context)
+        if (cleaned.isEmpty()) file.delete() else file.writeText(cleaned)
+        SoloistEngine.onConfigChanged(context, keyChanged = true)
     }
 
     fun command(context: Context, dir: File): List<String> {
@@ -150,8 +161,9 @@ object SoloistRuntime {
     /**
      * Writes Soloist's per-account audio quality prefs (read on start):
      * 5 = Lossless FLAC, 4 = Very High (320 kbps), 3 = High (160 kbps), 2 = Normal (96 kbps).
+     * Returns true if any prefs file was modified on disk.
      */
-    fun writeQuality(dir: File, level: Int, normalise: Boolean = true) {
+    fun writeQuality(dir: File, level: Int, normalise: Boolean = true): Boolean {
         val users = File(dir, "data/settings/Users")
         val wanted = linkedMapOf(
             "audio.play_bitrate_enumeration" to "$level",
@@ -159,11 +171,18 @@ object SoloistRuntime {
             "audio.play_bitrate_non_metered_migrated" to "true",
             "audio.normalize_v2" to "$normalise",
         )
+        var changed = false
         users.listFiles().orEmpty().map { File(it, "prefs") }.filter { it.isFile }.forEach { prefs ->
             runCatching {
-                val kept = prefs.readLines().filter { it.isNotBlank() && it.substringBefore('=') !in wanted.keys }
-                prefs.writeText((kept + wanted.map { (k, v) -> "$k=$v" }).joinToString("\n", postfix = "\n"))
+                val before = prefs.readText()
+                val kept = before.lines().filter { it.isNotBlank() && it.substringBefore('=') !in wanted.keys }
+                val after = (kept + wanted.map { (k, v) -> "$k=$v" }).joinToString("\n", postfix = "\n")
+                if (after != before) {
+                    prefs.writeText(after)
+                    changed = true
+                }
             }
         }
+        return changed
     }
 }

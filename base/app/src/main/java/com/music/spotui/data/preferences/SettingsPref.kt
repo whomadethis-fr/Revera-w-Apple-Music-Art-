@@ -294,6 +294,22 @@ object AppleArtworkPref {
 }
 
 /**
+ * "Full-screen motion album covers" (on by default): when off, animated Apple Music album covers
+ * are not shown full-screen on Now Playing or Album pages, keeping standard framed album sleeves
+ * while preserving artist logos, portraits, and editorial bios.
+ */
+object FullscreenMotionCoverPref {
+    private const val KEY = "fullscreen_motion_covers_enabled"
+    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+        private set
+
+    fun set(c: Context, value: Boolean) {
+        on = value
+        prefs(c).edit().putBoolean(KEY, value).apply()
+    }
+}
+
+/**
  * "Music videos": the video button in the player, the lookup behind it and a clip that starts
  * by itself on the next song. On by default; off, the player is audio (and Canvas) only.
  */
@@ -982,4 +998,81 @@ object LyricsSourceOrderPref {
         .mapIndexed { idx, id -> "${idx + 1}. ${displayName(id)}" }
         .joinToString(" · ")
 }
+
+/**
+ * Appearance mode for the Immersive look:
+ * - [SYSTEM] follows Android's system Light / Dark theme automatically.
+ * - [LIGHT] forces crisp light surfaces across Immersive pages.
+ * - [DARK] forces dark surfaces (or AMOLED Black when enabled).
+ */
+enum class ImmersiveThemeMode(val key: String) {
+    SYSTEM("system"),
+    LIGHT("light"),
+    DARK("dark"),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): ImmersiveThemeMode? = entries.firstOrNull { it.key == raw }
+    }
+}
+
+/**
+ * Theme preference for the Immersive look: supports automatic switching with Android's system
+ * Light / Dark theme ([ImmersiveThemeMode.SYSTEM]), manual [ImmersiveThemeMode.LIGHT], or manual
+ * [ImmersiveThemeMode.DARK].
+ */
+object ImmersiveLightModePref {
+    private const val KEY = "immersive_light_mode"
+    private const val KEY_MODE = "immersive_theme_mode"
+
+    private fun readSystemDark(): Boolean = runCatching {
+        (com.music.spotui.di.Graph.app.resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+    }.getOrDefault(true)
+
+    private fun loadInitialMode(): ImmersiveThemeMode = runCatching {
+        val sp = prefs(com.music.spotui.di.Graph.app)
+        val saved = ImmersiveThemeMode.fromKey(sp.getString(KEY_MODE, null))
+        saved ?: if (sp.getBoolean(KEY, false)) ImmersiveThemeMode.LIGHT else ImmersiveThemeMode.DARK
+    }.getOrDefault(ImmersiveThemeMode.DARK)
+
+    var mode by androidx.compose.runtime.mutableStateOf(loadInitialMode())
+        private set
+
+    var systemDark by androidx.compose.runtime.mutableStateOf(readSystemDark())
+        private set
+
+    /** True whenever Immersive should currently render its Light appearance. */
+    val on: Boolean
+        get() = when (mode) {
+            ImmersiveThemeMode.LIGHT -> true
+            ImmersiveThemeMode.DARK -> false
+            ImmersiveThemeMode.SYSTEM -> !systemDark
+        }
+
+    fun setMode(c: Context, next: ImmersiveThemeMode) {
+        mode = next
+        prefs(c).edit()
+            .putString(KEY_MODE, next.key)
+            .putBoolean(KEY, next == ImmersiveThemeMode.LIGHT)
+            .apply()
+        if (next == ImmersiveThemeMode.LIGHT) {
+            runCatching { app.myspoti.power.EnergySettings.setBlackBackground(false) }
+        }
+    }
+
+    fun set(c: Context, value: Boolean) {
+        setMode(c, if (value) ImmersiveThemeMode.LIGHT else ImmersiveThemeMode.DARK)
+    }
+
+    /** Called from [com.music.spotui.ui.theme.SpotuiTheme] so [ImmersiveThemeMode.SYSTEM] reacts live. */
+    fun updateSystemDark(dark: Boolean) {
+        if (systemDark != dark) {
+            systemDark = dark
+        }
+    }
+}
+
+
 

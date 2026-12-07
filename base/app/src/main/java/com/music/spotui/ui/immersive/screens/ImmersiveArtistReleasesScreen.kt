@@ -91,6 +91,7 @@ fun ImmersiveArtistReleasesScreen(navController: NavController, artistName: Stri
     Box(Modifier.fillMaxSize().background(Immersive.PageFill)) {
         LazyColumn(
             state = listState,
+            flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
             contentPadding = PaddingValues(top = immersiveTopContentPadding(), bottom = Immersive.BottomChrome),
             modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),
         ) {

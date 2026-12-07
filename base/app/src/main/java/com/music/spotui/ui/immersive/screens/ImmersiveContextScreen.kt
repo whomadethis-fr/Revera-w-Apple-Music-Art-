@@ -257,10 +257,42 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
     val tapper = rememberTrackTapper()
 
     // The page's colours, all from the cover (Liked Songs: from its drawn sleeve).
-    val pal = rememberDetailPalette(
+    val rawPal = rememberDetailPalette(
         imageUrl = com.music.spotui.ui.components.spotifyImageUrl(p.coverUri) ?: p.coverUri,
         fixed = if (isLiked) DetailSeed(LikedTint, LikedAccent) else null,
     )
+    val isLight = Immersive.isLight
+    val pal = remember(rawPal, isLight) {
+        if (!isLight) {
+            ContextVisualPalette(
+                background = rawPal.background,
+                secondary = rawPal.secondary,
+                accent = rawPal.accent,
+                elevated = rawPal.elevated,
+                divider = rawPal.divider,
+            )
+        } else {
+            val hsl = FloatArray(3)
+            androidx.core.graphics.ColorUtils.colorToHSL(
+                android.graphics.Color.argb(
+                    255,
+                    (rawPal.accent.red * 255f).toInt().coerceIn(0, 255),
+                    (rawPal.accent.green * 255f).toInt().coerceIn(0, 255),
+                    (rawPal.accent.blue * 255f).toInt().coerceIn(0, 255),
+                ),
+                hsl,
+            )
+            val bgHsl = floatArrayOf(hsl[0], hsl[1].coerceIn(0.06f, 0.22f), 0.955f)
+            val accHsl = floatArrayOf(hsl[0], hsl[1].coerceIn(0.62f, 0.92f), hsl[2].coerceAtMost(0.45f))
+            ContextVisualPalette(
+                background = Color(androidx.core.graphics.ColorUtils.HSLToColor(bgHsl)),
+                secondary = Color(0xFF111114).copy(alpha = 0.60f),
+                accent = Color(androidx.core.graphics.ColorUtils.HSLToColor(accHsl)),
+                elevated = Color.Black.copy(alpha = 0.055f),
+                divider = Color.Black.copy(alpha = 0.09f),
+            )
+        }
+    }
     // A wallpaper the user chose stays visible behind lists; an album is its own cover's colour.
     val tinted = p.type == "album" || !com.music.spotui.data.preferences.WallpaperPref.active
     val pageColor = if (tinted) pal.background else Color.Transparent
@@ -559,6 +591,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
         ) {
         LazyColumn(
             state = listState,
+            flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
             contentPadding = PaddingValues(bottom = Immersive.BottomChrome),
             // The colour is painted inside the recorded layer too, so the glass over the list sees it.
             modifier = Modifier.fillMaxSize().immersiveHazeSource().background(pageColor).immersiveChromeScroll(),
@@ -801,6 +834,15 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
 private val LikedTint = Color(0xFF4A3FA8)
 private val LikedAccent = Color(0xFFA9A2FF)
 
+/** Resolved light- or dark-mode page colours derived from the cover's [DetailPalette]. */
+private data class ContextVisualPalette(
+    val background: Color,
+    val secondary: Color,
+    val accent: Color,
+    val elevated: Color,
+    val divider: Color,
+)
+
 /**
  * Everything above "About" and the track list: the sleeve, the title, the owner, the meta line and
  * the Shuffle / Play / Save row.
@@ -809,7 +851,7 @@ private val LikedAccent = Color(0xFFA9A2FF)
 private fun ContextHeader(
     navController: NavController,
     p: ContextPageModel,
-    pal: DetailPalette,
+    pal: ContextVisualPalette,
     pageColor: Color,
     sleeve: Dp,
     isLiked: Boolean,
@@ -826,10 +868,13 @@ private fun ContextHeader(
 ) {
     val isAlbum = p.type == "album"
     val coverShape = RoundedCornerShape(22.dp)
-    // An album with Apple's tall moving cover opens full screen with it instead of the sleeve.
+    // An album with Apple's tall moving cover opens full screen when Full-screen motion covers is on;
+    // when off, Apple's square 1:1 motion cover plays inside the rounded square sleeve.
     val window = com.music.spotui.ui.components.windowSize()
     val motion = if (isAlbum && !window.large && !window.shortAndWide)
         com.music.spotui.ui.components.rememberAlbumMotion(p.name, p.ownerName) else null
+    val squareMotion = if (isAlbum && motion == null)
+        com.music.spotui.ui.components.rememberSquareAlbumMotion(p.name, p.ownerName) else null
     val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
     // Coordinated artwork-into-album-page expansion so opening an album feels visually connected.
     val artExpand = remember(p.uri) { androidx.compose.animation.core.Animatable(if (reduceMotion) 1f else 0.91f) }
@@ -860,6 +905,7 @@ private fun ContextHeader(
                 com.music.spotui.ui.components.AlbumMotionHero(motion, p.coverUri, pageColor)
             }
         } else {
+            val sleeveRim = if (Immersive.isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.14f)
             Box(
                 modifier = Modifier
                     .fillMaxWidth(),
@@ -873,9 +919,10 @@ private fun ContextHeader(
                             scaleX = s
                             scaleY = s
                         }
-                        .shadow(SleeveShadow, coverShape),
+                        .shadow(SleeveShadow, coverShape)
+                        .clip(coverShape),
                 ) {
-                    if (isLiked) LikedSleeve(Modifier.matchParentSize().clip(coverShape))
+                    if (isLiked) LikedSleeve(Modifier.matchParentSize())
                     else {
                         ImmersiveCover(
                             url = p.coverUri,
@@ -883,7 +930,14 @@ private fun ContextHeader(
                             shape = coverShape,
                             placeholderIcon = if (isAlbum) Icons.Rounded.Album else Icons.Rounded.QueueMusic,
                         )
+                        if (squareMotion != null) {
+                            com.music.spotui.ui.components.MotionVideo(
+                                url = squareMotion,
+                                modifier = Modifier.matchParentSize().clip(coverShape),
+                            )
+                        }
                     }
+                    Box(Modifier.matchParentSize().border(0.5.dp, sleeveRim, coverShape))
                 }
             }
         }
@@ -1016,9 +1070,13 @@ private fun DetailActionRow(
     onShuffle: () -> Unit,
     onToggleSaved: () -> Unit,
 ) {
+    val isLight = Immersive.isLight
     val disc = Modifier.size(54.dp).clip(CircleShape)
-        .background(Color.White.copy(alpha = 0.08f))
-        .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+        .background(if (isLight) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.08f))
+        .border(1.dp, if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.12f), CircleShape)
+    val discIdleTint = if (isLight) Color(0xFF111114) else Color.White
+    val playPillBg = if (isLight) Color(0xFF111114) else Color.White
+    val playPillFg = if (isLight) Color.White else Color.Black
     Row(
         // At most phone-wide: on a large window the Play pill ran across the whole page.
         modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(horizontal = HeaderGutter),
@@ -1029,23 +1087,23 @@ private fun DetailActionRow(
             Icon(
                 if (smart) Icons.Rounded.AutoAwesome else Icons.Rounded.Shuffle,
                 contentDescription = stringResource(R.string.immersive_shell_shuffle),
-                tint = if (shuffled || smart) accent else Color.White,
+                tint = if (shuffled || smart) accent else discIdleTint,
                 modifier = Modifier.size(24.dp),
             )
         }
         Row(
-            Modifier.weight(1f).height(54.dp).clip(CircleShape).background(Color.White).immersiveClickable(onClick = onPlay),
+            Modifier.weight(1f).height(54.dp).clip(CircleShape).background(playPillBg).immersiveClickable(onClick = onPlay),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = null, tint = Color.Black, modifier = Modifier.size(26.dp),
+                contentDescription = null, tint = playPillFg, modifier = Modifier.size(26.dp),
             )
             Spacer(Modifier.width(6.dp))
             Text(
                 stringResource(if (playing) R.string.immersive_detail_pause else R.string.immersive_shell_play),
-                style = Immersive.BodyStrong.copy(color = Color.Black, fontSize = 18.sp),
+                style = Immersive.BodyStrong.copy(color = playPillFg, fontSize = 18.sp),
             )
         }
         // A spacer where there is nothing to save, so Play keeps the middle.
@@ -1053,7 +1111,7 @@ private fun DetailActionRow(
             Icon(
                 if (saved) Icons.Rounded.Check else Icons.Rounded.Add,
                 contentDescription = stringResource(if (saved) R.string.immersive_detail_unsave else R.string.immersive_detail_save),
-                tint = if (saved) accent else Color.White,
+                tint = if (saved) accent else discIdleTint,
                 modifier = Modifier.size(26.dp),
             )
         } else Spacer(Modifier.size(54.dp))
@@ -1065,7 +1123,7 @@ private fun DetailActionRow(
  * link in the cover's accent. Links in a playlist's description stay links.
  */
 @Composable
-private fun AboutSection(title: String, text: String, pal: DetailPalette) {
+private fun AboutSection(title: String, text: String, pal: ContextVisualPalette) {
     var expanded by remember(text) { mutableStateOf(false) }
     var clipped by remember(text) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp)) {
@@ -1115,9 +1173,15 @@ private fun LikedSleeve(modifier: Modifier) {
 @Composable
 private fun TrackSortSheet(options: List<TrackSort>, sort: TrackOrder, onDismiss: () -> Unit, onSort: (TrackOrder) -> Unit) {
     com.music.spotui.ui.immersive.sheets.ImmersivePopoverMenu(onDismiss = onDismiss, anchorTop = true) {
+        val closePopover = com.music.spotui.ui.immersive.sheets.LocalPopoverDismiss.current
+        val headerColor = if (com.music.spotui.ui.immersive.sheets.LocalImmersivePopoverLight.current) {
+            Color(0xFF111114).copy(alpha = 0.56f)
+        } else {
+            Color.White.copy(alpha = 0.56f)
+        }
         Text(
             text = stringResource(R.string.filter_and_sort_sort_section_title),
-            style = Immersive.Caption.copy(color = Color.White.copy(alpha = 0.56f)),
+            style = Immersive.Caption.copy(color = headerColor),
             modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
         )
         for (option in options) {
@@ -1128,7 +1192,7 @@ private fun TrackSortSheet(options: List<TrackSort>, sort: TrackOrder, onDismiss
                 tint = if (selected) Immersive.Accent else null,
             ) {
                 onSort(if (selected) sort.copy(reversed = !sort.reversed) else TrackOrder(option))
-                onDismiss()
+                closePopover(onDismiss)
             }
         }
     }

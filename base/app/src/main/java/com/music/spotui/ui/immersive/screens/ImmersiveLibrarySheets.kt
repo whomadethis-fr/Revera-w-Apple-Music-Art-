@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.sp
 import com.music.spotui.ui.immersive.sheets.ImmersivePopoverMenu
 import com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow
 import com.music.spotui.ui.immersive.sheets.ImmersivePopoverSeparator
+import com.music.spotui.ui.immersive.sheets.LocalImmersivePopoverLight
+import com.music.spotui.ui.immersive.sheets.LocalPopoverDismiss
 import app.myspoti.engine.R
 import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.data.entity.AccountModel
@@ -62,9 +64,11 @@ internal fun libraryOrderLabel(sort: LibraryOrder.Sort): Int = when (sort) {
 @Composable
 internal fun ImmersiveLibrarySortSheet(onDismiss: () -> Unit) {
     ImmersivePopoverMenu(onDismiss = onDismiss, anchorTop = true) {
+        val closePopover = LocalPopoverDismiss.current
+        val headerColor = if (LocalImmersivePopoverLight.current) Color(0xFF111114).copy(alpha = 0.56f) else Color.White.copy(alpha = 0.56f)
         Text(
             text = stringResource(R.string.filter_and_sort_sort_section_title),
-            style = Immersive.Caption.copy(color = Color.White.copy(alpha = 0.56f)),
+            style = Immersive.Caption.copy(color = headerColor),
             modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
         )
         for (sort in LibraryOrder.Sort.entries) {
@@ -73,14 +77,20 @@ internal fun ImmersiveLibrarySortSheet(onDismiss: () -> Unit) {
                 icon = if (selected) Icons.Rounded.Check else null,
                 label = stringResource(libraryOrderLabel(sort)),
                 tint = if (selected) Immersive.Accent else null,
-            ) { LibraryOrder.choose(sort); onDismiss() }
+            ) {
+                LibraryOrder.choose(sort)
+                closePopover(onDismiss)
+            }
         }
         ImmersivePopoverSeparator()
         ImmersivePopoverRow(
             icon = Icons.Rounded.RestartAlt,
             label = stringResource(R.string.immersive_screens_reset_order),
             subtitle = stringResource(R.string.library_reorder_hint),
-        ) { LibraryOrder.reset(); onDismiss() }
+        ) {
+            LibraryOrder.reset()
+            closePopover(onDismiss)
+        }
     }
 }
 
@@ -92,6 +102,9 @@ internal fun ImmersiveAccountSheet(
     onDismiss: () -> Unit,
 ) {
     ImmersivePopoverMenu(onDismiss = onDismiss, coverUrl = account.imageUrl, anchorTop = true) {
+        val closePopover = LocalPopoverDismiss.current
+        val primaryInk = if (LocalImmersivePopoverLight.current) Color(0xFF111114) else Color.White
+        val secondaryInk = primaryInk.copy(alpha = 0.62f)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().padding(16.dp, 10.dp, 16.dp, 6.dp),
@@ -106,12 +119,12 @@ internal fun ImmersiveAccountSheet(
             Column(Modifier.padding(start = 12.dp)) {
                 Text(
                     text = account.name.ifBlank { stringResource(R.string.immersive_screens_account) },
-                    style = Immersive.Headline.copy(fontSize = 16.sp),
+                    style = Immersive.Headline.copy(fontSize = 16.sp, color = primaryInk),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (account.email.isNotBlank()) {
-                    Text(account.email, style = Immersive.Caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(account.email, style = Immersive.Caption.copy(color = secondaryInk), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (account.plan.isNotBlank()) {
                     Text(account.plan, style = Immersive.Caption.copy(color = Immersive.Accent))
@@ -121,17 +134,23 @@ internal fun ImmersiveAccountSheet(
         ImmersivePopoverSeparator()
         ProfileCache.id?.let { myId ->
             ImmersivePopoverRow(Icons.Rounded.Person, stringResource(R.string.view_profile)) {
-                onDismiss()
-                navController.navigate(profileRoute(myId, account.name))
+                closePopover {
+                    onDismiss()
+                    navController.navigate(profileRoute(myId, account.name))
+                }
             }
         }
         ImmersivePopoverRow(Icons.Rounded.Settings, stringResource(R.string.settings_title)) {
-            onDismiss()
-            navController.navigate(Routes.Settings.route)
+            closePopover {
+                onDismiss()
+                navController.navigate(Routes.Settings.route)
+            }
         }
         ImmersivePopoverRow(Icons.Rounded.OpenInNew, stringResource(R.string.immersive_screens_account_page)) {
-            onDismiss()
-            AccountBrowser.open(Graph.app, AccountBrowser.ACCOUNT_URL)
+            closePopover {
+                onDismiss()
+                AccountBrowser.open(Graph.app, AccountBrowser.ACCOUNT_URL)
+            }
         }
     }
 }

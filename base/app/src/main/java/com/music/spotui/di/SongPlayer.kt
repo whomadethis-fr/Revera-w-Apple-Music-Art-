@@ -1262,7 +1262,7 @@ object SongPlayer {
      * (busy, reloading) is sent once more instead of leaving the old song playing.
      */
     private suspend fun playChecked(itemUri: String, isLatest: () -> Boolean, play: suspend () -> Unit) {
-        if (NativeAudio.on && _activeDevice.value == null && !itemUri.startsWith("spotify:chapter:")) {
+        if ((NativeAudio.on || com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify) && _activeDevice.value == null && !itemUri.startsWith("spotify:chapter:")) {
             play()
             return
         }
@@ -1441,16 +1441,25 @@ object SongPlayer {
         val useSoloist = !spoken && _activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify
         transport(pullBack = _activeDevice.value == null && !useSoloist) { isLatest ->
             playChecked(itemUri, isLatest) {
+                val sent = if (ctx != null) order?.takeIf { ctx == contextUri } else null
+                val idx = if (ctx != null) rowIndex(song, ctx, sent) else null
+                if (useSoloist && com.music.spotui.soloist.SoloistEngine.play(
+                        contextUri = ctx,
+                        trackUri = itemUri,
+                        index = idx,
+                        positionMs = positionMs,
+                        order = sent,
+                    )
+                ) {
+                    Log.d(TAG, "playing $itemUri on Soloist in ${ctx ?: "no context"}: ${queueTag()}")
+                    return@playChecked
+                }
                 if (useSoloist) {
-                    val soloistId = com.music.spotui.soloist.SoloistEngine.deviceId
-                    if (!soloistId.isNullOrBlank() && !com.music.spotui.soloist.SoloistEngine.state.value.active) {
-                        runCatching { api.devices.transfer(soloistId) }
-                    }
+                    com.music.spotui.soloist.SoloistEngine.transferHere(play = false)
                 }
                 Log.d(TAG, "playing $itemUri in ${ctx ?: "no context"}: ${queueTag()}")
                 if (ctx != null) {
-                    val sent = order?.takeIf { ctx == contextUri }
-                    api.player.play(ctx, trackUri = itemUri, index = rowIndex(song, ctx, sent), positionMs = positionMs, order = sent)
+                    api.player.play(ctx, trackUri = itemUri, index = idx, positionMs = positionMs, order = sent)
                 }
                 else api.player.play(itemUri, positionMs = positionMs)
             }
@@ -2290,11 +2299,8 @@ object SongPlayer {
         } else {
             val useSoloist = _activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify
             transport(pullBack = !useSoloist, checkAfter = true) {
-                if (useSoloist) {
-                    val soloistId = com.music.spotui.soloist.SoloistEngine.deviceId
-                    if (!soloistId.isNullOrBlank() && !com.music.spotui.soloist.SoloistEngine.state.value.active) {
-                        runCatching { api.devices.transfer(soloistId) }
-                    }
+                if (useSoloist && com.music.spotui.soloist.SoloistEngine.transferHere(play = true)) {
+                    return@transport
                 }
                 api.player.resume()
             }
@@ -2751,7 +2757,33 @@ object SongPlayer {
         val ctx = contextRegistry[songs.first().url]
         cancelBurst()
         intendPlaying()
-        transport {
+        val useSoloist = _activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify
+        transport(pullBack = _activeDevice.value == null && !useSoloist) {
+            if (useSoloist) {
+                val ok = if (ctx == null) {
+                    val uris = songs.shuffled().take(SHUFFLE_QUEUE_MAX).mapNotNull { s ->
+                        s.spotifyTrackId.takeIf(String::isNotBlank)?.let { SPOTIFY_TRACK_PREFIX + it }
+                            ?: s.url.substringBefore('|').takeIf { it.startsWith("spotify:") }
+                    }
+                    com.music.spotui.soloist.SoloistEngine.play(
+                        contextUri = null,
+                        trackUri = uris.firstOrNull(),
+                        index = 0,
+                        order = uris,
+                        shuffle = true,
+                    )
+                } else {
+                    com.music.spotui.soloist.SoloistEngine.play(
+                        contextUri = ctx,
+                        trackUri = null,
+                        shuffle = true,
+                    )
+                }
+                if (ok) {
+                    Log.d(TAG, "shuffle-playing ${ctx ?: "a shuffled list"} on Soloist: ${queueTag()}")
+                    return@transport
+                }
+            }
             api.player.setShuffle(true)
             Log.d(TAG, "shuffle-playing ${ctx ?: "a shuffled list"}: ${queueTag()}")
             if (ctx == null) {
@@ -2816,6 +2848,7 @@ object SongPlayer {
     internal fun setPageShuffle(on: Boolean) {
         shuffleWanted = on
         shuffleWantedUntil = SystemClock.elapsedRealtime() + SHUFFLE_HOLD_MS
+        if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback && com.music.spotui.soloist.SoloistEngine.setShuffle(on)) return
         command { api.player.setShuffle(on) }
     }
 
@@ -2844,7 +2877,14 @@ object SongPlayer {
         repeatWantedUntil = SystemClock.elapsedRealtime() + SHUFFLE_HOLD_MS
         boundState?.repeat?.value = mode != 0
         lastTrackPrefs().edit().putInt("repeat", mode.coerceIn(0, 3)).apply()
-        command { api.player.setRepeat(Repeat.entries[LocalRepeat.pageMode(mode)]) }
+        val pageRepeat = Repeat.entries[LocalRepeat.pageMode(mode)]
+        val soloistRepeat = when (pageRepeat) {
+            Repeat.TRACK -> "track"
+            Repeat.CONTEXT -> "context"
+            Repeat.OFF -> "off"
+        }
+        if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback && com.music.spotui.soloist.SoloistEngine.setRepeat(soloistRepeat)) return
+        command { api.player.setRepeat(pageRepeat) }
     }
 
     /**
@@ -3373,6 +3413,7 @@ object SongPlayer {
     private fun refreshDevice() {
         scope.launch {
             runCatching { api.devices.refresh() }
+            api.devices.devices.value.forEach { com.music.spotui.soloist.SoloistEngine.bindDeviceFromConnect(it.id, it.name) }
             val active = api.devices.devices.value.firstOrNull { it.active }
             val activeIsOwn = active != null && (active.local || com.music.spotui.soloist.SoloistEngine.isOwnDevice(active.id, active.name))
             _activeDevice.value = active?.takeIf { !activeIsOwn }?.let { ConnectDevice(it.id, it.name, it.type, false, true) }
@@ -3401,6 +3442,7 @@ object SongPlayer {
         // again. The answer is not known (no device test yet); bounded, and a page without it is fine.
         kotlinx.coroutines.withTimeoutOrNull(DISCOVERY_WAIT_MS) { runCatching { MyspotiRuntime.spotify.raw.service("ConnectDiscoveryAPI", "startActiveDiscovery") } }
         runCatching { api.devices.refresh() }
+        api.devices.devices.value.forEach { com.music.spotui.soloist.SoloistEngine.bindDeviceFromConnect(it.id, it.name) }
         val list = api.devices.devices.value.map {
             val own = it.local || com.music.spotui.soloist.SoloistEngine.isOwnDevice(it.id, it.name)
             ConnectDevice(it.id, it.name, it.type, own, it.active)
@@ -3467,6 +3509,7 @@ object SongPlayer {
         val started = System.currentTimeMillis()
         kotlinx.coroutines.withTimeoutOrNull(DEVICES_WAIT_MS) { runCatching { api.devices.refresh() } }
         Log.i(TAG, "device list read in ${System.currentTimeMillis() - started} ms")
+        api.devices.devices.value.forEach { com.music.spotui.soloist.SoloistEngine.bindDeviceFromConnect(it.id, it.name) }
         val active = api.devices.devices.value.firstOrNull { it.active }
         val activeIsOwn = active != null && (active.local || com.music.spotui.soloist.SoloistEngine.isOwnDevice(active.id, active.name))
         _activeDevice.value = active?.takeIf { !activeIsOwn }?.let { ConnectDevice(it.id, it.name, it.type, false, true) }

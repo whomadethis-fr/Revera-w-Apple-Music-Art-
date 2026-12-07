@@ -187,6 +187,7 @@ fun ImmersiveSearchScreen(navController: NavController) {
             minOf(maxWidth, com.music.spotui.ui.components.WindowSize.MaxPageWidth), 2, 220.dp)
         LazyColumn(
             state = listState,
+            flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
             contentPadding = PaddingValues(bottom = Immersive.BottomChrome),
             // The field and the results capped at a readable width, centred, on wide windows
             // (they ran 1800 dp long).

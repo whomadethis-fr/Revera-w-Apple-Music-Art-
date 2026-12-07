@@ -112,9 +112,22 @@ object AppleCatalog {
     }
 
     /** The album's full-screen (tall) moving cover, an HLS loop, or null. */
-    suspend fun motionCover(context: Context, album: String, artist: String): String? {
+    suspend fun motionCover(context: Context, album: String, artist: String): String? =
+        albumMotionLookup(context, album, artist, cachePrefix = "motion", ::tallMotionOf)
+
+    /** The album's square (1:1) animated cover, an HLS loop (falling back to tall cropped), or null. */
+    suspend fun squareMotionCover(context: Context, album: String, artist: String): String? =
+        albumMotionLookup(context, album, artist, cachePrefix = "motion-square", ::squareMotionOf)
+
+    private suspend fun albumMotionLookup(
+        context: Context,
+        album: String,
+        artist: String,
+        cachePrefix: String,
+        picker: (JsonObject) -> String?,
+    ): String? {
         if (album.isBlank() || artist.isBlank()) return null
-        return cached("motion/${artist.lowercase()}/${album.lowercase()}") {
+        return cached("$cachePrefix/${artist.lowercase()}/${album.lowercase()}") {
             val credited = artist.split(",", "&", "feat.").map { it.trim() }.filter { it.isNotEmpty() }
             val lead = credited.firstOrNull() ?: artist
             val local = storefront()
@@ -130,15 +143,21 @@ object AppleCatalog {
                     }
                     // The exact edition first.
                     .sortedByDescending { it.text("name").equals(album, ignoreCase = true) }
-                    .firstNotNullOfOrNull { motionOf(it) }
+                    .firstNotNullOfOrNull(picker)
             }
         }
     }
 
-    private fun motionOf(album: JsonObject): String? {
+    private fun tallMotionOf(album: JsonObject): String? {
         val videos = album["editorialVideo"] as? JsonObject ?: return null
         // Tall only: a square one cropped to fill a phone loses half the picture.
         return listOf("motionDetailTall", "motionTallVideo3x4")
+            .firstNotNullOfOrNull { (videos[it] as? JsonObject)?.text("video")?.ifBlank { null } }
+    }
+
+    private fun squareMotionOf(album: JsonObject): String? {
+        val videos = album["editorialVideo"] as? JsonObject ?: return null
+        return listOf("motionDetailSquare", "motionSquareVideo1x1", "motionDetailTall", "motionTallVideo3x4")
             .firstNotNullOfOrNull { (videos[it] as? JsonObject)?.text("video")?.ifBlank { null } }
     }
 

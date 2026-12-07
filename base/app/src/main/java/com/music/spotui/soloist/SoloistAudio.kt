@@ -17,6 +17,7 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import java.io.BufferedInputStream
 import java.io.DataInputStream
@@ -48,12 +49,14 @@ object SoloistAudio {
 
     private val gate = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val openGen = AtomicLong(0L)
 
     @Volatile private var appContext: Context? = null
     @Volatile private var track: AudioTrack? = null
     @Volatile private var configuredRate = 0
     @Volatile private var configuredChannels = 0
     @Volatile private var configuredEncoding = AudioFormat.ENCODING_PCM_16BIT
+    @Volatile private var downmixFloatTo16 = false
     @Volatile private var reader: Thread? = null
     @Volatile private var activeFifo: File? = null
     @Volatile private var closing = false
@@ -135,70 +138,91 @@ object SoloistAudio {
         }.onFailure { Log.w(TAG, "AudioTrack playbackParams ($spd/$pit) failed: $it") }
     }
 
+    @Synchronized
     fun open(context: Context, fifo: File) {
         close()
+        val gen = openGen.incrementAndGet()
         appContext = context.applicationContext
         closing = false
         activeFifo = fifo
+        downmixFloatTo16 = false
         playedUs.set(0L)
         aheadMs = 0
         runCatching { fifo.delete() }
         runCatching { Os.mkfifo(fifo.path, "600".toInt(8)) }
-            .onFailure { Log.w(TAG, "mkfifo failed: $it") }
+            .onFailure { Log.w(TAG, "mkfifo failed for ${fifo.name}: $it") }
         val t = Thread({
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
             try {
                 DataInputStream(BufferedInputStream(FileInputStream(fifo), 1 shl 16)).use { input ->
-                    pump(input)
+                    if (openGen.get() == gen && !closing) {
+                        pump(input, gen)
+                    }
                 }
             } catch (_: EOFException) {
                 Log.i(TAG, "Soloist closed PCM stream")
             } catch (e: Throwable) {
-                if (!closing) Log.e(TAG, "PCM reader failed", e)
+                if (openGen.get() == gen && !closing) Log.e(TAG, "PCM reader failed", e)
             } finally {
-                releaseTrack()
-                abandonAudioFocus()
-                unregisterNoisy()
-                isOutputPlaying = false
-                if (reader === Thread.currentThread()) reader = null
+                if (openGen.get() == gen) {
+                    releaseTrack()
+                    abandonAudioFocus()
+                    unregisterNoisy()
+                    isOutputPlaying = false
+                    if (reader === Thread.currentThread()) reader = null
+                }
             }
-        }, "soloist-audio").apply {
+        }, "soloist-audio-$gen").apply {
             isDaemon = true
             start()
         }
         reader = t
     }
 
+    @Synchronized
     fun close() {
+        openGen.incrementAndGet()
         closing = true
         cancelPendingPause()
         val old = reader
         reader = null
+        val fifo = activeFifo
+        activeFifo = null
         releaseTrack()
         abandonAudioFocus()
         unregisterNoisy()
-        activeFifo?.let { runCatching { it.delete() } }
-        activeFifo = null
-        old?.interrupt()
+        if (fifo != null) {
+            // Unblock a reader stuck inside open(fifo, O_RDONLY) if Soloist never opened the write end.
+            runCatching {
+                val fd = Os.open(fifo.path, OsConstants.O_WRONLY or OsConstants.O_NONBLOCK, 0)
+                Os.close(fd)
+            }
+            runCatching { fifo.delete() }
+        }
+        if (old != null && old !== Thread.currentThread()) {
+            old.interrupt()
+            runCatching { old.join(500) }
+        }
         isOutputPlaying = false
         sampleRateHz = 0
         channelCount = 0
         isFloatPcm = false
+        downmixFloatTo16 = false
         aheadMs = 0
     }
 
-    private fun pump(input: DataInputStream) {
+    private fun pump(input: DataInputStream, gen: Long) {
         val head = ByteArray(12)
         var bytes = ByteArray(1 shl 16)
+        var pcm16 = ByteArray(1 shl 15)
         var direct = ByteBuffer.allocateDirect(1 shl 16).order(ByteOrder.LITTLE_ENDIAN)
         var rate = 44100
         var channels = 2
         var isFloat = false
-        var audioBytes = 0L
 
         synchronized(gate) { stopped = true }
 
-        while (!closing) {
+        while (!closing && openGen.get() == gen) {
             input.readFully(head)
             if (head[0] != 'S'.code.toByte() ||
                 head[1] != 'Q'.code.toByte() ||
@@ -235,19 +259,29 @@ object SoloistAudio {
                     if (stopped) {
                         resumeNow()
                     }
-                    val written = if (isFloat) {
+                    val writtenBytes: Int
+                    val writtenSampleBytes: Int
+                    if (isFloat && !downmixFloatTo16) {
                         direct.clear()
                         direct.put(bytes, 0, length)
                         direct.flip()
-                        out.write(direct, length, AudioTrack.WRITE_BLOCKING)
+                        writtenBytes = out.write(direct, length, AudioTrack.WRITE_BLOCKING)
+                        writtenSampleBytes = 4
+                    } else if (isFloat && downmixFloatTo16) {
+                        val samples = length / 4
+                        val needed = samples * 2
+                        if (needed > pcm16.size) pcm16 = ByteArray(needed)
+                        float32LeToInt16Le(bytes, samples, pcm16)
+                        writtenBytes = out.write(pcm16, 0, needed, AudioTrack.WRITE_BLOCKING)
+                        writtenSampleBytes = 2
                     } else {
-                        out.write(bytes, 0, length, AudioTrack.WRITE_BLOCKING)
+                        writtenBytes = out.write(bytes, 0, length, AudioTrack.WRITE_BLOCKING)
+                        writtenSampleBytes = 2
                     }
-                    if (written > 0) {
-                        audioBytes += written
-                        val bytesPerSec = rate.toLong() * channels * (if (isFloat) 4L else 2L)
+                    if (writtenBytes > 0) {
+                        val bytesPerSec = rate.toLong() * channels * writtenSampleBytes.toLong()
                         if (bytesPerSec > 0L) {
-                            playedUs.addAndGet(written * 1_000_000L / bytesPerSec)
+                            playedUs.addAndGet(writtenBytes * 1_000_000L / bytesPerSec)
                         }
                     }
                 }
@@ -258,8 +292,6 @@ object SoloistAudio {
                 'P' -> {
                     val enginePlaying = SoloistEngine.state.value.playing
                     val changing = SystemClock.elapsedRealtime() - flushedAt < CHANGE_CORK_MS
-                    // Keep the AudioTrack warm and uninterrupted across momentary track-boundary corks
-                    // while Spotify/Soloist reports playback is still active; only pause/flush on true pauses.
                     if (enginePlaying && (changing || aheadMs > 0)) {
                         Log.d(TAG, "cork during track transition, keeping AudioTrack warm for gapless handoff")
                     } else {
@@ -303,23 +335,36 @@ object SoloistAudio {
         }
     }
 
-    private fun ensureTrack(rate: Int, channels: Int, isFloat: Boolean): AudioTrack? = synchronized(gate) {
-        val encoding = if (isFloat) AudioFormat.ENCODING_PCM_FLOAT else AudioFormat.ENCODING_PCM_16BIT
-        val existing = track
-        if (existing != null &&
-            existing.state == AudioTrack.STATE_INITIALIZED &&
-            configuredRate == rate &&
-            configuredChannels == channels &&
-            configuredEncoding == encoding
-        ) {
-            return@synchronized existing
+    private fun float32LeToInt16Le(src: ByteArray, sampleCount: Int, dst: ByteArray) {
+        var si = 0
+        var di = 0
+        for (i in 0 until sampleCount) {
+            val bits = (src[si].toInt() and 0xFF) or
+                ((src[si + 1].toInt() and 0xFF) shl 8) or
+                ((src[si + 2].toInt() and 0xFF) shl 16) or
+                ((src[si + 3].toInt() and 0xFF) shl 24)
+            val f = java.lang.Float.intBitsToFloat(bits)
+            val clamped = when {
+                f.isNaN() -> 0f
+                f > 1f -> 1f
+                f < -1f -> -1f
+                else -> f
+            }
+            val s16 = (clamped * 32767f).toInt().coerceIn(-32768, 32767)
+            dst[di] = (s16 and 0xFF).toByte()
+            dst[di + 1] = ((s16 ushr 8) and 0xFF).toByte()
+            si += 4
+            di += 2
         }
-        releaseTrackLocked()
+    }
+
+    private fun buildTrack(rate: Int, channels: Int, encoding: Int): AudioTrack? {
         val channelMask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
-        val minBuf = AudioTrack.getMinBufferSize(rate, channelMask, encoding).coerceAtLeast(4096)
-        val bytesPerFrame = channels * (if (isFloat) 4 else 2)
+        val minBuf = AudioTrack.getMinBufferSize(rate, channelMask, encoding)
+        if (minBuf <= 0) return null
+        val bytesPerFrame = channels * (if (encoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2)
         // ~180 ms hardware buffer: smooth lossless playback without dropouts on screen off.
-        val targetBuf = ((rate * bytesPerFrame) / 5).coerceAtLeast(minBuf * 2)
+        val targetBuf = ((rate * bytesPerFrame) / 5).coerceAtLeast(minBuf.coerceAtLeast(4096) * 2)
         val alignedBuf = (targetBuf + bytesPerFrame - 1) / bytesPerFrame * bytesPerFrame
 
         val attrs = AudioAttributes.Builder()
@@ -339,27 +384,55 @@ object SoloistAudio {
                 .setBufferSizeInBytes(alignedBuf)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
-        }.onFailure { Log.e(TAG, "AudioTrack build failed", it) }.getOrNull() ?: return@synchronized null
+        }.onFailure { Log.w(TAG, "AudioTrack build failed (rate=$rate, ch=$channels, enc=$encoding)", it) }.getOrNull()
+            ?: return null
 
         if (built.state != AudioTrack.STATE_INITIALIZED) {
             runCatching { built.release() }
-            return@synchronized null
+            return null
         }
+        return built
+    }
+
+    private fun ensureTrack(rate: Int, channels: Int, isFloat: Boolean): AudioTrack? = synchronized(gate) {
+        val desiredEncoding = if (isFloat && !downmixFloatTo16) AudioFormat.ENCODING_PCM_FLOAT else AudioFormat.ENCODING_PCM_16BIT
+        val existing = track
+        if (existing != null &&
+            existing.state == AudioTrack.STATE_INITIALIZED &&
+            configuredRate == rate &&
+            configuredChannels == channels &&
+            configuredEncoding == desiredEncoding
+        ) {
+            return@synchronized existing
+        }
+        releaseTrackLocked()
+
+        var actualEncoding = if (isFloat) AudioFormat.ENCODING_PCM_FLOAT else AudioFormat.ENCODING_PCM_16BIT
+        var built = buildTrack(rate, channels, actualEncoding)
+        if (built == null && isFloat) {
+            Log.i(TAG, "ENCODING_PCM_FLOAT unavailable at $rate Hz; falling back to 16-bit PCM")
+            actualEncoding = AudioFormat.ENCODING_PCM_16BIT
+            built = buildTrack(rate, channels, actualEncoding)
+            downmixFloatTo16 = built != null
+        } else {
+            downmixFloatTo16 = false
+        }
+        val ready = built ?: return@synchronized null
 
         configuredRate = rate
         configuredChannels = channels
-        configuredEncoding = encoding
-        audioSessionId = built.audioSessionId
+        configuredEncoding = actualEncoding
+        audioSessionId = ready.audioSessionId
         currentGain = 1f
-        runCatching { built.setVolume(currentGain * duckFactor) }
+        runCatching { ready.setVolume(currentGain * duckFactor) }
         val spd = com.music.spotui.data.preferences.EqualizerPref.speed
         val pit = com.music.spotui.data.preferences.EqualizerPref.pitch
-        if (spd != 1f || pit != 1f) applyPlaybackParamsLocked(built, spd, pit)
-        track = built
+        if (spd != 1f || pit != 1f) applyPlaybackParamsLocked(ready, spd, pit)
+        track = ready
         if (!stopped) {
-            runCatching { built.play() }
+            runCatching { ready.play() }
         }
-        built
+        ready
     }
 
     private fun resumeNow() {

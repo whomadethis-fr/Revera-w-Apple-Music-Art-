@@ -174,4 +174,13 @@
     <string name="album_meta_min">%1$d min</string>
     <string name="music_haptics_title">Music Haptics</string>
     <string name="music_haptics_detail">The phone taps along with the beat and bass of what plays.</string>
+    <string name="settings_light_mode_title">Light Mode</string>
+    <string name="settings_light_mode_detail">Clean light surfaces and frosted bars across Immersive mode.</string>
+    <string name="settings_appearance_title">Appearance</string>
+    <string name="settings_appearance_detail">Auto follows your phone\'s Light and Dark theme automatically.</string>
+    <string name="settings_appearance_auto">Auto</string>
+    <string name="settings_appearance_light">Light</string>
+    <string name="settings_appearance_dark">Dark</string>
+    <string name="settings_motion_album_covers_title">Full-screen motion album covers</string>
+    <string name="settings_motion_album_covers_detail">On: full-screen edge-to-edge motion covers. Off: animated inside the square album cover on Now Playing and album pages.</string>
 </resources>

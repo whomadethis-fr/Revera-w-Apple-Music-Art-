@@ -4,7 +4,9 @@ import com.music.spotui.ui.immersive.sheets.ImmersiveAlertDialog
 import com.music.spotui.data.preferences.TransitionPref.Mode as TransitionMode
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -16,12 +18,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -382,14 +388,6 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
             }
         }
         immersiveGroup("volume_playback") {
-            if (com.music.spotui.di.MusicHaptics.supported()) row {
-                ImmersiveSwitchRow(
-                    stringResource(R.string.music_haptics_title),
-                    detail = stringResource(R.string.music_haptics_detail),
-                    checked = com.music.spotui.di.MusicHaptics.enabled,
-                    onChecked = { com.music.spotui.di.MusicHaptics.setEnabled(ctx, it) },
-                )
-            }
             row {
                 ImmersiveSwitchRow(
                     stringResource(R.string.volume_pause_zero_title),
@@ -1183,9 +1181,97 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                     onClick = { showLiquidGlass = true },
                 )
             }
+            if (look == com.music.spotui.data.preferences.Look.IMMERSIVE) {
+                row {
+                    val modes = listOf(
+                        com.music.spotui.data.preferences.ImmersiveThemeMode.SYSTEM,
+                        com.music.spotui.data.preferences.ImmersiveThemeMode.LIGHT,
+                        com.music.spotui.data.preferences.ImmersiveThemeMode.DARK,
+                    )
+                    val currentMode = com.music.spotui.data.preferences.ImmersiveLightModePref.mode
+                    val selectedIdx = modes.indexOf(currentMode).coerceAtLeast(0)
+                    val options = listOf(
+                        stringResource(R.string.settings_appearance_auto),
+                        stringResource(R.string.settings_appearance_light),
+                        stringResource(R.string.settings_appearance_dark),
+                    )
+                    val reduceMotion = rememberReduceMotion()
+                    val trackBg = if (Immersive.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.08f)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_appearance_title),
+                            style = Immersive.Body,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_appearance_detail),
+                            style = Immersive.Caption.copy(
+                                color = Immersive.TextSecondary,
+                            ),
+                            modifier = Modifier.padding(top = 2.dp, bottom = 10.dp),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(trackBg)
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            options.forEachIndexed { idx, label ->
+                                val chosen = idx == selectedIdx
+                                val pill by animateColorAsState(
+                                    targetValue = if (chosen) Immersive.Accent else Color.Transparent,
+                                    animationSpec = if (reduceMotion) snap() else tween(com.music.spotui.ui.immersive.motion.ImmersiveMotion.FADE_MS),
+                                    label = "appearance pill",
+                                )
+                                val labelColor by animateColorAsState(
+                                    targetValue = if (chosen) Color.White else Immersive.TextSecondary,
+                                    animationSpec = if (reduceMotion) snap() else tween(com.music.spotui.ui.immersive.motion.ImmersiveMotion.FADE_MS),
+                                    label = "appearance label",
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(pill)
+                                        .clickable(role = Role.Tab) {
+                                            if (!chosen) {
+                                                com.music.spotui.data.preferences.ImmersiveLightModePref.setMode(ctx, modes[idx])
+                                            }
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = Immersive.Subhead.copy(color = labelColor, fontWeight = FontWeight.Medium),
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             row {
-                ImmersiveSwitchRow(stringResource(R.string.settings_amoled_theme), checked = energy.blackPreference,
-                    onChecked = app.myspoti.power.EnergySettings::setBlackBackground, detail = stringResource(R.string.settings_amoled_theme_subtitle))
+                ImmersiveSwitchRow(
+                    stringResource(R.string.settings_amoled_theme),
+                    checked = energy.blackPreference && com.music.spotui.data.preferences.ImmersiveLightModePref.mode != com.music.spotui.data.preferences.ImmersiveThemeMode.LIGHT,
+                    onChecked = {
+                        if (it && com.music.spotui.data.preferences.ImmersiveLightModePref.mode == com.music.spotui.data.preferences.ImmersiveThemeMode.LIGHT) {
+                            com.music.spotui.data.preferences.ImmersiveLightModePref.setMode(
+                                ctx,
+                                com.music.spotui.data.preferences.ImmersiveThemeMode.DARK,
+                            )
+                        }
+                        app.myspoti.power.EnergySettings.setBlackBackground(it)
+                    },
+                    detail = stringResource(R.string.settings_amoled_theme_subtitle),
+                )
             }
             // The looping visuals, as in the Classic settings: off while the energy saver holds them.
             if (look == com.music.spotui.data.preferences.Look.IMMERSIVE) {
@@ -1233,6 +1319,14 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
             row {
                 ImmersiveSwitchRow("Apple Music artwork", checked = com.music.spotui.data.preferences.AppleArtworkPref.on,
                     onChecked = { com.music.spotui.data.preferences.AppleArtworkPref.set(ctx, it) }, detail = "Artist logos and photos, moving portraits and animated album covers. Moving ones also follow your Canvas data and battery settings.")
+            }
+            if (com.music.spotui.data.preferences.AppleArtworkPref.on) row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.settings_motion_album_covers_title),
+                    checked = com.music.spotui.data.preferences.FullscreenMotionCoverPref.on,
+                    onChecked = { com.music.spotui.data.preferences.FullscreenMotionCoverPref.set(ctx, it) },
+                    detail = stringResource(R.string.settings_motion_album_covers_detail),
+                )
             }
             row {
                 ImmersiveSwitchRow(stringResource(R.string.settings_music_video_title), checked = com.music.spotui.data.preferences.MusicVideoPref.on,

@@ -25,22 +25,34 @@ import com.music.spotui.ui.look.ImmersiveSans
  * accent taken from the playing cover where there is one.
  */
 object Immersive {
+    /** True when the Immersive Light Mode switch is enabled. */
+    val isLight: Boolean get() = com.music.spotui.data.preferences.ImmersiveLightModePref.on
+
     // Colours.
-    /** Black, or an extension's look background (unless the AMOLED setting is on). */
-    val Page: Color get() = if (app.myspoti.power.EnergySettings.oledBlack) Color.Black
-        else com.music.spotui.extensions.ExtensionLook.color(app.myspoti.extensions.UiStyle.BACKGROUND) ?: Color.Black
+    /** Page ground: crisp Apple-style off-white in Light Mode, black or extension theme in Dark Mode. */
+    val Page: Color get() = when {
+        isLight -> Color(0xFFF5F5F7)
+        app.myspoti.power.EnergySettings.oledBlack -> Color.Black
+        else -> com.music.spotui.extensions.ExtensionLook.color(app.myspoti.extensions.UiStyle.BACKGROUND) ?: Color.Black
+    }
     /** What a page paints behind itself: [Page], or nothing while the wallpaper shows (see WallpaperPref). For a whole page's background only. */
     val PageFill: Color get() =
         if (com.music.spotui.data.preferences.WallpaperPref.active) Color.Transparent else Page
     /** The far end of a header's fade into the page: [Page], or the same colour with no alpha while the wallpaper shows. */
     val PageFade: Color get() =
         if (com.music.spotui.data.preferences.WallpaperPref.active) Page.copy(alpha = 0f) else Page
-    val Raised: Color get() = com.music.spotui.extensions.ExtensionLook.color(app.myspoti.extensions.UiStyle.SURFACE) ?: Color(0xFF1C1C1E)
-    val Separator = Color.White.copy(alpha = 0.10f)
-    // A theme's text and muted colours (Settings > Themes), else the app's white at three strengths.
-    val Text: Color get() = com.music.spotui.extensions.ExtensionLook.themeColor("text") ?: Color.White
-    val TextSecondary: Color get() = com.music.spotui.extensions.ExtensionLook.themeColor("muted") ?: Color.White.copy(alpha = 0.60f)
-    val TextTertiary: Color get() = com.music.spotui.extensions.ExtensionLook.themeColor("muted")?.copy(alpha = 0.65f) ?: Color.White.copy(alpha = 0.38f)
+    val Raised: Color get() = when {
+        isLight -> Color.White
+        else -> com.music.spotui.extensions.ExtensionLook.color(app.myspoti.extensions.UiStyle.SURFACE) ?: Color(0xFF1C1C1E)
+    }
+    val Separator: Color get() = if (isLight) Color.Black.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.10f)
+    // A theme's text and muted colours (Settings > Themes), else dark ink in Light Mode or white in Dark Mode.
+    val Text: Color get() = if (isLight) Color(0xFF111114)
+        else com.music.spotui.extensions.ExtensionLook.themeColor("text") ?: Color.White
+    val TextSecondary: Color get() = if (isLight) Color(0xFF111114).copy(alpha = 0.60f)
+        else com.music.spotui.extensions.ExtensionLook.themeColor("muted") ?: Color.White.copy(alpha = 0.60f)
+    val TextTertiary: Color get() = if (isLight) Color(0xFF111114).copy(alpha = 0.38f)
+        else com.music.spotui.extensions.ExtensionLook.themeColor("muted")?.copy(alpha = 0.65f) ?: Color.White.copy(alpha = 0.38f)
     var trackAccent by mutableStateOf<Color?>(null)
 
     fun accentFromPalette(colors: List<Color>): Color? {
@@ -55,10 +67,21 @@ object Immersive {
         return Color(ColorUtils.HSLToColor(hsl))
     }
 
-    val Accent: Color get() = com.music.spotui.extensions.ExtensionLook.color(app.myspoti.extensions.UiStyle.ACCENT)
-        ?: com.music.spotui.data.api.SupportReminder.run { if (immersiveAccentChosen) immersiveAccent.color else (trackAccent ?: Color(0xFFFF4F7B)) }
-    val GlassFill = Color(0xFF2C2C34).copy(alpha = 0.88f)
-    val GlassEdge = Color.White.copy(alpha = 0.12f)
+    val Accent: Color get() {
+        val base = com.music.spotui.extensions.ExtensionLook.color(app.myspoti.extensions.UiStyle.ACCENT)
+            ?: com.music.spotui.data.api.SupportReminder.run { if (immersiveAccentChosen) immersiveAccent.color else (trackAccent ?: Color(0xFFFF4F7B)) }
+        if (!isLight) return base
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(base.toArgb(), hsl)
+        if (hsl[2] > 0.48f) {
+            hsl[1] = hsl[1].coerceAtLeast(0.68f)
+            hsl[2] = 0.46f
+            return Color(ColorUtils.HSLToColor(hsl))
+        }
+        return base
+    }
+    val GlassFill: Color get() = if (isLight) Color(0xFFFDFDFF).copy(alpha = 0.86f) else Color(0xFF2C2C34).copy(alpha = 0.88f)
+    val GlassEdge: Color get() = if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.12f)
     /** The red of a destructive swipe, menu entry or confirmation (Leave, Remove, an error). */
     val Destructive = Color(0xFFFF453A)
 
@@ -70,23 +93,31 @@ object Immersive {
     val Button: Shape = RoundedCornerShape(14.dp)
 
     // Type (Inter, or the phone's system font when chosen in the settings: AppFontPref).
-    private class Type(val sans: androidx.compose.ui.text.font.FontFamily, val display: androidx.compose.ui.text.font.FontFamily) {
-        private val base = TextStyle(fontFamily = sans, color = Text)
-        private val shown = TextStyle(fontFamily = display, color = Text)
+    private class Type(
+        val sans: androidx.compose.ui.text.font.FontFamily,
+        val display: androidx.compose.ui.text.font.FontFamily,
+        val ink: Color,
+        val muted: Color,
+    ) {
+        private val base = TextStyle(fontFamily = sans, color = ink)
+        private val shown = TextStyle(fontFamily = display, color = ink)
         val largeTitle = shown.copy(fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold)
         val title = shown.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
         val headline = shown.copy(fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
         val body = base.copy(fontSize = 16.sp, lineHeight = 21.sp)
         val bodyStrong = body.copy(fontWeight = FontWeight.SemiBold)
-        val subhead = base.copy(fontSize = 14.sp, lineHeight = 19.sp, color = TextSecondary)
-        val caption = base.copy(fontSize = 12.sp, lineHeight = 16.sp, color = TextSecondary)
+        val subhead = base.copy(fontSize = 14.sp, lineHeight = 19.sp, color = muted)
+        val caption = base.copy(fontSize = 12.sp, lineHeight = 16.sp, color = muted)
         val lyric = shown.copy(fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold)
     }
     @Volatile private var type: Type? = null
     private fun type(): Type {
         val sans = ImmersiveSans
         val display = ImmersiveDisplay
-        return type?.takeIf { it.sans === sans && it.display === display } ?: Type(sans, display).also { type = it }
+        val ink = Text
+        val muted = TextSecondary
+        return type?.takeIf { it.sans === sans && it.display === display && it.ink == ink && it.muted == muted }
+            ?: Type(sans, display, ink, muted).also { type = it }
     }
     val LargeTitle: TextStyle get() = type().largeTitle
     val Title: TextStyle get() = type().title

@@ -44,8 +44,19 @@ fun rememberArtistMotion(name: String): String? {
 
 @Composable
 fun rememberAlbumMotion(album: String, artist: String): String? {
-    val allowed = motionAllowed()
-    return rememberMotionCover(album, artist, allowed).url.takeIf { allowed && com.music.spotui.data.preferences.AppleArtworkPref.on }
+    val allowed = motionAllowed() && com.music.spotui.data.preferences.FullscreenMotionCoverPref.on
+    return rememberMotionCover(album, artist, allowed).url.takeIf {
+        allowed && com.music.spotui.data.preferences.AppleArtworkPref.on
+    }
+}
+
+/** Square 1:1 animated cover URL used inside framed sleeves when full-screen motion covers are off. */
+@Composable
+fun rememberSquareAlbumMotion(album: String, artist: String, allowedExtra: Boolean = true): String? {
+    val allowed = allowedExtra && motionAllowed() &&
+        com.music.spotui.data.preferences.AppleArtworkPref.on &&
+        !com.music.spotui.data.preferences.FullscreenMotionCoverPref.on
+    return rememberSquareMotionCover(album, artist, allowed).url.takeIf { allowed }
 }
 
 /**
@@ -54,7 +65,11 @@ fun rememberAlbumMotion(album: String, artist: String): String? {
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun MotionVideo(url: String, modifier: Modifier = Modifier) {
+fun MotionVideo(
+    url: String,
+    modifier: Modifier = Modifier,
+    active: Boolean = !com.music.spotui.ui.navigation.PlayerSheet.open.value,
+) {
     val context = LocalContext.current
     var shown by remember(url) { mutableStateOf(false) }
     val exo = remember(url) {
@@ -75,12 +90,10 @@ fun MotionVideo(url: String, modifier: Modifier = Modifier) {
                 prepare()
             }
     }
-    // Paused while the app is away or the full-screen player covers the page.
-    val covered = com.music.spotui.ui.navigation.PlayerSheet.open.value
     val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(exo, covered, lifecycle) {
+    LaunchedEffect(exo, active, lifecycle) {
         lifecycle.currentStateFlow.collect {
-            exo.playWhenReady = !covered && it.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+            exo.playWhenReady = active && it.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
         }
     }
     DisposableEffect(exo) {

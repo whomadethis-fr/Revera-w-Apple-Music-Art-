@@ -310,12 +310,14 @@ fun PlayerScreen(navController: NavController) {
     val knownCanvas = remember(displayedTrackId) { com.music.spotui.di.Graph.api.knownCanvas(displayedTrackId)?.getOrNull() }
     val canvasAllowed = energy.policy.allowCanvas && !com.music.spotui.data.DataSaver.active &&
             !(com.music.spotui.data.DataSaver.metered && com.music.spotui.data.preferences.isCanvasWifiOnly(context))
-    // Apple Music's moving cover wins; the Canvas waits for Apple's answer so one never replaces the other.
+    // Apple Music's moving cover wins when full-screen motion covers are enabled; otherwise fall back to regular cover/Canvas.
+    val motionCoverAllowed = canvasAllowed && displayedTrackId.isNotBlank() &&
+        com.music.spotui.data.preferences.FullscreenMotionCoverPref.on
     val apple = com.music.spotui.ui.components.rememberMotionCover(
-        playerViewModel.currentSongAlbum.value, songSinger, canvasAllowed && displayedTrackId.isNotBlank(),
+        playerViewModel.currentSongAlbum.value, songSinger, motionCoverAllowed,
     )
-    val canvasUrl = (apple.url ?: if (canvas.trackId == displayedTrackId) canvas.url else knownCanvas).takeIf {
-        canvasAllowed && apple.done && displayedTrackId.isNotBlank()
+    val canvasUrl = ((if (motionCoverAllowed) apple.url else null) ?: if (canvas.trackId == displayedTrackId) canvas.url else knownCanvas).takeIf {
+        canvasAllowed && (!motionCoverAllowed || apple.done) && displayedTrackId.isNotBlank()
     }
     // The cover stays until the Canvas has drawn its first frame: hiding it earlier showed
     // the bare background for a moment (a flash) between the cover and the clip.
@@ -324,6 +326,11 @@ fun PlayerScreen(navController: NavController) {
     // Cover to Canvas as one cross-fade: the clip (full screen) fades in while the cover fades
     // out and grows a little into it, instead of the background switching at once.
     val canvasOn = canvasUrl != null && canvasShown
+    val squareMotionUrl = com.music.spotui.ui.components.rememberSquareAlbumMotion(
+        album = playerViewModel.currentSongAlbum.value,
+        artist = songSinger,
+        allowedExtra = !adPlaying && !canvasOn && displayedTrackId.isNotBlank(),
+    )
     // The immersive view is the Canvas's, but a skip must not collapse it while the next clip
     // loads: it is left only once the new song is known to have no Canvas (lookup done with no
     // url, or Canvases off). A lookup that never answers gives up after a few seconds.
@@ -585,11 +592,12 @@ fun PlayerScreen(navController: NavController) {
                     2 -> np.next?.coverUri
                     else -> null
                 } ?: songCoverUri
+                val coverShape = RoundedCornerShape(10.dp)
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    GlideImage(
+                    Box(
                         modifier = (if (immersive) Modifier.fillMaxSize()
                             // Normal layout keeps the inset, rounded cover.
-                            else Modifier.padding(horizontal = coverInset).aspectRatio(1f).clip(RoundedCornerShape(8.dp)))
+                            else Modifier.padding(horizontal = coverInset).aspectRatio(1f).clip(coverShape))
                             .graphicsLayer {
                                 val shown = 1f - canvasProgress.value
                                 val slideFrac = if (page == 1) classicSlideX.value else 0f
@@ -600,15 +608,29 @@ fun PlayerScreen(navController: NavController) {
                                 val beat = if (page == 1) 1f + 0.025f * (mixPulse?.level() ?: 0f) else 1f
                                 val grow = (1f + (1f - shown) * 0.06f) * beat * (1f - 0.06f * kotlin.math.abs(slideFrac))
                                 scaleX = grow; scaleY = grow
-                            }.artworkLoop(page == 1 && songPlayingState && !audioBuffering && !canvasOn && !showLyrics && !adPlaying),
-                        model = app.myspoti.host.android.Covers.large(cover),
-                        contentScale = ContentScale.Crop,
-                        contentDescription = "")
+                            },
+                    ) {
+                        GlideImage(
+                            modifier = Modifier.fillMaxSize().artworkLoop(
+                                page == 1 && songPlayingState && !audioBuffering && !canvasOn && squareMotionUrl == null && !showLyrics && !adPlaying,
+                            ),
+                            model = app.myspoti.host.android.Covers.large(cover),
+                            contentScale = ContentScale.Crop,
+                            contentDescription = "",
+                        )
+                        if (page == 1 && !immersive && !canvasOn && squareMotionUrl != null) {
+                            com.music.spotui.ui.components.MotionVideo(
+                                url = squareMotionUrl,
+                                modifier = Modifier.fillMaxSize().clip(coverShape),
+                                active = songPlayingState && !audioBuffering && !adPlaying && !showLyrics && !canvasOn,
+                            )
+                        }
+                    }
                     // The song a crossfade fades out, dissolving into this one.
                     if (page == 1) com.music.spotui.ui.components.SongBlendCover(
                         blend,
                         (if (immersive) Modifier.fillMaxSize()
-                            else Modifier.padding(horizontal = coverInset).aspectRatio(1f).clip(RoundedCornerShape(8.dp)))
+                            else Modifier.padding(horizontal = coverInset).aspectRatio(1f).clip(coverShape))
                             .graphicsLayer { alpha = 1f - canvasProgress.value }
                             .mixBeat(mixPulse),
                     )

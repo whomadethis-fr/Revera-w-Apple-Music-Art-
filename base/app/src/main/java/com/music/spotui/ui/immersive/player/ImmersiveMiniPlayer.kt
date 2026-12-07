@@ -114,19 +114,24 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
     val nextKickX = remember { Animatable(0f) }
     val nextKickPop = remember { Animatable(1f) }
     val slideOutPx = with(LocalDensity.current) { 120.dp.toPx() }
+    val isLight = Immersive.isLight
     val miniPalette = com.music.spotui.ui.look.rememberArtworkColors(cover.takeIf { it.isNotBlank() })
     val primaryGlow by animateColorAsState(
-        targetValue = (miniPalette.colors.firstOrNull() ?: Color.Transparent).copy(alpha = if (cover.isNotBlank()) 0.34f else 0f),
+        targetValue = (miniPalette.colors.firstOrNull() ?: Color.Transparent).copy(
+            alpha = if (cover.isNotBlank()) (if (isLight) 0.14f else 0.34f) else 0f,
+        ),
         animationSpec = tween(700),
         label = "miniPrimaryGlow",
     )
     val secondaryGlow by animateColorAsState(
-        targetValue = (miniPalette.colors.getOrNull(1) ?: miniPalette.colors.firstOrNull() ?: Color.Transparent).copy(alpha = if (cover.isNotBlank()) 0.20f else 0f),
+        targetValue = (miniPalette.colors.getOrNull(1) ?: miniPalette.colors.firstOrNull() ?: Color.Transparent).copy(
+            alpha = if (cover.isNotBlank()) (if (isLight) 0.06f else 0.20f) else 0f,
+        ),
         animationSpec = tween(700),
         label = "miniSecondaryGlow",
     )
     val miniTint by animateColorAsState(
-        targetValue = playerTintOf(miniPalette),
+        targetValue = if (isLight) Immersive.TextSecondary else playerTintOf(miniPalette),
         animationSpec = tween(700),
         label = "miniTint",
     )
@@ -166,7 +171,7 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
                         alpha = if (PlayerSheet.dismissProgress < 0.985f) 0f else 1f
                     }
                     .clip(RoundedCornerShape(ART_CORNER))
-                    .background(Color.Black.copy(alpha = 0.18f)),
+                    .background(Color.Black.copy(alpha = if (isLight) 0.08f else 0.18f)),
             ) {
                 GlideImage(
                     model = cover.takeIf { it.isNotBlank() },
@@ -191,7 +196,7 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
                     Text(
                         text = singer,
                         style = Immersive.Subhead.copy(lineHeight = 16.sp),
-                        color = miniTint.copy(alpha = 0.80f),
+                        color = if (isLight) miniTint else miniTint.copy(alpha = 0.80f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.titleMarquee(iterations = 1),

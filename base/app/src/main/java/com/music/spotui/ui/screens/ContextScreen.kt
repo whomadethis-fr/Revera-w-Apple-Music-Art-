@@ -887,20 +887,32 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 // window's height nor 360 dp (it grew to 686 dp on a landscape tablet, the whole
                 // first screen). Large windows put it beside the title, details and actions.
                 val window = com.music.spotui.ui.components.windowSize()
-                val coverShape = RoundedCornerShape(4.dp)
+                val squareMotion = if (p.type == "album" && motion == null)
+                    com.music.spotui.ui.components.rememberSquareAlbumMotion(p.name, p.ownerName) else null
+                val coverShape = RoundedCornerShape(8.dp)
                 val cover: @Composable (Dp) -> Unit = { side ->
                     if (p.type == "liked" || p.type == "liked-artist") LikedCover(Modifier.size(side).shadow(16.dp, coverShape)) else
-                    GlideImage(
-                        model = p.coverUri,
-                        contentDescription = "",
-                        contentScale = ContentScale.Crop,
-                        // No cover at all (a new playlist): the app's own image, not an empty square.
-                        failure = com.bumptech.glide.integration.compose.placeholder(R.drawable.placeholder),
+                    Box(
                         modifier = Modifier
                             .size(side)
                             .shadow(16.dp, coverShape)
                             .clip(coverShape),
-                    )
+                    ) {
+                        GlideImage(
+                            model = p.coverUri,
+                            contentDescription = "",
+                            contentScale = ContentScale.Crop,
+                            // No cover at all (a new playlist): the app's own image, not an empty square.
+                            failure = com.bumptech.glide.integration.compose.placeholder(R.drawable.placeholder),
+                            modifier = Modifier.matchParentSize(),
+                        )
+                        if (squareMotion != null) {
+                            com.music.spotui.ui.components.MotionVideo(
+                                url = squareMotion,
+                                modifier = Modifier.matchParentSize().clip(coverShape),
+                            )
+                        }
+                    }
                 }
                 val details: @Composable () -> Unit = {
                     Column(modifier = Modifier.padding(horizontal = 16.dp)) {

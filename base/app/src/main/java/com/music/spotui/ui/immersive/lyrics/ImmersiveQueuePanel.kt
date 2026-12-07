@@ -349,6 +349,7 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
     val startPad = Immersive.Gutter + contentPadding.calculateStartPadding(direction)
     LazyColumn(
         state = listState,
+        flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
         modifier = modifier
             .onSizeChanged { gate.height = it.height.toFloat() }
             .pointerInput(gate) {

@@ -132,6 +132,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -189,9 +190,19 @@ fun ImmersiveLyricsPanel(
     val heldKey = androidx.compose.runtime.remember { arrayOf(liveKey) }
     if (!hold) heldKey[0] = liveKey
     val trackKey = if (hold) heldKey[0] else liveKey
+    val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
+    val soloistActive = !com.music.spotui.di.LocalPlayer.active.value &&
+        SongPlayer.activeDevice.value == null &&
+        soloistState.running && soloistState.loggedIn &&
+        (soloistState.active || soloistState.playing)
+    val lyricsOffsetMs by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsState()
+    LaunchedEffect(soloistActive) {
+        if (soloistActive) com.music.spotui.soloist.SoloistEngine.loadLyricsOffset(context)
+    }
+    var showSyncBar by remember { mutableStateOf(false) }
     DisposableEffect(hold, blend) {
-        lyricsPosition = if (hold && blend != null) ({ blend.positionMs().coerceAtLeast(0L) }) else ({ SongPlayer.getCurrentPosition().coerceAtLeast(0L) })
-        onDispose { lyricsPosition = { SongPlayer.getCurrentPosition().coerceAtLeast(0L) } }
+        lyricsPosition = if (hold && blend != null) ({ blend.positionMs().coerceAtLeast(0L) }) else ({ com.music.spotui.soloist.SoloistEngine.adjustLyricsPosition(SongPlayer.getCurrentPosition()) })
+        onDispose { lyricsPosition = { com.music.spotui.soloist.SoloistEngine.adjustLyricsPosition(SongPlayer.getCurrentPosition()) } }
     }
     val selecting by vm.selecting.collectAsState()
     val picked by vm.picked.collectAsState()
@@ -273,6 +284,12 @@ fun ImmersiveLyricsPanel(
                                 loading = current.translating && current.translationRequested,
                                 onClick = { vm.toggleTranslation(target) },
                             )
+                            if (soloistActive) LyricsToggle(
+                                icon = Icons.Rounded.Tune,
+                                description = "Lyrics sync",
+                                on = showSyncBar || lyricsOffsetMs != 0L,
+                                onClick = { showSyncBar = !showSyncBar },
+                            )
                         }
                     }
                     if (selecting) ShareBar(
@@ -281,9 +298,77 @@ fun ImmersiveLyricsPanel(
                         onShare = { picked?.let { shareLyricLines(context, current.lyrics, it, title, artist); vm.stopSelecting() } },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(contentPadding).padding(horizontal = Immersive.Gutter),
                     )
+                    if (soloistActive && showSyncBar && !selecting) LyricsSyncBar(
+                        offsetMs = lyricsOffsetMs,
+                        onOffsetChange = { ms -> com.music.spotui.soloist.SoloistEngine.setLyricsOffsetMs(context, ms) },
+                        onReset = {
+                            com.music.spotui.di.Haptics.light()
+                            com.music.spotui.soloist.SoloistEngine.setLyricsOffsetMs(context, 0L)
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(contentPadding)
+                            .padding(horizontal = Immersive.Gutter, vertical = 6.dp),
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LyricsSyncBar(
+    offsetMs: Long,
+    onOffsetChange: (Long) -> Unit,
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xD8141418))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Lyrics sync · ${com.music.spotui.soloist.SoloistEngine.formatLyricsOffset(offsetMs)}",
+                style = Immersive.Caption,
+                color = Color.White.copy(alpha = 0.92f),
+            )
+            if (offsetMs != 0L) {
+                Text(
+                    text = "Reset",
+                    style = Immersive.Caption,
+                    color = Color.White,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .clickable(onClick = onReset)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
+        }
+        Slider(
+            value = offsetMs.toFloat(),
+            onValueChange = { raw ->
+                val step = raw / 50f
+                val snapped = (if (step >= 0f) (step + 0.5f).toLong() else (step - 0.5f).toLong()) * 50L
+                if (snapped != offsetMs) onOffsetChange(snapped)
+            },
+            valueRange = com.music.spotui.soloist.SoloistEngine.LYRICS_OFFSET_MIN_MS.toFloat()..
+                com.music.spotui.soloist.SoloistEngine.LYRICS_OFFSET_MAX_MS.toFloat(),
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = Color.White,
+                inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+            ),
+            modifier = Modifier.fillMaxWidth().height(28.dp),
+        )
     }
 }
 
@@ -484,6 +569,10 @@ private fun LyricsList(
     val wordSynced = remember(lyrics) { lyrics.lines.any { !it.words.isNullOrEmpty() } }
     val head = rememberLyricsPlayhead(trackKey, playing && isSynced, if (wordSynced) LYRICS_WORD_FPS else LYRICS_LINE_FPS)
     val clock = head.clock
+    val soloistLyricsOffset by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsState()
+    LaunchedEffect(soloistLyricsOffset) {
+        head.announceJump()
+    }
 
     // Genius's notes on the lines, read in the background when the song started (App.kt) and kept
     // by track id. A line it explains sits on a soft pill with a small quote mark after its last
@@ -617,6 +706,7 @@ private fun LyricsList(
     val density = LocalDensity.current
     LazyColumn(
         state = listState,
+        flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
         modifier = modifier
             .nestedScroll(keepScroll)
             .fadingEdges(),

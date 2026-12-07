@@ -2,8 +2,11 @@ package com.music.spotui.ui.immersive.sheets
 
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -20,6 +23,7 @@ import androidx.compose.material3.SheetState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
@@ -59,15 +64,28 @@ fun ImmersiveGlassSheet(
     var backStartOffset by remember { mutableFloatStateOf(Float.NaN) }
     val scope = rememberCoroutineScope()
     val reduceMotion = rememberReduceMotion()
+    val fadeIn = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (!reduceMotion) {
+            fadeIn.animateTo(1f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
+        }
+    }
     // Keep Material's expand -> partial-expand back behavior for sheets with that anchor.
     val slideOnBack = !sheetState.hasPartiallyExpandedState
-    val scrim = BottomSheetDefaults.ScrimColor
+    val overPlayer = com.music.spotui.ui.navigation.PlayerSheet.open.value
+    val lightSheet = Immersive.isLight && !overPlayer
+    val scrim = when {
+        overPlayer -> Color.Black.copy(alpha = 0.44f)
+        lightSheet -> Color.Black.copy(alpha = 0.22f)
+        else -> BottomSheetDefaults.ScrimColor
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         modifier = Modifier
             .onSizeChanged { sheetHeight = it.height.toFloat() }
             .graphicsLayer {
+                alpha = fadeIn.value * (1f - backProgress.value * 0.35f)
                 if (!backStartOffset.isNaN()) {
                     // As hide() moves the sheet, consume the preview's remaining distance.
                     // This keeps the release continuous instead of jumping or moving twice.
@@ -76,7 +94,7 @@ fun ImmersiveGlassSheet(
                 }
             },
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !slideOnBack),
-        scrimColor = scrim.copy(alpha = scrim.alpha * (1f - backProgress.value)),
+        scrimColor = scrim.copy(alpha = scrim.alpha * fadeIn.value * (1f - backProgress.value)),
         containerColor = Color.Transparent,
         tonalElevation = 0.dp,
         dragHandle = null,
@@ -109,13 +127,31 @@ fun ImmersiveGlassSheet(
             }
         }
         CompositionLocalProvider(LocalOverscrollFactory provides rememberImmersiveOverscrollFactory()) {
-            Column(Modifier.fillMaxWidth().immersiveGlassSurface(ImmersiveSheetShape)) {
+            val surfaceMod = if (overPlayer) {
+                // Over the dark Now Playing player (and Canvas video), use a clean stable frosted
+                // dark surface rather than live backdrop sampling, avoiding video blur artifacts
+                // and glowing white control blotches behind sheet text.
+                Modifier
+                    .clip(ImmersiveSheetShape)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color(0xFF22222A).copy(alpha = 0.97f),
+                            0.18f to Color(0xFF17171D).copy(alpha = 0.98f),
+                            1f to Color(0xFF121217).copy(alpha = 0.99f),
+                        ),
+                    )
+                    .border(0.75.dp, Color.White.copy(alpha = 0.13f), ImmersiveSheetShape)
+            } else {
+                Modifier.immersiveGlassSurface(ImmersiveSheetShape)
+            }
+            val handleColor = if (overPlayer) Color.White.copy(alpha = 0.36f) else Immersive.Text.copy(alpha = 0.35f)
+            Column(Modifier.fillMaxWidth().then(surfaceMod)) {
                 Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp), contentAlignment = Alignment.Center) {
                     Box(
                         Modifier
                             .size(width = 34.dp, height = 4.dp)
                             .clip(CircleShape)
-                            .background(Immersive.Text.copy(alpha = 0.35f)),
+                            .background(handleColor),
                     )
                 }
                 content()

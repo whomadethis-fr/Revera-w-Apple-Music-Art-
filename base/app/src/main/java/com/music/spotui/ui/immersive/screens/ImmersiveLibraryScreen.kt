@@ -592,6 +592,7 @@ internal fun LibraryList(
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
+            flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
             contentPadding = PaddingValues(top = immersiveTopContentPadding(), bottom = Immersive.BottomChrome),
             // Rows capped at a readable width, centred, on wide windows (they ran 1800 dp long);
             // the grid layout keeps the whole width.
