@@ -54,7 +54,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import com.music.spotui.ui.components.SongOptionsSheet
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -163,16 +165,19 @@ private fun ArtistOverviewContent(
     )
 
     // Follow + liked tracks straight from the user's Spotify library.
-    var following by remember(overview.id) { mutableStateOf(false) }
+    val artistUri = "spotify:artist:${overview.id}"
+    var following by remember(overview.id) { mutableStateOf(SongPlayer.library[artistUri] ?: false) }
+    var followBusy by remember(overview.id) { mutableStateOf(false) }
+    val followScope = rememberCoroutineScope()
     var saved by remember(overview.id) { mutableStateOf<Set<String>>(emptySet()) }
     // An artist of another provider (its id a whole uri): Spotify cannot follow it; its page reads, its songs play.
     val onSpotify = !overview.id.contains(':')
     LaunchedEffect(overview.id) {
         if (!onSpotify) return@LaunchedEffect
-        val uris = tracks.map { "spotify:track:${it.song.spotifyTrackId}" } + "spotify:artist:${overview.id}"
+        val uris = tracks.map { "spotify:track:${it.song.spotifyTrackId}" } + artistUri
         val res = SongPlayer.libraryContains(uris)
         saved = res
-        following = "spotify:artist:${overview.id}" in res
+        following = artistUri in res
     }
     var showAllPopular by remember { mutableStateOf(false) }
     // The user's liked songs by this artist: from the session cache, else loaded once in the background.
@@ -222,12 +227,15 @@ private fun ArtistOverviewContent(
             ) {
                 GlideImage(
                     modifier = Modifier.fillMaxSize(),
-                    model = overview.headerImage.ifBlank { overview.avatarImage },
+                    model = com.music.spotui.ui.components.rememberArtistPhoto(displayName, overview.headerImage.ifBlank { overview.avatarImage }),
                     contentScale = ContentScale.Crop,
                     failure = placeholder(R.drawable.placeholder),
                     loading = placeholder(R.drawable.placeholder),
                     contentDescription = "",
                 )
+                com.music.spotui.ui.components.rememberArtistMotion(displayName)?.let {
+                    com.music.spotui.ui.components.MotionVideo(it, Modifier.fillMaxSize())
+                }
                 Box(modifier = Modifier
                     .fillMaxSize()
                     .background(
@@ -257,13 +265,28 @@ private fun ArtistOverviewContent(
                         .align(Alignment.BottomStart)
                         .padding(16.dp, 0.dp, 16.dp, 12.dp),
                 ) {
-                    com.music.spotui.ui.components.FitText(
-                        text = displayName,
-                        fontSize = 44.sp,
-                        minSize = 24.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 2,
-                    )
+                    val logo = com.music.spotui.ui.components.rememberArtistLogo(displayName)
+                    val serifName: @Composable () -> Unit = {
+                        com.music.spotui.ui.components.FitText(
+                            text = displayName,
+                            fontSize = 52.sp,
+                            minSize = 28.sp,
+                            fontFamily = com.music.spotui.ui.components.InstrumentSerif,
+                            maxLines = 2,
+                        )
+                    }
+                    when {
+                        !logo.done -> Spacer(Modifier.height(80.dp))
+                        logo.url == null -> serifName()
+                        else -> GlideImage(
+                            model = logo.url,
+                            contentDescription = displayName,
+                            contentScale = ContentScale.Fit,
+                            alignment = Alignment.BottomStart,
+                            failure = placeholder { serifName() },
+                            modifier = Modifier.fillMaxWidth(0.82f).height(80.dp),
+                        )
+                    }
                     if (overview.verified) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
                         Box(
                             contentAlignment = Alignment.Center,
@@ -319,18 +342,25 @@ private fun ArtistOverviewContent(
                         Spacer(Modifier.width(16.dp))
                     }
                     if (onSpotify) Box(modifier = Modifier.pressable(0.96f) {
-                            val on = !(SongPlayer.library["spotify:artist:${overview.id}"] ?: following)
-                            following = on
-                            com.music.spotui.di.Haptics.toggle(on)
-                            SongPlayer.setSaved("spotify:artist:${overview.id}", on)
+                            if (followBusy) return@pressable
+                            val prev = SongPlayer.library[artistUri] ?: following
+                            val next = !prev
+                            following = next
+                            followBusy = true
+                            com.music.spotui.di.Haptics.toggle(next)
+                            followScope.launch {
+                                val ok = SongPlayer.setSavedAwait(artistUri, next)
+                                if (!ok) following = prev
+                                followBusy = false
+                            }
                         }
                         .clip(RoundedCornerShape(20.dp))
-                        .border(1.dp, Color.Gray, RoundedCornerShape(20.dp))
-                        
+                        .border(1.dp, if (SongPlayer.library[artistUri] ?: following) SpotifyGreen else Color.Gray, RoundedCornerShape(20.dp))
                         .padding(16.dp, 7.dp),
                     ) {
+                        val isFollowed = SongPlayer.library[artistUri] ?: following
                         Text(
-                            text = stringResource(if (SongPlayer.library["spotify:artist:${overview.id}"] ?: following) R.string.curation_button_following_state_text else R.string.curation_button_follow_state_text),
+                            text = if (followBusy) "…" else stringResource(if (isFollowed) R.string.curation_button_following_state_text else R.string.curation_button_follow_state_text),
                             color = AppText,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,

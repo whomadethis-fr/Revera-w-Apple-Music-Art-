@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Apple Music album editorial bio (BitChord AboutSection style) -->
+    <string name="about_album">About the album</string>
+    <string name="about_playlist">About the playlist</string>
+    <string name="detail_download_all">Download all</string>
+    <string name="detail_find_in_album">Find in album</string>
+    <string name="album_bio_more">More</string>
+    <string name="album_bio_less">Less</string>
+
+    <!-- Spotify Soloist (Experimental in-app Connect playback) -->
+    <string name="soloist_section_header">Experimental Audio</string>
+    <string name="soloist_title">Soloist Mode (Experimental)</string>
+    <string name="soloist_settings_detail">Experimental in-app Spotify Connect player (%1$s). Lossless FLAC is not guaranteed on all tracks or devices.</string>
+    <string name="soloist_search_detail">Experimental in-app Spotify Connect audio engine with optional FLAC when available.</string>
+    <string name="soloist_experimental_badge">EXPERIMENTAL</string>
+    <string name="soloist_experimental_notice">Soloist is an experimental Spotify Connect engine. True lossless FLAC playback depends on Spotify account tier, track availability, and region and is not guaranteed. Turn this off at any time to return to standard Spotify playback.</string>
+    <string name="soloist_row_ready">Ready</string>
+    <string name="soloist_row_autostart">Auto-start on</string>
+    <string name="soloist_row_setup">Set up</string>
+    <string name="soloist_arm64_only">Soloist requires a 64-bit ARM (arm64-v8a) device.</string>
+    <string name="soloist_enable_title">Enable Experimental Soloist</string>
+    <string name="soloist_enable_detail">Route Spotify playback through %1$s inside Revera (off by default).</string>
+    <string name="soloist_autostart_title">Auto-start when Revera opens</string>
+    <string name="soloist_autostart_detail">Start the Soloist engine automatically on launch once paired.</string>
+    <string name="soloist_normalise_title">Volume normalisation</string>
+    <string name="soloist_normalise_detail">Match loudness across tracks via Soloist.</string>
+    <string name="soloist_status_playing">Playing · %1$s</string>
+    <string name="soloist_status_ready">Ready · %1$s</string>
+    <string name="soloist_status_waiting_pair">Waiting to pair · %1$s</string>
+    <string name="soloist_status_stopped_paired">Stopped · Paired as %1$s</string>
+    <string name="soloist_status_stopped">Not running</string>
+    <string name="soloist_signed_in_as">Signed in as %1$s</string>
+    <string name="soloist_expires_days">Soloist build expires in %1$d days</string>
+    <string name="soloist_start">Start</string>
+    <string name="soloist_restart">Restart</string>
+    <string name="soloist_stop">Stop</string>
+    <string name="soloist_quality_title">Requested Stream Quality</string>
+    <string name="soloist_quality_lossless">Lossless (FLAC, if available)</string>
+    <string name="soloist_quality_lossless_detail">Requests up to 24-bit / 44.1 kHz FLAC where supported; falls back automatically</string>
+    <string name="soloist_quality_very_high">Very High</string>
+    <string name="soloist_quality_very_high_detail">320 kbps Ogg Vorbis</string>
+    <string name="soloist_quality_high">High</string>
+    <string name="soloist_quality_high_detail">160 kbps Ogg Vorbis</string>
+    <string name="soloist_quality_normal">Normal</string>
+    <string name="soloist_quality_normal_detail">96 kbps Ogg Vorbis</string>
+    <string name="soloist_step1_title">1. Add your Soloist key</string>
+    <string name="soloist_step1_detail">Paste your Spotify Developer Soloist key (client ID + secret) from the Spotify Developer portal.</string>
+    <string name="soloist_key_label">Soloist key</string>
+    <string name="soloist_save_key">Save key</string>
+    <string name="soloist_get_key">Get key</string>
+    <string name="soloist_step2_title">2. Download Soloist engine</string>
+    <string name="soloist_step2_detail">Fetches Spotify\'s official arm64 Soloist binary for in-app playback.</string>
+    <string name="soloist_download_binary">Download Soloist</string>
+    <string name="soloist_update_binary">Re-download / Update</string>
+    <string name="soloist_step3_title">3. Pair once with Spotify</string>
+    <string name="soloist_step3_detail">Start pairing, then open Spotify and select \"%1$s\" in Devices. After pairing once, Revera connects automatically when enabled.</string>
+    <string name="soloist_start_pairing">Start pairing</string>
+    <string name="soloist_open_spotify">Open Spotify</string>
+
+    <!-- Preferred lyrics sources tier (1–9) -->
+    <string name="lyrics_sources_tier_header">Sources</string>
+    <string name="lyrics_sources_tier_title">Lyrics source priority (1–9)</string>
+    <string name="lyrics_sources_tier_hint">Drag or tap arrows to set the order Revera pulls lyrics from.</string>
+    <string name="lyrics_sources_reset">Reset</string>
+    <string name="lyrics_sources_prioritize_word_title">Prioritize word-by-word sync</string>
+    <string name="lyrics_sources_prioritize_word_detail">Prefer word-synced sources in your 1–9 order before line-synced sources.</string>
+    <string name="lyrics_sources_move_up">Move up</string>
+    <string name="lyrics_sources_move_down">Move down</string>
+    <string name="lyrics_sources_drag_handle">Drag to reorder</string>
+    <string name="lyrics_source_desc_spotify">Word &amp; line synced · Native colors</string>
+    <string name="lyrics_source_desc_amll">Word-synced · Community TTML database</string>
+    <string name="lyrics_source_desc_betterlyrics">Word-synced · Apple Music timing</string>
+    <string name="lyrics_source_desc_lyricsplus">Word-synced · Backing vocals &amp; multi-catalog</string>
+    <string name="lyrics_source_desc_lrcred">Word-synced · Apple Music mirror</string>
+    <string name="lyrics_source_desc_kugou">Word-synced · Kugou catalog</string>
+    <string name="lyrics_source_desc_lrclib">Line-synced · Open community database</string>
+    <string name="lyrics_source_desc_netease">Word &amp; line synced · Translations</string>
+    <string name="lyrics_source_desc_genius">Plain text · Fallback lyrics</string>
+
+    <!-- Liquid Glass customization (Square-inspired, OFF by default) -->
+    <string name="lg_settings_title">Liquid Glass</string>
+    <string name="lg_row_detail">Customize translucent glass blur, frost, refraction, tint, and specular highlights.</string>
+    <string name="lg_status_off">Off</string>
+    <string name="lg_enable_title">Enable Liquid Glass</string>
+    <string name="lg_enable_detail">Translucent refracting glass on navigation bars, mini-player, menus, and sheets.</string>
+    <string name="lg_low_perf_note">Refraction is automatically reduced on lower-RAM devices or Battery Saver to keep scrolling smooth.</string>
+    <string name="lg_preset_title">Preset</string>
+    <string name="lg_preset_lightweight">Lightweight</string>
+    <string name="lg_preset_lightweight_desc">Minimal blur and no refraction for maximum battery life and smooth 120Hz scrolling.</string>
+    <string name="lg_preset_balanced">Balanced</string>
+    <string name="lg_preset_balanced_desc">Subtle Apple-style frosted glass with soft edge highlights and adaptive tint.</string>
+    <string name="lg_preset_full">Full Liquid Glass</string>
+    <string name="lg_preset_full_desc">Rich depth, lens refraction, bright specular rim, and stronger frosted transparency.</string>
+    <string name="lg_preset_custom">Custom</string>
+    <string name="lg_preset_custom_desc">Your own blend of blur, frost, refraction, tint, and specular highlights.</string>
+    <string name="lg_refraction_style_title">Refraction Style</string>
+    <string name="lg_ref_none">None</string>
+    <string name="lg_ref_subtle">Subtle</string>
+    <string name="lg_ref_lens">Lens</string>
+    <string name="lg_ref_prismatic">Prismatic</string>
+    <string name="lg_tint_title">Glass Tint</string>
+    <string name="lg_tint_adaptive">Adaptive</string>
+    <string name="lg_tint_neutral">Neutral</string>
+    <string name="lg_tint_warm">Warm</string>
+    <string name="lg_tint_cool">Cool</string>
+    <string name="lg_tint_charcoal">Charcoal</string>
+    <string name="lg_slider_blur">Blur intensity</string>
+    <string name="lg_slider_transparency">Frost transparency</string>
+    <string name="lg_slider_refraction">Refraction strength</string>
+    <string name="lg_slider_tint_strength">Tint strength</string>
+    <string name="lg_slider_highlight">Highlight glow</string>
+    <string name="lg_slider_reflection">Surface reflection</string>
+    <string name="lg_slider_rim">Edge rim brightness</string>
+
+    <!-- Customizable Typography (Header + Body fonts) -->
+    <string name="typo_title">Typography</string>
+    <string name="typo_subtitle">Choose separate fonts for titles and body text across Revera.</string>
+    <string name="typo_header_tab">Headers</string>
+    <string name="typo_body_tab">Body</string>
+    <string name="typo_header_scope">Applies to page headers, album titles, artist names (when no custom logo exists), and featured headings.</string>
+    <string name="typo_body_scope">Applies to track lists, lyrics, metadata, search results, settings, and descriptions.</string>
+    <string name="typo_preview_album">For All The Dogs</string>
+    <string name="typo_preview_artist">Drake · 2023</string>
+    <string name="typo_preview_body">Editorial notes, track titles, lyrics, and menu labels preview with your selected body typeface.</string>
+    <string name="typo_font_default">Revera Default</string>
+    <string name="typo_font_default_desc">Clean geometric sans-serif tuned for Apple Music proportions.</string>
+    <string name="typo_font_apple_serif">Editorial Serif</string>
+    <string name="typo_font_apple_serif_desc">Instrument Serif — Apple Music editorial headline style.</string>
+    <string name="typo_font_clean_sans">Clean Sans</string>
+    <string name="typo_font_clean_sans_desc">Crisp modern sans-serif with balanced spacing.</string>
+    <string name="typo_font_classic_serif">Classic Serif</string>
+    <string name="typo_font_classic_serif_desc">Traditional Android serif typeface.</string>
+    <string name="typo_font_mono">Monospace</string>
+    <string name="typo_font_mono_desc">Fixed-width technical typeface for structured reading.</string>
+    <string name="typo_font_system">System Font</string>
+    <string name="typo_font_system_desc">Follows your device\'s system typeface.</string>
+
+    <!-- Full Karaoke Mode & Honest Vocal Removal -->
+    <string name="karaoke_mode_title">Full Karaoke Mode</string>
+    <string name="karaoke_search_detail">Centered oversized sing-along lyrics and vocal removal control when stem separation is supported.</string>
+    <string name="karaoke_vocal_removal">Vocal Removal</string>
+    <string name="karaoke_vocal_removal_tap">Tap to adjust vocal mix</string>
+    <string name="karaoke_vocal_unavailable_short">Vocal removal unavailable for this stream</string>
+    <string name="karaoke_level_original">Original</string>
+    <string name="karaoke_level_reduced">Reduced</string>
+    <string name="karaoke_level_minimal">Minimal</string>
+    <string name="karaoke_level_instrumental">Instrumental</string>
+
+    <!-- Search polish -->
+    <string name="search_see_all">See all</string>
+
+    <!-- BitChord popover menu & Synced Pitch + Speed control -->
+    <string name="menu_quick_like">Like</string>
+    <string name="menu_quick_liked">Liked</string>
+    <string name="menu_quick_dislike">Dislike</string>
+    <string name="pitch_speed_title">Pitch &amp; Speed</string>
+    <string name="pitch_speed_sync_title">Sync pitch &amp; speed</string>
+    <string name="pitch_speed_sync_detail">Linked as one control — changing speed shifts pitch naturally like vinyl or tape.</string>
+    <string name="pitch_speed_linked_label">Speed &amp; Pitch</string>
+    <string name="pitch_label">Pitch</string>
+    <string name="pitch_speed_cast_note">Pitch &amp; speed applies to on-device playback (external Cast speakers control their own tempo).</string>
+
+    <!-- Enhanced Sleep Timer countdown & custom picker -->
+    <string name="sleep_timer_remaining">%1$s remaining</string>
+    <string name="sleep_timer_end_of_track_short">End of track</string>
+    <string name="sleep_timer_stops_after_track">Playback stops when this track finishes</string>
+    <string name="sleep_timer_add_five">+5 min</string>
+    <string name="sleep_timer_custom_title">Custom duration</string>
+    <string name="sleep_timer_start">Start</string>
+    <string name="sleep_timer_fade_note">Audio fades out smoothly before stopping.</string>
+    <string name="album_meta_album">Album</string>
+    <string name="album_meta_tracks">%1$d Tracks</string>
+    <string name="album_meta_min">%1$d min</string>
+    <string name="music_haptics_title">Music Haptics</string>
+    <string name="music_haptics_detail">The phone taps along with the beat and bass of what plays.</string>
+    <string name="settings_light_mode_title">Light Mode</string>
+    <string name="settings_light_mode_detail">Clean light surfaces and frosted bars across Immersive mode.</string>
+    <string name="settings_appearance_title">Appearance</string>
+    <string name="settings_appearance_detail">Auto follows your phone\'s Light and Dark theme automatically.</string>
+    <string name="settings_appearance_auto">Auto</string>
+    <string name="settings_appearance_light">Light</string>
+    <string name="settings_appearance_dark">Dark</string>
+    <string name="settings_motion_album_covers_title">Full-screen motion album covers</string>
+    <string name="settings_motion_album_covers_detail">On: full-screen edge-to-edge motion covers. Off: animated inside the square album cover on Now Playing and album pages.</string>
+    <string name="settings_storage_cache_tracks">Cache played tracks</string>
+    <string name="settings_storage_cache_tracks_detail">Keep recently played tracks in the media cache for instant replay and offline drops.</string>
+    <string name="player_cover_size_percent">%1$d%%</string>
+</resources>

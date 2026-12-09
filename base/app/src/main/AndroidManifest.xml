@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Asked once: background playback and Connect updates with the screen off. -->
@@ -24,6 +25,11 @@
          access to shared storage. Granted in Android Settings, never asked for up front. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
+    <!-- Android 11+ package visibility so Soloist setup can open the Spotify app for one-time Connect pairing. -->
+    <queries>
+        <package android:name="com.spotify.music" />
+    </queries>
+
     <!-- Android TV: listed in the TV launcher (a short version of the app, ui/tv); nothing here needs a touchscreen. -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -35,6 +41,7 @@
     <application
         android:name="app.myspoti.MyspotiApplication"
         android:allowBackup="false"
+        android:extractNativeLibs="true"
         android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
         android:label="${appLabel}"

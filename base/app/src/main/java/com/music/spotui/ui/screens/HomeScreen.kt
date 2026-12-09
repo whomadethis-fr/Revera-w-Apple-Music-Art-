@@ -270,7 +270,6 @@ private fun HomeHeaderRow(navController: NavController, facet: String, facets: L
             }
         }
         }
-        WhatsNewBell { navController.navigate(com.music.spotui.ui.navigation.Routes.WhatsNew.route) }
         // B31: a separator between the profile and the options, reported missing from this
         // header (the sheets already carry one).
         Box(
@@ -491,24 +490,6 @@ private fun HomeFeedCard(item: HomeItem, onClick: () -> Unit) {
     }
 }
 
-/** The bell beside the avatar: opens "What's New". */
-@Composable
-private fun WhatsNewBell(onClick: () -> Unit) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
-            .padding(end = 10.dp, top = 10.dp, bottom = 10.dp)
-            .size(34.dp),
-    ) {
-        androidx.compose.material3.Icon(
-            androidx.compose.material.icons.Icons.Outlined.Notifications,
-            contentDescription = stringResource(R.string.whats_new_title),
-            tint = AppText,
-            modifier = Modifier.size(24.dp),
-        )
-    }
-}
 
 /** Profile sheet behind the avatar: account name and sign-out (in the Web Player). */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, ExperimentalGlideComposeApi::class)

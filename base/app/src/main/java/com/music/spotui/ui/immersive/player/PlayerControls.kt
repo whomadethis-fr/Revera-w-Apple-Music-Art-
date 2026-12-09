@@ -21,10 +21,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -61,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -277,7 +277,10 @@ internal fun CurrentLyricStrip(
     CurrentLyricLine(
         lyricsState = lyricsState,
         playing = state.playing && !state.buffering,
-        position = { if (hold && state.blend != null) state.blend.positionMs() else state.positionMs() },
+        position = {
+            if (hold && state.blend != null) state.blend.positionMs()
+            else com.music.spotui.soloist.SoloistEngine.adjustLyricsPosition(state.positionMs())
+        },
         onOpenLyrics = onOpenLyrics,
         modifier = modifier,
     )
@@ -285,7 +288,7 @@ internal fun CurrentLyricStrip(
 
 @Composable
 internal fun lyricPreviewHeight() = with(androidx.compose.ui.platform.LocalDensity.current) {
-    maxOf(28.dp, 19.sp.toDp() + 8.dp) * com.music.spotui.data.preferences.PlayerLyricsPreviewLinesPref.lines
+    maxOf(30.dp, 20.sp.toDp() + 10.dp) * com.music.spotui.data.preferences.PlayerLyricsPreviewLinesPref.lines
 }
 
 private data class ActiveInlineLyric(
@@ -294,10 +297,41 @@ private data class ActiveInlineLyric(
     val swept: SweptLine?,
     val prevText: String?,
     val nextText: String?,
+    val startMs: Long,
+    val sungEndMs: Long,
+    val nextStartMs: Long?,
+    val hasSilenceAfter: Boolean,
 )
+
+private const val NOW_PLAYING_SILENCE_HOLD_MS = 2_000L
+private const val NOW_PLAYING_SILENCE_FADE_MS = 700L
+private const val NOW_PLAYING_LINE_FADE_FRACTION = 0.18f
+private const val NOW_PLAYING_LINE_FADE_MIN_MS = 180f
+private const val NOW_PLAYING_LINE_FADE_MAX_MS = 380f
 
 private fun previewLineTextOrNull(raw: String?): String? =
     raw?.trim()?.takeUnless { it.isBlank() || it == "♪" || it == "•••" || it == "..." }
+
+private fun estimateSungEndMs(
+    line: com.music.spotui.data.entity.LyricLine,
+    nextLine: com.music.spotui.data.entity.LyricLine?,
+): Long {
+    val words = line.words
+    if (!words.isNullOrEmpty()) {
+        val lastWordEnd = words.maxOf { w -> if (w.endMs > w.startMs) w.endMs else w.startMs + 450L }
+        return maxOf(line.timeMs + 400L, lastWordEnd)
+    }
+    val nextMs = nextLine?.timeMs
+    if (nextLine != null && previewLineTextOrNull(nextLine.text) == null) {
+        return nextLine.timeMs.coerceAtLeast(line.timeMs + 400L)
+    }
+    val estDuration = (line.text.trim().length * 95L).coerceIn(2_400L, 5_800L)
+    return if (nextMs == null || nextMs - line.timeMs > 7_000L) {
+        line.timeMs + estDuration
+    } else {
+        nextMs
+    }
+}
 
 @Composable
 internal fun CurrentLyricLine(
@@ -312,14 +346,16 @@ internal fun CurrentLyricLine(
         Spacer(modifier.height(lyricPreviewHeight()))
         return
     }
-    val frame = rememberFrameClock(playing && lyricsState is LyricsViewModel.State.Loaded, fps = 8)
+    val frame = rememberFrameClock(playing && lyricsState is LyricsViewModel.State.Loaded, fps = 10)
     val currentPosition by androidx.compose.runtime.rememberUpdatedState(position)
     val loadedLyrics = (lyricsState as? LyricsViewModel.State.Loaded)?.lyrics
     val wordMode = remember(loadedLyrics) { loadedLyrics?.lines?.any { !it.words.isNullOrEmpty() } == true }
+    val synced = loadedLyrics?.synced == true && !loadedLyrics.lines.isEmpty()
     val clock = remember { mutableLongStateOf(currentPosition().coerceAtLeast(0L)) }
-    LaunchedEffect(playing, wordMode, loadedLyrics) {
+    // Smooth 60fps playhead clock in draw phase for word sweep and BitChord-style post-singing fade-out.
+    LaunchedEffect(playing, synced, loadedLyrics) {
         clock.longValue = currentPosition().coerceAtLeast(0L)
-        if (!playing || !wordMode) return@LaunchedEffect
+        if (!playing || !synced) return@LaunchedEffect
         while (true) {
             withFrameMillis {
                 clock.longValue = currentPosition().coerceAtLeast(0L)
@@ -330,13 +366,32 @@ internal fun CurrentLyricLine(
         derivedStateOf {
             frame.value
             val pos = currentPosition().coerceAtLeast(0L)
-            if (!playing || !wordMode) clock.longValue = pos
+            if (!playing || !synced) clock.longValue = pos
             val lyrics = loadedLyrics ?: return@derivedStateOf -1
             if (!lyrics.synced || lyrics.lines.isEmpty()) return@derivedStateOf -1
             val idx = lyrics.lines.indexOfLast { it.timeMs <= pos + 180L }
             if (idx < 0) return@derivedStateOf -1
-            val text = lyrics.lines[idx].text.trim()
-            if (text.isBlank() || text == "♪" || text == "•••" || text == "...") -1 else idx
+            val cur = lyrics.lines[idx]
+            val candidateIdx = if (previewLineTextOrNull(cur.text) != null) {
+                idx
+            } else {
+                // Explicit silence/instrumental marker line: keep the just-finished sung line
+                // alive during its 2-3s post-singing fade-out window, then clear cleanly.
+                (idx - 1).takeIf { it >= 0 && previewLineTextOrNull(lyrics.lines[it].text) != null }
+                    ?: return@derivedStateOf -1
+            }
+            val line = lyrics.lines[candidateIdx]
+            val next = lyrics.lines.getOrNull(candidateIdx + 1)
+            val sungEnd = estimateSungEndMs(line, next)
+            val nextSung = (candidateIdx + 1 until lyrics.lines.size)
+                .firstOrNull { previewLineTextOrNull(lyrics.lines[it].text) != null }
+                ?.let { lyrics.lines[it].timeMs }
+            val hasSilence = nextSung == null || (nextSung - sungEnd >= NOW_PLAYING_SILENCE_HOLD_MS + 300L)
+            if (hasSilence && pos > sungEnd + NOW_PLAYING_SILENCE_HOLD_MS + NOW_PLAYING_SILENCE_FADE_MS + 120L) {
+                -1
+            } else {
+                candidateIdx
+            }
         }
     }
     val activeLine = remember(loadedLyrics, activeIndex, wordMode) {
@@ -344,14 +399,24 @@ internal fun CurrentLyricLine(
         if (lyrics == null || activeIndex !in lyrics.lines.indices) null
         else {
             val line = lyrics.lines[activeIndex]
-            val nextMs = lyrics.lines.getOrNull(activeIndex + 1)?.timeMs
+            val nextLine = lyrics.lines.getOrNull(activeIndex + 1)
+            val nextMs = nextLine?.timeMs
+            val nextSungMs = (activeIndex + 1 until lyrics.lines.size)
+                .firstOrNull { previewLineTextOrNull(lyrics.lines[it].text) != null }
+                ?.let { lyrics.lines[it].timeMs }
+            val sungEnd = estimateSungEndMs(line, nextLine)
+            val hasSilence = nextSungMs == null || (nextSungMs - sungEnd >= NOW_PLAYING_SILENCE_HOLD_MS + 300L)
             val swept = if (wordMode && !line.words.isNullOrEmpty()) line.toSwept(nextMs).takeIf { it.words.isNotEmpty() } else null
             ActiveInlineLyric(
                 index = activeIndex,
                 text = line.text.trim(),
                 swept = swept,
                 prevText = previewLineTextOrNull(lyrics.lines.getOrNull(activeIndex - 1)?.text),
-                nextText = previewLineTextOrNull(lyrics.lines.getOrNull(activeIndex + 1)?.text),
+                nextText = previewLineTextOrNull(nextLine?.text),
+                startMs = line.timeMs,
+                sungEndMs = sungEnd,
+                nextStartMs = nextSungMs,
+                hasSilenceAfter = hasSilence,
             )
         }
     }
@@ -372,10 +437,10 @@ internal fun CurrentLyricLine(
                     Modifier
                 },
             ),
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = Alignment.BottomStart,
     ) {
         val previewMaxLines = com.music.spotui.data.preferences.PlayerLyricsPreviewLinesPref.lines
-        val lyricStyle = TextStyle(fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
+        val lyricStyle = TextStyle(fontSize = 15.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
         AnimatedContent(
             modifier = Modifier.clipToBounds(),
             targetState = activeLine,
@@ -383,21 +448,39 @@ internal fun CurrentLyricLine(
             transitionSpec = {
                 val from = initialState
                 val to = targetState
-                if (previewMaxLines >= 2 && from != null && to != null) {
-                    val direction = to.index - from.index
-                    if (kotlin.math.abs(direction) == 1) {
-                        (fadeIn(tween(260)) + slideInVertically(tween(260)) { direction * it / previewMaxLines })
-                            .togetherWith(fadeOut(tween(260)) + slideOutVertically(tween(260)) { -direction * it / previewMaxLines })
-                    } else fadeIn(tween(150)).togetherWith(fadeOut(tween(150)))
-                } else (fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 3 })
-                    .togetherWith(fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 3 })
+                when {
+                    to == null -> fadeIn(tween(200, easing = FastOutSlowInEasing))
+                        .togetherWith(fadeOut(tween(420, easing = FastOutSlowInEasing)))
+                    from == null -> fadeIn(tween(340, easing = FastOutSlowInEasing))
+                        .togetherWith(fadeOut(tween(200, easing = FastOutSlowInEasing)))
+                    else -> fadeIn(tween(300, easing = FastOutSlowInEasing))
+                        .togetherWith(fadeOut(tween(260, easing = FastOutSlowInEasing)))
+                }
             },
             label = "currentLyricStrip",
         ) { item ->
             if (item != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            val nowMs = clock.longValue
+                            val lineAlpha = if (item.hasSilenceAfter) {
+                                // Artist stopped singing: hold gently ~2s, then fade out smoothly over 700ms.
+                                val fadeStart = item.sungEndMs + NOW_PLAYING_SILENCE_HOLD_MS
+                                if (nowMs <= fadeStart) {
+                                    1f
+                                } else {
+                                    val t = ((nowMs - fadeStart).toFloat() / NOW_PLAYING_SILENCE_FADE_MS).coerceIn(0f, 1f)
+                                    1f - t * t * (3f - 2f * t)
+                                }
+                            } else {
+                                1f
+                            }
+                            alpha = lineAlpha
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                        },
                 ) {
                     val multiLineWindow = previewMaxLines >= 3
                     val showNext = (previewMaxLines == 2 && item.nextText != null) || multiLineWindow
@@ -416,7 +499,7 @@ internal fun CurrentLyricLine(
                                 line = item.swept,
                                 clock = clock,
                                 style = lyricStyle,
-                                dimAlpha = 0.42f,
+                                dimAlpha = 0.44f,
                                 maxLines = if (showNext) 1 else previewMaxLines,
                                 overflow = TextOverflow.Ellipsis,
                                 feather = true,
@@ -426,7 +509,7 @@ internal fun CurrentLyricLine(
                         } else {
                             Text(
                                 text = item.text,
-                                color = Color.White.copy(alpha = 0.92f),
+                                color = Color.White.copy(alpha = 0.94f),
                                 style = lyricStyle,
                                 maxLines = if (showNext) 1 else previewMaxLines,
                                 overflow = TextOverflow.Ellipsis,
@@ -446,12 +529,12 @@ internal fun CurrentLyricLine(
                     Icon(
                         imageVector = Icons.Rounded.ChevronRight,
                         contentDescription = null,
-                        tint = LocalPlayerTint.current.copy(alpha = 0.55f),
+                        tint = LocalPlayerTint.current.copy(alpha = 0.58f),
                         modifier = Modifier.size(16.dp),
                     )
                 }
             } else {
-                Spacer(Modifier.fillMaxWidth().height(19.dp))
+                Spacer(Modifier.fillMaxWidth().height(20.dp))
             }
         }
     }
@@ -476,20 +559,10 @@ internal fun PlayerScrubber(
             activeColor = androidx.compose.ui.graphics.lerp(Color.White, tint, 0.30f).copy(alpha = 0.95f),
             inactiveColor = tint.copy(alpha = 0.30f),
         )
-        PlayerScrubberReadout(
-            times = { ScrubTimes(frame, scrub, state) },
-            source = {
-                if (onSource != null) PlaybackQualityBadge(
-                    state = state,
-                    onSource = onSource,
-                    onSourceLong = onSourceLong ?: {},
-                )
-            },
-        )
-        com.music.spotui.ui.components.PlaybackSpeedNote(
-            LocalPlayerTint.current.copy(alpha = 0.8f),
-            Immersive.Accent,
-            Modifier.align(Alignment.CenterHorizontally),
+        ScrubTimesWithQuality(
+            frame = frame,
+            scrub = scrub,
+            state = state,
         )
         val ab by com.music.spotui.di.SongPlayer.abLoop
         if (ab.aMs != null) {
@@ -516,7 +589,7 @@ internal fun PlayerScrubber(
     }
 }
 
-/** Keep the source below the times rather than layering a variable-width badge between them. */
+/** Kept for compatibility; the Immersive player uses [ScrubTimesWithQuality] inline between the times. */
 @Composable
 internal fun PlayerScrubberReadout(times: @Composable () -> Unit, source: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -525,8 +598,13 @@ internal fun PlayerScrubberReadout(times: @Composable () -> Unit, source: @Compo
     }
 }
 
+/**
+ * BitChord-style timestamp + quality/source row: elapsed on the left, non-interactive
+ * lossless/source readout centered between the timestamps, remaining time on the right.
+ * Quality and audio source are changed solely from the three-dot menu.
+ */
 @Composable
-private fun ScrubTimes(
+private fun ScrubTimesWithQuality(
     frame: State<Long>,
     scrub: PlayerScrub,
     state: ImmersivePlayerState,
@@ -535,21 +613,37 @@ private fun ScrubTimes(
     val shown = scrub.shown(state.positionMs(), state.durationMs)
     val duration = state.durationMs.coerceAtLeast(0L)
     val elapsed = (shown * duration).toLong()
-    PlayerTimeLabels {
+    val timeColor = LocalPlayerTint.current.copy(alpha = 0.72f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
             text = formatTime(elapsed),
             style = Immersive.Caption,
-            color = LocalPlayerTint.current.copy(alpha = 0.72f),
+            color = timeColor,
+            maxLines = 1,
         )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            PlaybackQualityBadge(state = state)
+        }
         Text(
             text = "-" + formatTime(duration - elapsed),
             style = Immersive.Caption,
-            color = LocalPlayerTint.current.copy(alpha = 0.72f),
+            color = timeColor,
+            maxLines = 1,
         )
     }
 }
 
-/** Source metadata never shares this row. Very large times can wrap onto separate rows. */
+/** Used by Classic player for wrap-safe time labels. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlayerTimeLabels(modifier: Modifier = Modifier, labels: @Composable () -> Unit) {
@@ -558,15 +652,13 @@ internal fun PlayerTimeLabels(modifier: Modifier = Modifier, labels: @Composable
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlaybackQualityBadge(
     state: ImmersivePlayerState,
-    onSource: () -> Unit,
-    onSourceLong: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (!com.music.spotui.data.preferences.PlayerSourceLinePref.shown || state.adPlaying) return
+    val context = androidx.compose.ui.platform.LocalContext.current
     val mixing = state.blend != null
     if (mixing) {
         QualityBadgeRow(
@@ -585,25 +677,40 @@ private fun PlaybackQualityBadge(
     val stream = remember(localTrack, answers) {
         localTrack?.uri?.takeIf { it.scheme == ExtensionAudio.SCHEME }?.lastPathSegment?.let(ExtensionAudio::streamOf)
     }
-    val clickableModifier = modifier.combinedClickable(
-        interactionSource = remember { MutableInteractionSource() },
-        indication = null,
-        onClick = { Haptics.click(); onSource() },
-        onLongClick = { Haptics.click(); onSourceLong() },
-    )
     if (routing) {
         QualityBadgeRow(
             text = stringResource(R.string.player_badge_upgrading),
             iconPainter = painterResource(R.drawable.ic_bc_lossless),
             animated = false,
             pulsing = true,
-            modifier = clickableModifier,
+            modifier = modifier,
+        )
+        return
+    }
+    val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
+    val soloistActive = !com.music.spotui.di.LocalPlayer.active.value &&
+        SongPlayer.activeDevice.value == null &&
+        soloistState.running && soloistState.loggedIn &&
+        (soloistState.active || soloistState.playing)
+    if (soloistActive) {
+        val isHiRes = soloistState.isLossless && com.music.spotui.soloist.SoloistAudio.sampleRateHz > 48_000
+        val label = when {
+            isHiRes -> stringResource(R.string.player_badge_hi_res_lossless)
+            soloistState.isLossless -> stringResource(R.string.player_badge_lossless)
+            else -> stringResource(R.string.player_badge_high_quality)
+        }
+        QualityBadgeRow(
+            text = label,
+            iconPainter = if (soloistState.isLossless) painterResource(R.drawable.ic_bc_lossless) else rememberVectorPainter(Icons.Rounded.Headphones),
+            iconSize = if (soloistState.isLossless) Dp.Unspecified else 13.dp,
+            animated = soloistState.isLossless,
+            modifier = modifier,
         )
         return
     }
     // A download's metadata should not be mistaken for a live lossless/high-quality stream badge.
     if (localTrack?.uri?.scheme == "file" && sourceLabel.isNotBlank()) {
-        QualityBadgeRow(sourceLabel, iconPainter = null, animated = false, modifier = clickableModifier)
+        QualityBadgeRow(sourceLabel, iconPainter = null, animated = false, modifier = modifier)
         return
     }
     val codec = stream?.codec.orEmpty()
@@ -628,26 +735,31 @@ private fun PlaybackQualityBadge(
             text = stringResource(if (isHiRes) R.string.player_badge_hi_res_lossless else R.string.player_badge_lossless),
             iconPainter = painterResource(R.drawable.ic_bc_lossless),
             animated = true,
-            modifier = clickableModifier,
+            modifier = modifier,
         )
         return
     }
     if (sourceLabel.isBlank()) return
-    val isHighQuality = sourceLabel.contains("320", true) || sourceLabel.contains("256", true)
-    if (isHighQuality) {
+    val isCompressedCodec = sourceLabel.contains("320", true) ||
+        sourceLabel.contains("256", true) ||
+        sourceLabel.contains("160", true) ||
+        sourceLabel.contains("vorbis", true) ||
+        sourceLabel.contains("opus", true) ||
+        sourceLabel.contains("aac", true)
+    if (isCompressedCodec) {
         QualityBadgeRow(
             text = stringResource(R.string.player_badge_high_quality),
             iconPainter = rememberVectorPainter(Icons.Rounded.Headphones),
             iconSize = 13.dp,
             animated = false,
-            modifier = clickableModifier,
+            modifier = modifier,
         )
     } else {
         QualityBadgeRow(
             text = sourceLabel,
             iconPainter = null,
             animated = false,
-            modifier = clickableModifier,
+            modifier = modifier,
         )
     }
 }
@@ -760,6 +872,7 @@ internal fun CircleGlyph(
     contentDescription: String,
     onClick: () -> Unit,
     active: Boolean = false,
+    haptic: Boolean = true,
 ) {
     val discAlpha by animateFloatAsState(
         targetValue = if (active) 0.40f else 0.24f,
@@ -774,7 +887,7 @@ internal fun CircleGlyph(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
-                Haptics.click()
+                if (haptic) Haptics.light()
                 onClick()
             },
         contentAlignment = Alignment.Center,
@@ -794,8 +907,8 @@ internal fun CircleGlyph(
     }
 }
 
-private val PLAYER_SKIP_ICON_SIZE = 53.dp
-private val PLAYER_SKIP_TOUCH_SIZE = 64.dp
+private val PLAYER_SKIP_ICON_SIZE = 54.dp
+private val PLAYER_SKIP_TOUCH_SIZE = 66.dp
 private const val PLAYER_SKIP_HEIGHT_SCALE = 0.85f
 
 @Composable
@@ -807,8 +920,8 @@ internal fun TransportRow(
     onNext: () -> Unit,
     compact: Boolean = false,
 ) {
-    val playSize = if (compact) 58.dp else 74.dp
-    val playTouch = if (compact) 76.dp else 92.dp
+    val playSize = if (compact) 58.dp else 78.dp
+    val playTouch = if (compact) 76.dp else 94.dp
     val skipSize = if (compact) 44.dp else PLAYER_SKIP_ICON_SIZE
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -882,7 +995,7 @@ private fun TransportGlyph(
                 interactionSource = interactionSource,
                 indication = null,
             ) {
-                Haptics.click()
+                Haptics.medium()
                 scope.launch {
                     if (kickDirection != 0) {
                         launch {
@@ -969,8 +1082,8 @@ private fun Pill(content: @Composable androidx.compose.foundation.layout.RowScop
             .background(LocalPlayerTint.current.copy(alpha = 0.12f))
             .animateContentSize(
                 animationSpec = spring(
-                    dampingRatio = 0.82f,
-                    stiffness = Spring.StiffnessMediumLow,
+                    dampingRatio = 0.88f,
+                    stiffness = 360f,
                 ),
             ),
         verticalAlignment = Alignment.CenterVertically,
@@ -997,26 +1110,35 @@ private fun PillSegment(
     highlighted: Boolean = false,
     width: Dp = PILL_SEGMENT_WIDTH,
 ) {
+    val bgColor by animateColorAsState(
+        targetValue = if (highlighted) LocalPlayerTint.current.copy(alpha = 0.16f) else Color.Transparent,
+        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        label = "pillSegmentBg",
+    )
     Box(
         modifier = Modifier
             .width(width)
             .height(BOTTOM_ACTION_SIZE)
-            .background(if (highlighted) LocalPlayerTint.current.copy(alpha = 0.14f) else Color.Transparent)
+            .background(bgColor)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
-                Haptics.click()
+                Haptics.toggle(!highlighted)
                 onClick()
             }
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
-        val tint = LocalPlayerTint.current.copy(alpha = if (highlighted) 1f else 0.72f)
+        val tint by animateColorAsState(
+            targetValue = LocalPlayerTint.current.copy(alpha = if (highlighted) 1f else 0.72f),
+            animationSpec = tween(200, easing = FastOutSlowInEasing),
+            label = "pillSegmentTint",
+        )
         if (icon != null) {
             Crossfade(
                 targetState = icon,
-                animationSpec = tween(durationMillis = 200),
+                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
                 label = "pillSegmentIcon",
             ) { current ->
                 Icon(imageVector = current, contentDescription = null, tint = tint, modifier = Modifier.size(PILL_ICON_SIZE))
@@ -1041,18 +1163,28 @@ private fun BottomGlyph(
     /** False: greyed out and not clickable (lyrics and queue while a Live Radio station plays). */
     enabled: Boolean = true,
 ) {
+    val bgColor by animateColorAsState(
+        targetValue = if (highlighted) LocalPlayerTint.current.copy(alpha = 0.22f) else Color.Transparent,
+        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        label = "bottomGlyphBg",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = LocalPlayerTint.current.copy(alpha = if (highlighted) 1f else 0.84f),
+        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        label = "bottomGlyphTint",
+    )
     Box(
         modifier = Modifier
             .size(BOTTOM_ACTION_SIZE)
             .clip(CircleShape)
-            .background(if (highlighted) LocalPlayerTint.current.copy(alpha = 0.20f) else Color.Transparent)
+            .background(bgColor)
             .then(if (enabled) Modifier else Modifier.alpha(0.3f))
             .clickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
-                Haptics.click()
+                Haptics.toggle(!highlighted)
                 onClick()
             }
             .semantics { this.contentDescription = contentDescription },
@@ -1061,7 +1193,7 @@ private fun BottomGlyph(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = LocalPlayerTint.current.copy(alpha = if (highlighted) 1f else 0.84f),
+            tint = iconTint,
             modifier = Modifier.size(25.dp),
         )
     }

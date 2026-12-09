@@ -855,12 +855,10 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
     ) {
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().nestedScroll(revealPull)) {
         item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(headerTint(tint, 0.25f), com.music.spotui.ui.theme.PageFade)))
-                    .statusBarsPadding()
-            ) {
+            val motionWindow = com.music.spotui.ui.components.windowSize()
+            val motion = if (p.type == "album" && !motionWindow.large && !motionWindow.shortAndWide)
+                com.music.spotui.ui.components.rememberAlbumMotion(p.name, p.ownerName) else null
+            val backButton: @Composable () -> Unit = {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -872,31 +870,82 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.accessibility_navigate_back), tint = AppText)
                 }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        if (p.type == "album" || motion != null) Brush.verticalGradient(listOf(Color.Black, Color.Black))
+                        else Brush.verticalGradient(listOf(headerTint(tint, 0.25f), com.music.spotui.ui.theme.PageFade)),
+                    )
+                    .then(if (motion != null) Modifier else Modifier.statusBarsPadding())
+            ) {
+                if (motion != null) com.music.spotui.ui.components.AlbumMotionHero(motion, p.coverUri, Color.Black) {
+                    Box(Modifier.statusBarsPadding()) { backButton() }
+                } else backButton()
                 // The cover: two thirds of the width as on phones, but never more than 40 % of the
                 // window's height nor 360 dp (it grew to 686 dp on a landscape tablet, the whole
                 // first screen). Large windows put it beside the title, details and actions.
                 val window = com.music.spotui.ui.components.windowSize()
-                val coverShape = RoundedCornerShape(4.dp)
+                val squareMotion = if (p.type == "album" && motion == null)
+                    com.music.spotui.ui.components.rememberSquareAlbumMotion(p.name, p.ownerName) else null
+                val coverShape = RoundedCornerShape(8.dp)
                 val cover: @Composable (Dp) -> Unit = { side ->
                     if (p.type == "liked" || p.type == "liked-artist") LikedCover(Modifier.size(side).shadow(16.dp, coverShape)) else
-                    GlideImage(
-                        model = p.coverUri,
-                        contentDescription = "",
-                        contentScale = ContentScale.Crop,
-                        // No cover at all (a new playlist): the app's own image, not an empty square.
-                        failure = com.bumptech.glide.integration.compose.placeholder(R.drawable.placeholder),
+                    Box(
                         modifier = Modifier
                             .size(side)
                             .shadow(16.dp, coverShape)
                             .clip(coverShape),
-                    )
+                    ) {
+                        GlideImage(
+                            model = p.coverUri,
+                            contentDescription = "",
+                            contentScale = ContentScale.Crop,
+                            // No cover at all (a new playlist): the app's own image, not an empty square.
+                            failure = com.bumptech.glide.integration.compose.placeholder(R.drawable.placeholder),
+                            modifier = Modifier.matchParentSize(),
+                        )
+                        if (squareMotion != null) {
+                            com.music.spotui.ui.components.MotionVideo(
+                                url = squareMotion,
+                                modifier = Modifier.matchParentSize().clip(coverShape),
+                            )
+                        }
+                    }
                 }
                 val details: @Composable () -> Unit = {
                     Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                         com.music.spotui.ui.components.FitText(p.name, fontSize = 26.sp, minSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2)
-                        if (p.description.isNotBlank()) {
+                        val albumBio = if (p.type == "album") com.music.spotui.ui.components.rememberAlbumBio(p.name, p.ownerName) else null
+                        val shownBio = albumBio ?: p.description.takeIf { it.isNotBlank() }
+                        if (!shownBio.isNullOrBlank()) {
                             Spacer(Modifier.height(8.dp))
-                            Text(com.music.spotui.ui.components.rememberLinkedText(p.description, com.music.spotui.ui.theme.AppAccent), color = AppText.copy(alpha = 0.7f), fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            if (p.type == "album") {
+                                var bioExpanded by remember(shownBio) { mutableStateOf(false) }
+                                var bioClipped by remember(shownBio) { mutableStateOf(false) }
+                                Text(
+                                    text = shownBio,
+                                    color = AppText.copy(alpha = 0.72f),
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp,
+                                    maxLines = if (bioExpanded) Int.MAX_VALUE else 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    onTextLayout = { r -> if (!bioExpanded) bioClipped = r.hasVisualOverflow },
+                                    modifier = Modifier.clickable(enabled = bioClipped || bioExpanded) { bioExpanded = !bioExpanded },
+                                )
+                                if (bioClipped || bioExpanded) {
+                                    Text(
+                                        text = stringResource(if (bioExpanded) R.string.album_bio_less else R.string.album_bio_more),
+                                        color = SpotifyGreen,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(top = 4.dp).clickable { bioExpanded = !bioExpanded },
+                                    )
+                                }
+                            } else {
+                                Text(com.music.spotui.ui.components.rememberLinkedText(shownBio, com.music.spotui.ui.theme.AppAccent), color = AppText.copy(alpha = 0.7f), fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                         val crew = vm.members.value
                         if (crew.size > 1) {
@@ -1154,8 +1203,10 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                             if (!actionsBeside) actions()
                         }
                     } else Column(Modifier.fillMaxWidth()) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth()) { cover(side) }
-                        Spacer(Modifier.height(20.dp))
+                        if (motion == null) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth()) { cover(side) }
+                            Spacer(Modifier.height(20.dp))
+                        }
                         details()
                         actions()
                     }

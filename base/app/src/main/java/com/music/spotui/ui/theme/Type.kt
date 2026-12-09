@@ -26,20 +26,35 @@ private fun sans(weight: Int) = Font(
 )
 
 private val ownSans = FontFamily(sans(400), sans(500), sans(600), sans(700), sans(800), sans(900))
+private val classicAppleSerif = FontFamily(
+    Font(R.font.instrument_serif, FontWeight.Normal),
+    Font(R.font.instrument_serif, FontWeight.Bold),
+)
 
-/** The app's font: Manrope, or the phone's system font when chosen in the settings (AppFontPref). */
-val AppSans: FontFamily get() = if (com.music.spotui.data.preferences.AppFontPref.system) FontFamily.Default else ownSans
+private fun resolveClassicFont(choice: com.music.spotui.data.preferences.ReveraFont): FontFamily = when (choice) {
+    com.music.spotui.data.preferences.ReveraFont.DEFAULT -> ownSans
+    com.music.spotui.data.preferences.ReveraFont.SYSTEM -> FontFamily.Default
+    com.music.spotui.data.preferences.ReveraFont.APPLE_SERIF -> classicAppleSerif
+    com.music.spotui.data.preferences.ReveraFont.CLEAN_SANS -> FontFamily.SansSerif
+    com.music.spotui.data.preferences.ReveraFont.CLASSIC_SERIF -> FontFamily.Serif
+    com.music.spotui.data.preferences.ReveraFont.MONOSPACE -> FontFamily.Monospace
+}
+
+/** The app's body font, read live from TypographyPref. */
+val AppSans: FontFamily get() = resolveClassicFont(com.music.spotui.data.preferences.TypographyPref.bodyFont)
+/** The app's header font, read live from TypographyPref. */
+val AppHeaderFont: FontFamily get() = resolveClassicFont(com.music.spotui.data.preferences.TypographyPref.headerFont)
 
 // Kept as an alias so existing references (Theme.kt etc.) don't break.
 val Montserrat: FontFamily get() = AppSans
 
-private fun typography(family: FontFamily): Typography {
-    val base = TextStyle(fontFamily = family)
-    val title = TextStyle(fontFamily = family, fontWeight = FontWeight.Bold)
+private fun typography(header: FontFamily, body: FontFamily): Typography {
+    val base = TextStyle(fontFamily = body)
+    val title = TextStyle(fontFamily = header, fontWeight = FontWeight.Bold)
     return Typography(
         displayLarge = title, displayMedium = title, displaySmall = title,
         headlineLarge = title, headlineMedium = title, headlineSmall = title,
-        titleLarge = base.copy(fontWeight = FontWeight.Bold),
+        titleLarge = title,
         titleMedium = base.copy(fontWeight = FontWeight.Bold),
         titleSmall = base.copy(fontWeight = FontWeight.Bold),
         bodyLarge = base.copy(fontSize = 16.sp, lineHeight = 24.sp),
@@ -48,7 +63,11 @@ private fun typography(family: FontFamily): Typography {
     )
 }
 
-private val ownTypography by lazy { typography(ownSans) }
-private val systemTypography by lazy { typography(FontFamily.Default) }
-
-val Typography: Typography get() = if (com.music.spotui.data.preferences.AppFontPref.system) systemTypography else ownTypography
+@Volatile private var cachedPair: Triple<FontFamily, FontFamily, Typography>? = null
+val Typography: Typography
+    get() {
+        val h = AppHeaderFont
+        val b = AppSans
+        return cachedPair?.takeIf { it.first === h && it.second === b }?.third
+            ?: typography(h, b).also { cachedPair = Triple(h, b, it) }
+    }

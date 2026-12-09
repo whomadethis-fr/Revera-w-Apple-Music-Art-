@@ -5,7 +5,7 @@
  *
  * Changes: the sections (now playing, next in queue, next from the context), placement-only
  * item motion and the fading edges, over Myspoti's SongPlayer.engineQueue. A row is removed
- * by swiping it away, and shuffle and repeat sit in the header as in the queue sheet.
+ * by swiping it away; shuffle and repeat live on the player controls, not here.
  * A handle on each upcoming row drags it within its section or between them (sh.calvin.reorderable,
  * then SongPlayer.reorder / moveIntoQueue); history and
  * the autoplay heading are left out for now.
@@ -127,8 +127,7 @@ private fun LazyItemScope.queueMotion(): Modifier =
 
 /**
  * The queue of the player, inside the player: what is playing, then "Next in queue" and
- * "Next from <context>". Tap a row to play it, swipe it away to remove it; shuffle and repeat
- * are in the header.
+ * "Next from <context>". Tap a row to play it, swipe it away to remove it.
  *
  * The list brings its own side gutter; [contentPadding] is the extra room it keeps clear of
  * whatever the player draws over it.
@@ -138,8 +137,6 @@ private fun LazyItemScope.queueMotion(): Modifier =
 fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingValues = PaddingValues()) {
     val queue by SongPlayer.engineQueue
     val song = Graph.currentSongState
-    val shuffle = song.shuffle.value
-    val repeatMode = SongPlayer.repeatMode.value
     val contextName = SongPlayer.nowPlaying.value.contextName
 
     // Rows swiped away, hidden at once: the queue takes a moment to report the removal.
@@ -352,6 +349,7 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
     val startPad = Immersive.Gutter + contentPadding.calculateStartPadding(direction)
     LazyColumn(
         state = listState,
+        flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
         modifier = modifier
             .onSizeChanged { gate.height = it.height.toFloat() }
             .pointerInput(gate) {
@@ -371,13 +369,6 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
     ) {
         item(key = "header") {
             QueueHeader(
-                shuffle = shuffle,
-                repeatMode = repeatMode,
-                onShuffle = {
-                    SongPlayer.setShuffle(!shuffle)
-                    song.shuffle.value = !shuffle
-                },
-                onRepeat = { SongPlayer.cycleRepeat() },
                 onSaveAsPlaylist = if (saveableTrackIds.isNotEmpty()) { { saveDialogOpen = true } } else null,
                 onSurpriseMe = {
                     if (!moodBusy) {
@@ -658,10 +649,6 @@ private fun QueueEntry(row: QRow, removed: SnapshotStateList<String>, dragging: 
 
 @Composable
 private fun QueueHeader(
-    shuffle: Boolean,
-    repeatMode: Int,
-    onShuffle: () -> Unit,
-    onRepeat: () -> Unit,
     onSaveAsPlaylist: (() -> Unit)? = null,
     onSurpriseMe: (() -> Unit)? = null,
 ) {
@@ -673,20 +660,11 @@ private fun QueueHeader(
         )
         if (onSurpriseMe != null) {
             QueueToggle(Icons.Rounded.AutoAwesome, stringResource(R.string.queue_surprise_me), false, onSurpriseMe)
-            Spacer(Modifier.width(8.dp))
         }
         if (onSaveAsPlaylist != null) {
+            if (onSurpriseMe != null) Spacer(Modifier.width(8.dp))
             QueueToggle(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.save_queue_as_playlist), false, onSaveAsPlaylist)
-            Spacer(Modifier.width(8.dp))
         }
-        QueueToggle(Icons.Rounded.Shuffle, stringResource(R.string.immersive_queue_shuffle), shuffle, onShuffle)
-        Spacer(Modifier.width(8.dp))
-        QueueToggle(
-            when (repeatMode) { 2 -> Icons.Rounded.RepeatOne; 3 -> RepeatIcons.once; else -> Icons.Rounded.Repeat },
-            stringResource(R.string.immersive_queue_repeat),
-            repeatMode != 0,
-            onRepeat,
-        )
     }
 }
 

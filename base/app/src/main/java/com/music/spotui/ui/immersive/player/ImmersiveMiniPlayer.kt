@@ -114,19 +114,24 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
     val nextKickX = remember { Animatable(0f) }
     val nextKickPop = remember { Animatable(1f) }
     val slideOutPx = with(LocalDensity.current) { 120.dp.toPx() }
+    val isLight = Immersive.isLight
     val miniPalette = com.music.spotui.ui.look.rememberArtworkColors(cover.takeIf { it.isNotBlank() })
     val primaryGlow by animateColorAsState(
-        targetValue = (miniPalette.colors.firstOrNull() ?: Color.Transparent).copy(alpha = if (cover.isNotBlank()) 0.34f else 0f),
+        targetValue = (miniPalette.colors.firstOrNull() ?: Color.Transparent).copy(
+            alpha = if (cover.isNotBlank()) (if (isLight) 0.14f else 0.34f) else 0f,
+        ),
         animationSpec = tween(700),
         label = "miniPrimaryGlow",
     )
     val secondaryGlow by animateColorAsState(
-        targetValue = (miniPalette.colors.getOrNull(1) ?: miniPalette.colors.firstOrNull() ?: Color.Transparent).copy(alpha = if (cover.isNotBlank()) 0.20f else 0f),
+        targetValue = (miniPalette.colors.getOrNull(1) ?: miniPalette.colors.firstOrNull() ?: Color.Transparent).copy(
+            alpha = if (cover.isNotBlank()) (if (isLight) 0.06f else 0.20f) else 0f,
+        ),
         animationSpec = tween(700),
         label = "miniSecondaryGlow",
     )
     val miniTint by animateColorAsState(
-        targetValue = playerTintOf(miniPalette),
+        targetValue = if (isLight) Immersive.TextSecondary else playerTintOf(miniPalette),
         animationSpec = tween(700),
         label = "miniTint",
     )
@@ -140,7 +145,10 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
             .immersiveGlassSurface(shape, interactionSource = capsuleSource)
             .clip(shape)
             .background(Brush.horizontalGradient(listOf(primaryGlow, secondaryGlow)))
-            .clickable(interactionSource = capsuleSource, indication = null) { PlayerSheet.show() }
+            .clickable(interactionSource = capsuleSource, indication = null) {
+                Haptics.light()
+                PlayerSheet.show()
+            }
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -154,7 +162,17 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
                 },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(40.dp).clip(RoundedCornerShape(ART_CORNER)).background(Color.Black.copy(alpha = 0.18f))) {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .onGloballyPositioned { PlayerSheet.miniArtBounds = it.boundsInWindow() }
+                    .graphicsLayer {
+                        // Hide while the expanded player's artwork is airborne so it docks cleanly into this slot.
+                        alpha = if (PlayerSheet.dismissProgress < 0.985f) 0f else 1f
+                    }
+                    .clip(RoundedCornerShape(ART_CORNER))
+                    .background(Color.Black.copy(alpha = if (isLight) 0.08f else 0.18f)),
+            ) {
                 GlideImage(
                     model = cover.takeIf { it.isNotBlank() },
                     contentDescription = null,
@@ -178,7 +196,7 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
                     Text(
                         text = singer,
                         style = Immersive.Subhead.copy(lineHeight = 16.sp),
-                        color = miniTint.copy(alpha = 0.80f),
+                        color = if (isLight) miniTint else miniTint.copy(alpha = 0.80f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.titleMarquee(iterations = 1),
@@ -202,7 +220,7 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
             )
             Box(
                 Modifier.size(GLYPH_SLOT).clickable(interactionSource = playSource, indication = null) {
-                    Haptics.click()
+                    Haptics.medium()
                     if (playing) SongPlayer.pause() else SongPlayer.play()
                     vm.updateSongState(cover, vm.currentSongTitle.value, vm.currentSongSinger.value, !playing, vm.currentSongId.value, vm.currentSongIndex.value, vm.currentSongAlbum.value)
                 },
@@ -231,7 +249,7 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
         )
         Box(
             Modifier.size(GLYPH_SLOT).clickable(interactionSource = nextSource, indication = null) {
-                Haptics.click()
+                Haptics.medium()
                 swipeScope.launch {
                     launch {
                         nextKickPop.snapTo(1f)
@@ -289,7 +307,10 @@ private fun Modifier.miniPlayerGestures(dragX: Animatable<Float, *>, scope: Coro
         val slopped = awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() } ?: return@awaitEachGesture
         val moved = slopped.position - down.position
         if (abs(moved.y) > abs(moved.x)) {
-            if (moved.y < 0f) PlayerSheet.show()
+            if (moved.y < 0f) {
+                Haptics.light()
+                PlayerSheet.show()
+            }
             drag(slopped.id) { it.consume() }
             return@awaitEachGesture
         }

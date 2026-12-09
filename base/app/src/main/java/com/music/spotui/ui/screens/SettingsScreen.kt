@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -175,8 +176,38 @@ fun SettingsScreen(navController: NavController) {
             val registry by com.music.spotui.extensions.Extensions.registry.collectAsStateWithLifecycle()
             // A source picked in the player for this session leads too ([com.music.spotui.extensions.SessionSource]).
             val session by com.music.spotui.extensions.Extensions.sessionSource.collectAsStateWithLifecycle()
+            var showSoloistSetup by remember { mutableStateOf(false) }
+            var showLyricsSources by remember { mutableStateOf(false) }
+            var showTypography by remember { mutableStateOf(false) }
+            if (showSoloistSetup) {
+                com.music.spotui.ui.components.SoloistSetupSheet(onDismiss = { showSoloistSetup = false })
+            }
+            if (showLyricsSources) {
+                com.music.spotui.ui.components.LyricsSourcesSheet(onDismiss = { showLyricsSources = false })
+            }
+            if (showTypography) {
+                com.music.spotui.ui.components.TypographySettingsSheet(onDismiss = { showTypography = false })
+            }
             if (tab == 0) {
             Section(R.string.settings_section_playback)
+            if (com.music.spotui.soloist.SoloistEngine.FEATURE_ENABLED && !com.music.spotui.di.YtmRuntime.chosen) {
+                val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsStateWithLifecycle()
+                val connectName = remember(ctx) { com.music.spotui.soloist.SoloistNames.connectName(ctx) }
+                val soloistBadge = when {
+                    soloistState.active || soloistState.playing -> com.music.spotui.soloist.SoloistEngine.qualityLabel(ctx)
+                    soloistState.running && soloistState.loggedIn -> stringResource(R.string.soloist_row_ready)
+                    com.music.spotui.soloist.SoloistEngine.isEnabled(ctx) && com.music.spotui.soloist.SoloistEngine.canStart(ctx) ->
+                        stringResource(R.string.soloist_row_autostart)
+                    else -> stringResource(R.string.soloist_row_setup)
+                }
+                Column(
+                    Modifier.fillMaxWidth().clickable { showSoloistSetup = true }
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    Text("${stringResource(R.string.soloist_title)} · $soloistBadge", color = AppText, fontSize = 16.sp)
+                    Text(stringResource(R.string.soloist_settings_detail, connectName), color = AppMuted, fontSize = 12.sp)
+                }
+            }
             OptionRow(
                 label = stringResource(R.string.volume_pause_zero_title),
                 detail = stringResource(R.string.volume_pause_zero_detail),
@@ -335,8 +366,15 @@ fun SettingsScreen(navController: NavController) {
             SponsorBlockSettings()
             }
             if (tab == TAB_LYRICS) {
-            // Lyrics: word by word (karaoke) first, or line by line with Spotify's first.
+            // Lyrics: preferred sources (1–9), word by word (karaoke) first, or line by line.
             Section(R.string.settings_section_lyrics)
+            Column(
+                Modifier.fillMaxWidth().clickable { showLyricsSources = true }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text(stringResource(R.string.lyrics_sources_tier_title), color = AppText, fontSize = 16.sp)
+                Text(com.music.spotui.data.preferences.LyricsSourceOrderPref.summaryTopThree(), color = AppMuted, fontSize = 12.sp)
+            }
             var wordSync by remember { mutableStateOf(com.music.spotui.data.preferences.isLyricsWordSync(ctx)) }
             OptionRow(
                 label = stringResource(R.string.lyrics_word_sync_title),
@@ -481,6 +519,18 @@ fun SettingsScreen(navController: NavController) {
                 onChecked = { canvasWifiOnly = it; com.music.spotui.data.preferences.setCanvasWifiOnly(ctx, it) },
             )
             OptionRow(
+                label = "Apple Music artwork",
+                detail = "Artist logos and photos, moving portraits and animated album covers. Moving ones also follow your Canvas data and battery settings.",
+                checked = com.music.spotui.data.preferences.AppleArtworkPref.on,
+                onChecked = { com.music.spotui.data.preferences.AppleArtworkPref.set(ctx, it) },
+            )
+            if (com.music.spotui.data.preferences.AppleArtworkPref.on) OptionRow(
+                label = stringResource(R.string.settings_motion_album_covers_title),
+                detail = stringResource(R.string.settings_motion_album_covers_detail),
+                checked = com.music.spotui.data.preferences.FullscreenMotionCoverPref.on,
+                onChecked = { com.music.spotui.data.preferences.FullscreenMotionCoverPref.set(ctx, it) },
+            )
+            OptionRow(
                 label = stringResource(R.string.settings_music_video_title),
                 detail = stringResource(R.string.settings_music_video_detail),
                 checked = com.music.spotui.data.preferences.MusicVideoPref.on,
@@ -542,6 +592,13 @@ fun SettingsScreen(navController: NavController) {
                 onChecked = { com.music.spotui.data.preferences.DynamicColorPref.set(ctx, it) },
             )
             if (!com.music.spotui.data.preferences.DynamicColorPref.active) AccentRow(com.music.spotui.data.preferences.Look.CLASSIC)
+            Column(
+                Modifier.fillMaxWidth().clickable { showTypography = true }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text(stringResource(R.string.typo_title), color = AppText, fontSize = 16.sp)
+                Text(stringResource(R.string.typo_subtitle), color = AppMuted, fontSize = 12.sp)
+            }
             OptionRow(
                 label = stringResource(R.string.settings_system_font_title),
                 detail = stringResource(R.string.settings_system_font_detail),
@@ -1236,6 +1293,12 @@ internal fun StorageRows() {
     var clearing by remember { mutableStateOf(false) }
     val usage by androidx.compose.runtime.produceState<com.music.spotui.data.AppStorage.Usage?>(null, refresh) { value = storage.usage(ctx) }
     OptionRow(
+        label = stringResource(R.string.settings_storage_cache_tracks),
+        detail = stringResource(R.string.settings_storage_cache_tracks_detail),
+        checked = storage.cacheTracks,
+        onChecked = storage::chooseCacheTracks,
+    )
+    OptionRow(
         label = stringResource(R.string.settings_storage_clear_on_start),
         detail = stringResource(R.string.settings_storage_clear_on_start_detail),
         checked = storage.clearMediaOnNewSession,
@@ -1248,7 +1311,10 @@ internal fun StorageRows() {
             stringResource(if (open != null && open != storage.mediaCacheMb) R.string.settings_storage_media_cache_restart else R.string.settings_storage_media_cache_detail),
             color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp),
         )
-        Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
+        Row(
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(top = 10.dp),
+        ) {
             for (mb in storage.MEDIA_CACHE_CHOICES) {
                 val selected = storage.mediaCacheMb == mb
                 Text(

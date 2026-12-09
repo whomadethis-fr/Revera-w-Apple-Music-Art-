@@ -130,7 +130,10 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     /** Until when the engine is left aside after it could not play: the page plays meanwhile. */
     @Volatile private var asideUntil = 0L
 
-    override val on: Boolean get() = enabled && System.currentTimeMillis() >= asideUntil
+    override val on: Boolean
+        get() = enabled &&
+            System.currentTimeMillis() >= asideUntil &&
+            !com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify
 
     /** The engine could not play ([why]): the page is the player for [ASIDE_MS], then the engine is tried again. */
     private fun setAside(why: String) {
@@ -438,6 +441,33 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     @Volatile private var player: Media3DrmPlayer? = null
 
     internal fun refreshAudioFocus() { player?.refreshAudioFocus() }
+
+    /**
+     * Applies live speed and pitch onto the native DRM player's underlying Media3 ExoPlayer
+     * (when active). Runs on the main looper as required by Media3 and fails silently if the
+     * engine is not currently active.
+     */
+    internal fun applyPlaybackParams() {
+        val p = player ?: return
+        val spd = com.music.spotui.data.preferences.EqualizerPref.speed.coerceIn(0.5f, 2f)
+        val pit = com.music.spotui.data.preferences.EqualizerPref.pitch.coerceIn(0.5f, 2f)
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            runCatching {
+                val fields = p.javaClass.declaredFields
+                for (f in fields) {
+                    f.isAccessible = true
+                    val v = f.get(p)
+                    if (v is androidx.media3.common.Player) {
+                        val cur = v.playbackParameters
+                        if (cur.speed != spd || cur.pitch != pit) {
+                            v.playbackParameters = androidx.media3.common.PlaybackParameters(spd, pit)
+                        }
+                        break
+                    }
+                }
+            }
+        }
+    }
     private var http: ChromiumHttp? = null
     @Volatile private var commandAtMs = 0L
     @Volatile private var lastEvent = ""
@@ -498,7 +528,8 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         val chromium = ChromiumHttp(context).also { http = it }
         val logged = LoggedHttp(chromium)
         val p = Media3DrmPlayer(context, chromium, log = ::log, forceL3 = forceL3,
-            relaxAudioFocus = { SongPlayer.relaxCallFocus }).also {
+            relaxAudioFocus = { SongPlayer.relaxCallFocus },
+            audioProcessors = { emptyArray() }).also {
             player = it
             it.refreshAudioFocus()
         }
@@ -654,6 +685,10 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     /** The player as the engine sees it, plus the time from the command to the first audio. */
     private class Observed(private val inner: DrmPlayer) : DrmPlayer by inner {
         override fun setListener(listener: (PlayerEvent) -> Unit) = inner.setListener { ev ->
+            if (ev is PlayerEvent.Loaded || ev is PlayerEvent.Playing) {
+                val pref = com.music.spotui.data.preferences.EqualizerPref
+                if (pref.speed != 1f || pref.pitch != 1f) applyPlaybackParams()
+            }
             if (ev is PlayerEvent.Playing && commandAtMs > 0) {
                 log("time to first audio ${System.currentTimeMillis() - commandAtMs} ms from the command")
                 commandAtMs = 0

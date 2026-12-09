@@ -106,6 +106,7 @@ internal fun ArtistBackdrop(
     artHeight: Dp,
     listState: LazyListState,
     modifier: Modifier = Modifier,
+    motionUrl: String? = null,
 ) {
     val model = spotifyImageUrl(imageUrl)
     val artHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) { artHeight.toPx() }
@@ -144,6 +145,7 @@ internal fun ArtistBackdrop(
                     )
                 }
             }
+            if (motionUrl != null) com.music.spotui.ui.components.MotionVideo(motionUrl, Modifier.matchParentSize())
             // Ends on the page colour at full strength, so there is no edge left where the artwork
             // stops. Eased rather than run straight: a gradient that changes slope at a stop shows
             // a line at that stop, however close the colours either side of it are. The darkening
@@ -274,16 +276,19 @@ internal fun ArtistTopReleaseCard(
 ) {
     val shape = RoundedCornerShape(28.dp)
     val coverShape = RoundedCornerShape(12.dp)
+    val isLight = Immersive.isLight
+    val cardBg = if (isLight) Color.White else Color.White.copy(alpha = 0.07f)
+    val cardBorder = if (isLight) Color.Black.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.10f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = Immersive.Gutter)
             .padding(bottom = 22.dp)
             .immersiveClickable(onClick = onClick, pressedScale = 0.98f)
-            // A light veil rather than a dark panel, which reads as a hole in a black page.
+            // Elevated white card on Light Mode, soft light veil on dark pages.
             .clip(shape)
-            .background(Color.White.copy(alpha = 0.07f), shape)
-            .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
+            .background(cardBg, shape)
+            .border(1.dp, cardBorder, shape)
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

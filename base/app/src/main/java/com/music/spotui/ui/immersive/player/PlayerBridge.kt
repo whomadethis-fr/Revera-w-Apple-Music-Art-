@@ -176,7 +176,8 @@ fun rememberImmersivePlayer(navController: NavController): ImmersivePlayerBridge
         repeatMode = repeat,
         liked = liked,
         isEpisode = episode,
-        explicit = np.explicit,
+        // The queue knows the current track's flag when the now-playing record does not (as in the queue rows).
+        explicit = np.explicit || SongPlayer.engineQueue.value.current?.explicit == true,
         adPlaying = adPlaying,
         contextName = np.contextName.ifBlank { SongPlayer.knownContextName(np.contextUri) }.ifBlank { album },
         deviceName = device,
@@ -228,6 +229,7 @@ fun rememberImmersivePlayer(navController: NavController): ImmersivePlayerBridge
             cycleRepeat = { SongPlayer.cycleRepeat() },
             toggleLike = {
                 val on = !com.music.spotui.radio.RadioPlayer.likedOr(vm.likeState.value)
+                com.music.spotui.di.Haptics.favorite(on)
                 vm.updateLikeState(on)
                 if (on && !com.music.spotui.di.YtmRuntime.chosen && com.music.spotui.radio.RadioPlayer.current() == null)
                     Toast.makeText(context, context.getString(R.string.immersive_player_added_to_liked), Toast.LENGTH_SHORT).show()

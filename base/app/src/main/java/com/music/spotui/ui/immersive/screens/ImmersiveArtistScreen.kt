@@ -4,6 +4,10 @@
  */
 package com.music.spotui.ui.immersive.screens
 
+import androidx.compose.ui.layout.ContentScale
+import com.bumptech.glide.integration.compose.placeholder
+import com.bumptech.glide.integration.compose.GlideImage
+import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import android.annotation.SuppressLint
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -25,11 +29,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,7 +43,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -191,16 +198,43 @@ private fun ArtistNameHeader(
             modifier = Modifier.align(Alignment.BottomCenter),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                text = name,
-                style = Immersive.LargeTitle.copy(fontSize = 44.sp, lineHeight = 48.sp, fontWeight = FontWeight.ExtraBold),
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = Immersive.Gutter + 8.dp, end = Immersive.Gutter + 8.dp, top = 14.dp, bottom = 7.dp),
-            )
+            ArtistTitle(name)
             extra?.invoke()
         }
+    }
+}
+
+/** Apple Music's logo of the artist; their name in a serif when there is none. */
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun ArtistTitle(name: String) {
+    val logo = com.music.spotui.ui.components.rememberArtistLogo(name)
+    val padding = Modifier.padding(start = Immersive.Gutter + 8.dp, end = Immersive.Gutter + 8.dp, top = 14.dp, bottom = 7.dp)
+    val serifName: @Composable () -> Unit = {
+        Text(
+            text = name,
+            style = Immersive.LargeTitle.copy(
+                fontFamily = com.music.spotui.ui.components.InstrumentSerif,
+                fontSize = 52.sp,
+                lineHeight = 54.sp,
+                fontWeight = FontWeight.Normal,
+            ),
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = padding,
+        )
+    }
+    when {
+        !logo.done -> Spacer(padding.height(80.dp))
+        logo.url == null -> serifName()
+        else -> GlideImage(
+            model = logo.url,
+            contentDescription = name,
+            contentScale = ContentScale.Fit,
+            failure = placeholder { serifName() },
+            modifier = padding.fillMaxWidth().height(80.dp),
+        )
     }
 }
 
@@ -233,15 +267,18 @@ private fun ArtistOverviewContent(
         onDismiss = { showArtistMenu = false },
     )
 
-    // Follow state straight from the user's library.
-    var following by remember(overview.id) { mutableStateOf(false) }
+    // Follow state straight from the user's Spotify library (refreshed on return as well).
+    val artistUri = "spotify:artist:${overview.id}"
+    var following by remember(overview.id) { mutableStateOf(SongPlayer.library[artistUri] ?: false) }
+    var followBusy by remember(overview.id) { mutableStateOf(false) }
+    val followScope = rememberCoroutineScope()
     // An artist of another provider (its id a whole uri): Spotify cannot follow it; its page reads, its songs play.
     val onSpotify = !overview.id.contains(':')
     LaunchedEffect(overview.id) {
         if (!onSpotify) return@LaunchedEffect
-        val uris = tracks.map { "spotify:track:${it.song.spotifyTrackId}" } + "spotify:artist:${overview.id}"
+        val uris = tracks.map { "spotify:track:${it.song.spotifyTrackId}" } + artistUri
         val res = SongPlayer.libraryContains(uris)
-        following = "spotify:artist:${overview.id}" in res
+        following = artistUri in res
     }
     // The user's liked songs by this artist: from the session cache, else loaded once in the background.
     var likedByArtist by remember(overview.id) { mutableStateOf<List<SongsModel>>(emptyList()) }
@@ -256,10 +293,10 @@ private fun ArtistOverviewContent(
         }
     }
     val np by SongPlayer.nowPlaying
-    val isThisArtist = np.contextUri == "spotify:artist:${overview.id}"
+    val isThisArtist = np.contextUri == artistUri
     val playingNow = artistViewModel.currentSongPlayingState.value
     val currentSongId = artistViewModel.currentSongId.value
-    val isFollowing = SongPlayer.library["spotify:artist:${overview.id}"] ?: following
+    val isFollowing = SongPlayer.library[artistUri] ?: following
     val listState = rememberLazyListState()
 
     fun playTrackAt(index: Int) {
@@ -290,13 +327,15 @@ private fun ArtistOverviewContent(
         // The photo is drawn behind the list rather than in it, so both agree on its height
         // (artHeight) without being able to ask each other.
         ArtistBackdrop(
-            imageUrl = overview.headerImage.ifBlank { overview.avatarImage },
+            imageUrl = com.music.spotui.ui.components.rememberArtistPhoto(displayName, overview.headerImage.ifBlank { overview.avatarImage }),
             artHeight = artHeight,
             listState = listState,
             modifier = Modifier.matchParentSize(),
+            motionUrl = com.music.spotui.ui.components.rememberArtistMotion(displayName),
         )
         LazyColumn(
             state = listState,
+            flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
             contentPadding = PaddingValues(bottom = Immersive.BottomChrome),
             modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),
         ) {
@@ -350,20 +389,42 @@ private fun ArtistOverviewContent(
                         },
                         size = PlayButton,
                         iconScale = PLAY_ICON_SCALE,
-                        containerColor = Color.White,
+                        containerColor = Immersive.Text,
                     )
-                    if (onSpotify) ImmersiveCircleButton(
-                        icon = if (isFollowing) Icons.Rounded.Check else Icons.Rounded.PersonAdd,
-                        contentDescription = stringResource(if (isFollowing) R.string.immersive_detail_unfollow else R.string.immersive_detail_follow),
-                        onClick = {
-                            val on = !(SongPlayer.library["spotify:artist:${overview.id}"] ?: following)
-                            following = on
-                            com.music.spotui.di.Haptics.toggle(on)
-                            SongPlayer.setSaved("spotify:artist:${overview.id}", on)
-                        },
-                        tint = if (isFollowing) Immersive.Accent else Immersive.Text,
-                        size = SideButton,
-                    )
+                    if (onSpotify) {
+                        if (followBusy) {
+                            Box(
+                                modifier = Modifier.size(SideButton),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(
+                                    color = if (isFollowing) Immersive.Accent else Immersive.Text,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        } else {
+                            ImmersiveCircleButton(
+                                icon = if (isFollowing) Icons.Rounded.Check else Icons.Rounded.Add,
+                                contentDescription = stringResource(if (isFollowing) R.string.immersive_detail_unfollow else R.string.immersive_detail_follow),
+                                onClick = {
+                                    if (followBusy) return@ImmersiveCircleButton
+                                    val prev = SongPlayer.library[artistUri] ?: following
+                                    val next = !prev
+                                    following = next
+                                    followBusy = true
+                                    com.music.spotui.di.Haptics.toggle(next)
+                                    followScope.launch {
+                                        val ok = SongPlayer.setSavedAwait(artistUri, next)
+                                        if (!ok) following = prev
+                                        followBusy = false
+                                    }
+                                },
+                                tint = if (isFollowing) Immersive.Accent else Immersive.Text,
+                                size = SideButton,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -507,7 +568,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.releaseShelf(
     item(key = "releases:$key") {
         ImmersiveShelf(
             title = stringResource(titleRes),
-            onSeeAll = if (releases.size > ARTIST_ROW_MAX_ITEMS) onSeeAll else null,
+            onSeeAll = if (releases.size > 1) onSeeAll else null,
         ) {
             items(releases.take(ARTIST_ROW_MAX_ITEMS)) { album ->
                 ImmersiveShelfCard(

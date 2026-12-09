@@ -18,13 +18,14 @@ import java.io.File
 object AppStorage {
     private const val PREFS = "myspoti_prefs"
     private const val KEY_MEDIA_MB = "media_cache_mb"
+    private const val KEY_CACHE_TRACKS = "cache_played_tracks"
     private const val MEDIA_DEFAULT_MB = 256
 
     /**
-     * The sizes offered for the media cache, in MB. 256 MB unless chosen: it holds the songs the
-     * extensions stream (the next one read whole ahead), and a lossless song is 30 to 40 MB.
+     * The sizes offered for the media cache, in MB. 256 MB unless chosen: it holds cached tracks
+     * (and the next one read whole ahead), and a lossless song is 30 to 40 MB.
      */
-    val MEDIA_CACHE_CHOICES = listOf(64, 256, 512, 1024)
+    val MEDIA_CACHE_CHOICES = listOf(128, 256, 512, 1024, 2048)
 
     /** The media cache's size as chosen, in MB (Compose state). */
     var mediaCacheMb by mutableStateOf(
@@ -38,6 +39,16 @@ object AppStorage {
     fun chooseMediaCacheMb(mb: Int) {
         mediaCacheMb = mb
         Graph.app.getSharedPreferences(PREFS, 0).edit().putInt(KEY_MEDIA_MB, mb).apply()
+    }
+
+    /** Whether recently played tracks (and the upcoming track) are cached in the media cache. */
+    var cacheTracks by mutableStateOf(
+        Graph.app.getSharedPreferences(PREFS, 0).getBoolean(KEY_CACHE_TRACKS, true))
+        private set
+
+    fun chooseCacheTracks(on: Boolean) {
+        cacheTracks = on
+        Graph.app.getSharedPreferences(PREFS, 0).edit().putBoolean(KEY_CACHE_TRACKS, on).apply()
     }
 
     var clearMediaOnNewSession by mutableStateOf(

@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -33,7 +34,13 @@ import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import android.os.PowerManager
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
+import com.music.spotui.data.preferences.GlassRefractionStyle
+import com.music.spotui.data.preferences.GlassTintMode
 import com.music.spotui.data.preferences.LiquidGlassPref
+import com.music.spotui.data.preferences.LiquidGlassPreset
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.motion.ImmersiveMotion
 import com.music.spotui.ui.immersive.shell.backdrop.Backdrop
@@ -52,7 +59,7 @@ enum class LiquidGlassAvailability {
     /** Android 12+ and no "remove animations": the switch decides. */
     AVAILABLE,
 
-    /** The phone asks for no animation ("Remove animations"): frosted instead. */
+    /** The phone asks for no animation ("Remove animations") or Android Battery Saver is active. */
     REDUCED,
 
     /** Before Android 12 there is no RenderEffect to blur the page live: frosted, and the switch is greyed. */
@@ -64,19 +71,21 @@ enum class GlassPath {
     /** Android 13+: live blur of the page behind, lens refraction, chromatic aberration (AGSL). */
     LENS,
 
-    /** Android 12/12L: live RenderEffect blur of the page behind, no lens (no RuntimeShader). */
+    /** Android 12/12L (or Lightweight / low-RAM / Battery Saver): live RenderEffect blur, no lens. */
     LIVE_BLUR,
 
     /** Haze frost: below Android 12, "Remove animations" on, or the switch off. */
     FROST,
 }
 
-/**
- * See [LiquidGlassAvailability]. The system's "window blurs" switch is deliberately not read: it
- * only governs blur-behind of whole windows (a dialog's backdrop). The RenderEffect and
- * RuntimeShader blur of a recorded layer does not depend on it, and Samsung/Xiaomi/Battery saver
- * turn it off on phones that render the effect perfectly well.
- */
+@Composable
+internal fun isBatterySaverActive(): Boolean {
+    val ctx = LocalContext.current
+    val energy by app.myspoti.power.EnergySettings.state.collectAsState()
+    val pm = remember(ctx) { ctx.getSystemService(android.content.Context.POWER_SERVICE) as? PowerManager }
+    return (pm?.isPowerSaveMode == true) || !energy.policy.preferHighRefresh
+}
+
 @Composable
 fun liquidGlassAvailability(): LiquidGlassAvailability {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return LiquidGlassAvailability.UNSUPPORTED
@@ -84,88 +93,85 @@ fun liquidGlassAvailability(): LiquidGlassAvailability {
 }
 
 /** The path for these inputs; [rememberLiquidGlassActive] logs it. */
-internal fun glassPathOf(switchOn: Boolean, availability: LiquidGlassAvailability, sdk: Int = Build.VERSION.SDK_INT): GlassPath = when {
+internal fun glassPathOf(
+    switchOn: Boolean,
+    availability: LiquidGlassAvailability,
+    sdk: Int = Build.VERSION.SDK_INT,
+    allowLens: Boolean = true,
+): GlassPath = when {
     !switchOn || availability != LiquidGlassAvailability.AVAILABLE -> GlassPath.FROST
-    sdk >= Build.VERSION_CODES.TIRAMISU -> GlassPath.LENS
+    sdk >= Build.VERSION_CODES.TIRAMISU && allowLens -> GlassPath.LENS
     else -> GlassPath.LIVE_BLUR
 }
 
 /** True when the Immersive surfaces should be Liquid Glass: the switch is on and [liquidGlassAvailability] allows it. */
 @Composable
 fun rememberLiquidGlassActive(): Boolean {
+    val ctx = LocalContext.current
     val availability = liquidGlassAvailability()
     val on = LiquidGlassPref.on
-    val path = glassPathOf(on, availability)
-    // One line per change, so a diagnostic report says which glass runs and why.
-    LaunchedEffect(path, availability, on) {
+    val lowPerf = remember(ctx) { LiquidGlassPref.isLowPerformanceDevice(ctx) }
+    val powerSave = isBatterySaverActive()
+    val wantLens = LiquidGlassPref.refractionStyle != GlassRefractionStyle.NONE &&
+        LiquidGlassPref.refractionStrength > 0.02f &&
+        LiquidGlassPref.preset != LiquidGlassPreset.LIGHTWEIGHT &&
+        !lowPerf && !powerSave
+    val path = glassPathOf(on, availability, allowLens = wantLens)
+    LaunchedEffect(path, availability, on, lowPerf, powerSave) {
         val why = when {
-            !on -> "the Liquid Glass switch is off"
+            !on -> "the Liquid Glass switch is off (default)"
             availability == LiquidGlassAvailability.UNSUPPORTED -> "Android ${Build.VERSION.SDK_INT} is below 12, no RenderEffect"
             availability == LiquidGlassAvailability.REDUCED -> "Remove animations is on"
+            lowPerf || powerSave -> "Adaptive fallback: low-RAM or Battery Saver limits refraction"
             path == GlassPath.LENS -> "Android ${Build.VERSION.SDK_INT}: RuntimeShader lens and live RenderEffect blur"
-            else -> "Android ${Build.VERSION.SDK_INT}: live RenderEffect blur, no RuntimeShader for the lens"
+            else -> "Android ${Build.VERSION.SDK_INT}: live RenderEffect blur, refraction disabled"
         }
         AppLog.d("glass: $path ($why)")
     }
     return path != GlassPath.FROST
 }
 
-/**
- * The recorded page the Liquid Glass surfaces refract. Provided by the host (App.kt) only while
- * [rememberLiquidGlassActive] is true; null means the bars fall back to the frost (which samples
- * the same recording through [LocalImmersiveFrostPage] on Android 12+, Haze below). Pages feed
- * it through [immersiveHazeSource], which records the page here as well when it is provided.
- */
 val LocalImmersiveBackdrop = compositionLocalOf<LayerBackdrop?> { null }
 
-/** A page recording kept for the lifetime of the calling composition. */
 @Composable
 fun rememberImmersiveBackdrop(): LayerBackdrop = rememberLayerBackdrop()
 
-/**
- * Where a glass surface composed under it also records the glass it draws (without rim or
- * shadow), so the tab bar's selection lens can refract the bar rather than the page behind it.
- */
 internal val LocalGlassExport = compositionLocalOf<LayerBackdrop?> { null }
 
-/**
- * Resolution the glass records and processes its backdrop at: a third, as BitChord (nine times
- * fewer pixels through the colour matrix, the blur and the lens; the blur hides the upscale).
- */
 private const val GLASS_RESOLUTION_SCALE = 0.33f
-
-/** Surfaces up to this size (dp, smaller side) are "thin" glass: bars, pills, buttons. */
 private const val THIN_DP = 56f
-
-/** From this size on a surface is "large" glass: a sheet or a card, whose text must stay readable. */
 private const val LARGE_DP = 200f
 
-/** The glass's own body over the refracted page: dark, so white text holds on any artwork. */
 internal val GlassTint = Color(0xFF1C1C22).copy(alpha = 0.42f)
-
-/** Alpha of the body on large glass: more opaque, there is text on it. */
 private const val LARGE_TINT_ALPHA = 0.60f
-
-private val GlassShadow = Shadow(radius = 18.dp, color = Color.Black.copy(alpha = 0.22f))
-
-/** A brighter, thicker specular rim than the library's default, like iOS 26's glass edge. */
-private val GlassHighlight = Highlight(width = 0.75f.dp, alpha = 0.9f)
-
-/** How much the lens bulges while the glass is pressed (fraction of its refraction). */
 private const val PRESS_BULGE = 0.35f
 
 private fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
 
+private fun resolveGlassTintBase(mode: GlassTintMode, fallback: Color, isLight: Boolean): Color = (
+    if (isLight) {
+        when (mode) {
+            GlassTintMode.NEUTRAL -> Color(0xFFF6F6F9)
+            GlassTintMode.CHARCOAL -> Color(0xFFECECF2)
+            GlassTintMode.ADAPTIVE -> androidx.compose.ui.graphics.lerp(Color(0xFFF6F6F9), Immersive.Accent, 0.14f)
+            GlassTintMode.COOL -> Color(0xFFEDF3FA)
+            GlassTintMode.WARM -> Color(0xFFFAF2EC)
+        }
+    } else {
+        when (mode) {
+            GlassTintMode.NEUTRAL -> Color(0xFF1E1E22)
+            GlassTintMode.CHARCOAL -> Color(0xFF16161C)
+            GlassTintMode.ADAPTIVE -> androidx.compose.ui.graphics.lerp(Color(0xFF16161C), Immersive.Accent, 0.24f)
+            GlassTintMode.COOL -> Color(0xFF16202C)
+            GlassTintMode.WARM -> Color(0xFF261C18)
+        }
+    }
+    ).takeIf { fallback == GlassTint } ?: fallback
+
 /**
- * Liquid Glass over [page]: vibrancy, a live blur and (Android 13+, rounded shapes) lens
- * refraction with a little chromatic aberration, a dark [tint], a rim of light and a soft shadow.
- * The blur, the lens depth and the body's opacity follow the surface's size: a thin bar blurs
- * little and bends hard at its edge, a sheet blurs more and is more opaque. Use through
- * [immersiveGlassSurface]; this one is for surfaces that need a different tint or no lens (the
- * top bar's strip).
- *
- * @param press 0..1, how pressed the surface is (read in the draw phase): scales it a little and
- * bulges the lens. Null for a surface that is not touched.
+ * Square-inspired customizable Liquid Glass over [page]:
+ * independent blur, frost transparency, lens refraction strength & style, tint, highlight,
+ * reflection, and specular rim — with automatic low-RAM / Battery Saver throttling.
  */
 @Composable
 internal fun Modifier.immersiveLiquidGlass(
@@ -176,41 +182,105 @@ internal fun Modifier.immersiveLiquidGlass(
     rim: Boolean = true,
     press: (() -> Float)? = null,
 ): Modifier {
+    val ctx = LocalContext.current
     val export = LocalGlassExport.current
     val backdrop = remember(page) { PageBackdrop(page) }
-    // The lens only knows rounded rectangles (it throws on anything else).
-    val bend = lens && shape is CornerBasedShape && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val lowPerf = remember(ctx) { LiquidGlassPref.isLowPerformanceDevice(ctx) }
+    val powerSave = isBatterySaverActive()
+    val isLight = Immersive.isLight
+
+    val blurAmt = if (powerSave) LiquidGlassPref.blurIntensity.coerceAtMost(0.45f) else LiquidGlassPref.blurIntensity
+    val transparency = LiquidGlassPref.transparency
+    val refStrength = if (lowPerf || powerSave) 0f else LiquidGlassPref.refractionStrength
+    val refStyle = if (lowPerf || powerSave) GlassRefractionStyle.NONE else LiquidGlassPref.refractionStyle
+    val tintMode = LiquidGlassPref.tintMode
+    val tintStrength = LiquidGlassPref.tintStrength
+    val highlightInt = LiquidGlassPref.highlightIntensity
+    val reflectionInt = LiquidGlassPref.reflectionIntensity
+    val rimInt = LiquidGlassPref.rimIntensity
+
+    val scale = when {
+        lowPerf || powerSave || LiquidGlassPref.preset == LiquidGlassPreset.LIGHTWEIGHT -> 0.25f
+        LiquidGlassPref.preset == LiquidGlassPreset.FULL -> 0.38f
+        else -> GLASS_RESOLUTION_SCALE
+    }
+
+    val bend = lens &&
+        shape is CornerBasedShape &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        refStyle != GlassRefractionStyle.NONE &&
+        refStrength > 0.02f
+
     val adaptive = tint == GlassTint
-    // Stable across recompositions: a new lambda per call would rebuild the effect chain.
-    val effects = remember(bend, press) {
+    val resolvedTintBase = resolveGlassTintBase(tintMode, tint, isLight)
+
+    val effects = remember(bend, press, blurAmt, refStrength, refStyle, highlightInt, scale, isLight) {
         val block: com.music.spotui.ui.immersive.shell.backdrop.BackdropEffectScope.() -> Unit = {
-            val k = GLASS_RESOLUTION_SCALE
+            val k = scale
             val minDp = size.minDimension / k / density
             val depth = ((minDp - THIN_DP) / (LARGE_DP - THIN_DP)).coerceIn(0f, 1f)
-            // Vibrancy, and a touch darker so a bright cover behind never washes the text out.
-            colorControls(brightness = -0.03f, saturation = 1.6f)
-            blur(mix(3.5f, 14f, depth) * density * k)
+            val sat = if (isLight) 1.0f + 0.35f * highlightInt else 1.0f + 0.72f * highlightInt
+            val bright = if (isLight) 0.03f + 0.04f * highlightInt else -0.04f + 0.04f * highlightInt
+            colorControls(brightness = bright, saturation = sat)
+            val blurDp = mix(2.5f, 18f, depth) * (0.15f + 1.35f * blurAmt)
+            if (blurDp > 0.5f) {
+                blur(blurDp * density * k)
+            }
             if (bend) {
                 val bulge = 1f + PRESS_BULGE * (press?.invoke() ?: 0f)
-                val height = mix((minDp * 0.42f).coerceAtMost(22f), 30f, depth)
-                val amount = height * mix(1.7f, 1.2f, depth) * bulge
+                val styleMul = when (refStyle) {
+                    GlassRefractionStyle.SUBTLE -> 0.55f
+                    GlassRefractionStyle.LENS -> 1.0f
+                    GlassRefractionStyle.PRISMATIC -> 1.25f
+                    GlassRefractionStyle.NONE -> 0f
+                }
+                val strengthMul = (0.35f + 1.1f * refStrength) * styleMul
+                val height = mix((minDp * 0.42f).coerceAtMost(24f), 32f, depth) * strengthMul
+                val amount = height * mix(1.6f, 1.15f, depth) * bulge
                 lens(
                     refractionHeight = height * density * k,
                     refractionAmount = amount * density * k,
-                    depthEffect = true,
-                    chromaticAberration = true,
+                    depthEffect = refStyle != GlassRefractionStyle.SUBTLE,
+                    chromaticAberration = refStyle == GlassRefractionStyle.PRISMATIC,
                 )
             }
         }
         block
     }
-    val surface = remember(tint, adaptive) {
+
+    val surface = remember(resolvedTintBase, adaptive, transparency, tintStrength, reflectionInt, highlightInt, isLight) {
         val block: DrawScope.() -> Unit = {
             val depth = ((size.minDimension / density - THIN_DP) / (LARGE_DP - THIN_DP)).coerceIn(0f, 1f)
-            drawRect(color = if (adaptive) tint.copy(alpha = mix(tint.alpha, LARGE_TINT_ALPHA, depth)) else tint, size = size)
+            val baseAlpha = if (adaptive) {
+                if (isLight) {
+                    val thinAlpha = (0.86f - 0.36f * transparency).coerceIn(0.42f, 0.88f)
+                    val largeAlpha = (thinAlpha + 0.08f).coerceAtMost(0.92f)
+                    mix(thinAlpha, largeAlpha, depth) * (0.72f + 0.32f * tintStrength)
+                } else {
+                    val thinAlpha = (0.72f - 0.50f * transparency).coerceIn(0.14f, 0.78f)
+                    val largeAlpha = (thinAlpha + 0.18f).coerceAtMost(0.86f)
+                    mix(thinAlpha, largeAlpha, depth) * (0.55f + 0.65f * tintStrength)
+                }
+            } else {
+                tint.alpha
+            }
+            drawRect(color = resolvedTintBase.copy(alpha = baseAlpha.coerceIn(0.08f, 0.92f)), size = size)
+            // Soft specular top reflection sheen controlled by reflectionIntensity & highlightIntensity.
+            val sheenAlpha = (0.14f * reflectionInt + 0.06f * highlightInt).coerceIn(0f, if (isLight) 0.32f else 0.24f)
+            if (sheenAlpha > 0.01f) {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = sheenAlpha),
+                        0.38f to Color.White.copy(alpha = sheenAlpha * 0.18f),
+                        1f to Color.Transparent,
+                    ),
+                    size = size,
+                )
+            }
         }
         block
     }
+
     val layerBlock = remember(press) {
         press?.let { p ->
             val block: GraphicsLayerScope.() -> Unit = {
@@ -221,16 +291,29 @@ internal fun Modifier.immersiveLiquidGlass(
             block
         }
     }
+
+    val customHighlight = remember(rimInt, highlightInt, isLight) {
+        val alpha = (0.15f + 0.85f * rimInt * (0.6f + 0.4f * highlightInt)).coerceIn(0f, if (isLight) 0.72f else 1f)
+        val width = (0.45f + 0.55f * rimInt).dp
+        Highlight(width = width, alpha = alpha)
+    }
+    val customShadow = remember(rimInt, isLight) {
+        Shadow(
+            radius = (12f + 10f * rimInt).dp,
+            color = Color.Black.copy(alpha = if (isLight) 0.06f + 0.07f * rimInt else 0.14f + 0.14f * rimInt),
+        )
+    }
+
     return drawBackdrop(
         backdrop = backdrop,
         shape = { shape },
         effects = effects,
-        highlight = if (rim) ({ GlassHighlight }) else null,
-        shadow = if (rim) ({ GlassShadow }) else null,
+        highlight = if (rim && rimInt > 0.02f) ({ customHighlight }) else null,
+        shadow = if (rim && rimInt > 0.02f) ({ customShadow }) else null,
         layerBlock = layerBlock,
         onDrawSurface = surface,
         exportedBackdrop = export,
-        backdropScale = GLASS_RESOLUTION_SCALE,
+        backdropScale = scale,
     )
 }
 

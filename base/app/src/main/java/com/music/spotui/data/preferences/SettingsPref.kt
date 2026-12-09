@@ -282,6 +282,33 @@ object TransitionPref {
     }
 }
 
+object AppleArtworkPref {
+    private const val KEY = "apple_artwork_enabled"
+    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+        private set
+
+    fun set(c: Context, value: Boolean) {
+        on = value
+        prefs(c).edit().putBoolean(KEY, value).apply()
+    }
+}
+
+/**
+ * "Full-screen motion album covers" (on by default): when off, animated Apple Music album covers
+ * are not shown full-screen on Now Playing or Album pages, keeping standard framed album sleeves
+ * while preserving artist logos, portraits, and editorial bios.
+ */
+object FullscreenMotionCoverPref {
+    private const val KEY = "fullscreen_motion_covers_enabled"
+    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+        private set
+
+    fun set(c: Context, value: Boolean) {
+        on = value
+        prefs(c).edit().putBoolean(KEY, value).apply()
+    }
+}
+
 /**
  * "Music videos": the video button in the player, the lookup behind it and a clip that starts
  * by itself on the next song. On by default; off, the player is audio (and Canvas) only.
@@ -361,20 +388,308 @@ fun getLyricTranslateLang(c: Context): String =
 fun setLyricTranslateLang(c: Context, code: String) =
     prefs(c).edit().putString(KEY_LYRIC_TRANSLATE_LANG, code.trim()).apply()
 
+/** Quality presets for Revera's Liquid Glass engine. */
+enum class LiquidGlassPreset(val id: String) {
+    LIGHTWEIGHT("lightweight"),
+    BALANCED("balanced"),
+    FULL("full"),
+    CUSTOM("custom");
+
+    companion object {
+        fun of(id: String?): LiquidGlassPreset = entries.firstOrNull { it.id == id } ?: BALANCED
+    }
+}
+
+/** Lens refraction rendering styles for Liquid Glass. */
+enum class GlassRefractionStyle(val id: String) {
+    NONE("none"),
+    SUBTLE("subtle"),
+    LENS("lens"),
+    PRISMATIC("prismatic");
+
+    companion object {
+        fun of(id: String?): GlassRefractionStyle = entries.firstOrNull { it.id == id } ?: LENS
+    }
+}
+
+/** Glass tint palettes over the refracted backdrop. */
+enum class GlassTintMode(val id: String) {
+    NEUTRAL("neutral"),
+    CHARCOAL("charcoal"),
+    ADAPTIVE("adaptive"),
+    COOL("cool"),
+    WARM("warm");
+
+    companion object {
+        fun of(id: String?): GlassTintMode = entries.firstOrNull { it.id == id } ?: CHARCOAL
+    }
+}
+
 /**
- * Liquid Glass in the Immersive look (Settings > Display, under Look): the floating bars refract
- * the page through a lens instead of only frosting it. On by default; it only takes effect on
- * Android 12+ and when the phone does not ask for less blur or motion (see
- * [com.music.spotui.ui.immersive.shell.rememberLiquidGlassActive]).
+ * Square-inspired customizable Liquid Glass settings.
+ * OFF by default — users explicitly enable it, and performance adaptation caps expensive effects
+ * on low-RAM devices, older Android versions, and Battery Saver.
  */
 object LiquidGlassPref {
-    private const val KEY = "immersive_liquid_glass"
-    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+    private const val KEY_ON = "immersive_liquid_glass_v2_on"
+    private const val KEY_PRESET = "lg_preset"
+    private const val KEY_BLUR = "lg_blur"
+    private const val KEY_TRANSPARENCY = "lg_transparency"
+    private const val KEY_REFRACTION = "lg_refraction"
+    private const val KEY_REFRACTION_STYLE = "lg_refraction_style"
+    private const val KEY_TINT_MODE = "lg_tint_mode"
+    private const val KEY_TINT_STRENGTH = "lg_tint_strength"
+    private const val KEY_HIGHLIGHT = "lg_highlight"
+    private const val KEY_REFLECTION = "lg_reflection"
+    private const val KEY_RIM = "lg_rim"
+
+    private val store get() = prefs(com.music.spotui.di.Graph.app)
+
+    /** Disabled by default so users opt in explicitly. */
+    var on by androidx.compose.runtime.mutableStateOf(store.getBoolean(KEY_ON, false))
         private set
+
+    var preset by androidx.compose.runtime.mutableStateOf(
+        LiquidGlassPreset.of(store.getString(KEY_PRESET, recommendedPreset(com.music.spotui.di.Graph.app).id)),
+    )
+        private set
+
+    var blurIntensity by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_BLUR, 0.58f).coerceIn(0f, 1f))
+        private set
+
+    /** 0 = opaque charcoal, 1 = airy transparent frost. */
+    var transparency by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_TRANSPARENCY, 0.52f).coerceIn(0f, 1f))
+        private set
+
+    var refractionStrength by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_REFRACTION, 0.48f).coerceIn(0f, 1f))
+        private set
+
+    var refractionStyle by androidx.compose.runtime.mutableStateOf(
+        GlassRefractionStyle.of(store.getString(KEY_REFRACTION_STYLE, GlassRefractionStyle.LENS.id)),
+    )
+        private set
+
+    var tintMode by androidx.compose.runtime.mutableStateOf(
+        GlassTintMode.of(store.getString(KEY_TINT_MODE, GlassTintMode.CHARCOAL.id)),
+    )
+        private set
+
+    var tintStrength by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_TINT_STRENGTH, 0.46f).coerceIn(0f, 1f))
+        private set
+
+    var highlightIntensity by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_HIGHLIGHT, 0.60f).coerceIn(0f, 1f))
+        private set
+
+    var reflectionIntensity by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_REFLECTION, 0.50f).coerceIn(0f, 1f))
+        private set
+
+    var rimIntensity by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_RIM, 0.68f).coerceIn(0f, 1f))
+        private set
+
+    fun isLowPerformanceDevice(c: Context): Boolean {
+        val am = c.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val lowRam = am?.isLowRamDevice == true
+        val memClass = am?.memoryClass ?: 256
+        return lowRam || memClass < 192 || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU
+    }
+
+    fun recommendedPreset(c: Context): LiquidGlassPreset =
+        if (isLowPerformanceDevice(c)) LiquidGlassPreset.LIGHTWEIGHT else LiquidGlassPreset.BALANCED
 
     fun set(c: Context, value: Boolean) {
         on = value
-        prefs(c).edit().putBoolean(KEY, value).apply()
+        prefs(c).edit().putBoolean(KEY_ON, value).apply()
+    }
+
+    fun applyPreset(c: Context, target: LiquidGlassPreset) {
+        preset = target
+        when (target) {
+            LiquidGlassPreset.LIGHTWEIGHT -> {
+                blurIntensity = 0.28f
+                transparency = 0.34f
+                refractionStrength = 0f
+                refractionStyle = GlassRefractionStyle.NONE
+                tintStrength = 0.62f
+                highlightIntensity = 0.28f
+                reflectionIntensity = 0.18f
+                rimIntensity = 0.35f
+            }
+            LiquidGlassPreset.BALANCED -> {
+                blurIntensity = 0.58f
+                transparency = 0.52f
+                refractionStrength = 0.48f
+                refractionStyle = GlassRefractionStyle.LENS
+                tintStrength = 0.46f
+                highlightIntensity = 0.60f
+                reflectionIntensity = 0.50f
+                rimIntensity = 0.68f
+            }
+            LiquidGlassPreset.FULL -> {
+                blurIntensity = 0.88f
+                transparency = 0.66f
+                refractionStrength = 0.88f
+                refractionStyle = GlassRefractionStyle.PRISMATIC
+                tintStrength = 0.38f
+                highlightIntensity = 0.92f
+                reflectionIntensity = 0.85f
+                rimIntensity = 0.95f
+            }
+            LiquidGlassPreset.CUSTOM -> Unit
+        }
+        persistAll(c)
+    }
+
+    fun setBlur(c: Context, value: Float) {
+        blurIntensity = value.coerceIn(0f, 1f)
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setTransparency(c: Context, value: Float) {
+        transparency = value.coerceIn(0f, 1f)
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setRefraction(c: Context, value: Float) {
+        refractionStrength = value.coerceIn(0f, 1f)
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setRefractionStyle(c: Context, style: GlassRefractionStyle) {
+        refractionStyle = style
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setTintMode(c: Context, mode: GlassTintMode) {
+        tintMode = mode
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setTintStrength(c: Context, value: Float) {
+        tintStrength = value.coerceIn(0f, 1f)
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setHighlight(c: Context, value: Float) {
+        highlightIntensity = value.coerceIn(0f, 1f)
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setReflection(c: Context, value: Float) {
+        reflectionIntensity = value.coerceIn(0f, 1f)
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    fun setRim(c: Context, value: Float) {
+        rimIntensity = value.coerceIn(0f, 1f)
+        preset = LiquidGlassPreset.CUSTOM
+        persistAll(c)
+    }
+
+    private fun persistAll(c: Context) {
+        prefs(c).edit()
+            .putString(KEY_PRESET, preset.id)
+            .putFloat(KEY_BLUR, blurIntensity)
+            .putFloat(KEY_TRANSPARENCY, transparency)
+            .putFloat(KEY_REFRACTION, refractionStrength)
+            .putString(KEY_REFRACTION_STYLE, refractionStyle.id)
+            .putString(KEY_TINT_MODE, tintMode.id)
+            .putFloat(KEY_TINT_STRENGTH, tintStrength)
+            .putFloat(KEY_HIGHLIGHT, highlightIntensity)
+            .putFloat(KEY_REFLECTION, reflectionIntensity)
+            .putFloat(KEY_RIM, rimIntensity)
+            .apply()
+    }
+}
+
+/** Independent font options for Headers and Body text throughout Revera. */
+enum class ReveraFont(val id: String) {
+    DEFAULT("default"),
+    SYSTEM("system"),
+    APPLE_SERIF("apple_serif"),
+    CLEAN_SANS("clean_sans"),
+    CLASSIC_SERIF("classic_serif"),
+    MONOSPACE("monospace");
+
+    companion object {
+        fun of(id: String?): ReveraFont = entries.firstOrNull { it.id == id } ?: DEFAULT
+    }
+}
+
+/**
+ * Independent Header and Body typography preferences.
+ * Preserves custom Apple Music artist logos while letting users style headings and body text independently.
+ */
+object TypographyPref {
+    private const val KEY_HEADER = "typography_header_font"
+    private const val KEY_BODY = "typography_body_font"
+    private val store get() = prefs(com.music.spotui.di.Graph.app)
+
+    var headerFont by androidx.compose.runtime.mutableStateOf(
+        ReveraFont.of(store.getString(KEY_HEADER, if (AppFontPref.system) ReveraFont.SYSTEM.id else ReveraFont.DEFAULT.id)),
+    )
+        private set
+
+    var bodyFont by androidx.compose.runtime.mutableStateOf(
+        ReveraFont.of(store.getString(KEY_BODY, if (AppFontPref.system) ReveraFont.SYSTEM.id else ReveraFont.DEFAULT.id)),
+    )
+        private set
+
+    fun setHeader(c: Context, font: ReveraFont) {
+        headerFont = font
+        prefs(c).edit().putString(KEY_HEADER, font.id).apply()
+    }
+
+    fun setBody(c: Context, font: ReveraFont) {
+        bodyFont = font
+        prefs(c).edit().putString(KEY_BODY, font.id).apply()
+    }
+
+    fun reset(c: Context) {
+        headerFont = ReveraFont.DEFAULT
+        bodyFont = ReveraFont.DEFAULT
+        prefs(c).edit().putString(KEY_HEADER, ReveraFont.DEFAULT.id).putString(KEY_BODY, ReveraFont.DEFAULT.id).apply()
+    }
+}
+
+/** Full Karaoke Mode & vocal-removal slider preferences for full-screen lyrics. */
+object KaraokePref {
+    private const val KEY_MODE = "lyrics_full_karaoke_mode"
+    private const val KEY_VOCAL_ON = "lyrics_vocal_removal_enabled"
+    private const val KEY_VOCAL_LEVEL = "lyrics_vocal_removal_level"
+    private val store get() = prefs(com.music.spotui.di.Graph.app)
+
+    var fullKaraoke by androidx.compose.runtime.mutableStateOf(store.getBoolean(KEY_MODE, false))
+        private set
+
+    var vocalRemovalEnabled by androidx.compose.runtime.mutableStateOf(store.getBoolean(KEY_VOCAL_ON, false))
+        private set
+
+    /** 0f = Original vocals, 0.33f = Reduced, 0.66f = Minimal, 1f = Instrumental / no vocals. */
+    var vocalRemovalLevel by androidx.compose.runtime.mutableFloatStateOf(store.getFloat(KEY_VOCAL_LEVEL, 0f).coerceIn(0f, 1f))
+        private set
+
+    fun setFullKaraoke(c: Context, enabled: Boolean) {
+        fullKaraoke = enabled
+        prefs(c).edit().putBoolean(KEY_MODE, enabled).apply()
+    }
+
+    fun setVocalRemovalEnabled(c: Context, enabled: Boolean) {
+        vocalRemovalEnabled = enabled
+        prefs(c).edit().putBoolean(KEY_VOCAL_ON, enabled).apply()
+    }
+
+    fun setVocalRemovalLevel(c: Context, level: Float) {
+        val clamped = level.coerceIn(0f, 1f)
+        vocalRemovalLevel = clamped
+        prefs(c).edit().putFloat(KEY_VOCAL_LEVEL, clamped).apply()
     }
 }
 
@@ -559,3 +874,205 @@ object SongPipPref {
         prefs(c).edit().putBoolean(KEY, value).apply()
     }
 }
+
+/**
+ * User-configurable 1–9 lyrics source priority order, per-source enable/disable toggles, and
+ * whether word-by-word synced sources take precedence over higher-ranked line-synced sources.
+ * Changing any setting clears [com.music.spotui.data.api.LyricsApi]'s cache so the next lookup
+ * immediately honors the new tier list.
+ */
+object LyricsSourceOrderPref {
+    private const val KEY_ORDER = "lyrics_source_order_v1"
+    private const val KEY_DISABLED = "lyrics_source_disabled_v1"
+    private const val KEY_WORD_PRIORITY = "lyrics_source_prioritize_word_sync_v1"
+
+    val DEFAULT_ORDER: List<String> = listOf(
+        "spotify",
+        "amll",
+        "betterlyrics",
+        "lyricsplus",
+        "lrcred",
+        "kugou",
+        "lrclib",
+        "netease",
+        "genius",
+    )
+
+    private fun appPrefs(): android.content.SharedPreferences? =
+        runCatching { prefs(com.music.spotui.di.Graph.app) }.getOrNull()
+
+    private fun normalizeOrder(raw: String?): List<String> {
+        val parsed = raw.orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it in DEFAULT_ORDER }
+            .distinct()
+        return parsed + DEFAULT_ORDER.filter { it !in parsed }
+    }
+
+    private fun parseDisabled(raw: String?): Set<String> {
+        val parsed = raw.orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it in DEFAULT_ORDER }
+            .toSet()
+        // Never allow all 9 sources to be disabled at once.
+        return if (parsed.size >= DEFAULT_ORDER.size) emptySet() else parsed
+    }
+
+    var order by androidx.compose.runtime.mutableStateOf(
+        normalizeOrder(appPrefs()?.getString(KEY_ORDER, null)),
+    )
+        private set
+
+    var disabled by androidx.compose.runtime.mutableStateOf(
+        parseDisabled(appPrefs()?.getString(KEY_DISABLED, null)),
+    )
+        private set
+
+    var prioritizeWordSync by androidx.compose.runtime.mutableStateOf(
+        appPrefs()?.getBoolean(KEY_WORD_PRIORITY, true) ?: true,
+    )
+        private set
+
+    fun isEnabled(id: String): Boolean = id !in disabled
+
+    fun enabledOrder(): List<String> = order.filter { it !in disabled }.ifEmpty { DEFAULT_ORDER }
+
+    fun rankOf(id: String): Int = order.indexOf(id).let { if (it >= 0) it else DEFAULT_ORDER.size }
+
+    fun move(c: Context, from: Int, to: Int) {
+        val current = order
+        if (from !in current.indices || to !in current.indices || from == to) return
+        val next = current.toMutableList().apply { add(to, removeAt(from)) }
+        order = next
+        prefs(c).edit().putString(KEY_ORDER, next.joinToString(",")).apply()
+        runCatching { com.music.spotui.data.api.LyricsApi.forgetAll() }
+    }
+
+    fun setEnabled(c: Context, id: String, on: Boolean) {
+        if (id !in DEFAULT_ORDER) return
+        val next = if (on) disabled - id else {
+            val candidate = disabled + id
+            if (candidate.size >= DEFAULT_ORDER.size) return
+            candidate
+        }
+        disabled = next
+        prefs(c).edit().putString(KEY_DISABLED, next.joinToString(",")).apply()
+        runCatching { com.music.spotui.data.api.LyricsApi.forgetAll() }
+    }
+
+    fun setPrioritizeWordSync(c: Context, on: Boolean) {
+        prioritizeWordSync = on
+        prefs(c).edit().putBoolean(KEY_WORD_PRIORITY, on).apply()
+        runCatching { com.music.spotui.data.api.LyricsApi.forgetAll() }
+    }
+
+    fun reset(c: Context) {
+        order = DEFAULT_ORDER
+        disabled = emptySet()
+        prioritizeWordSync = true
+        prefs(c).edit()
+            .remove(KEY_ORDER)
+            .remove(KEY_DISABLED)
+            .putBoolean(KEY_WORD_PRIORITY, true)
+            .apply()
+        runCatching { com.music.spotui.data.api.LyricsApi.forgetAll() }
+    }
+
+    fun displayName(id: String): String = when (id) {
+        "spotify" -> "Spotify"
+        "amll" -> "AMLL TTML DB"
+        "betterlyrics" -> "BetterLyrics"
+        "lyricsplus" -> "LyricsPlus"
+        "lrcred" -> "lrc.red"
+        "kugou" -> "Kugou"
+        "lrclib" -> "LRCLIB"
+        "netease" -> "NetEase"
+        "genius" -> "Genius"
+        else -> id
+    }
+
+    fun summaryTopThree(): String = enabledOrder()
+        .take(3)
+        .mapIndexed { idx, id -> "${idx + 1}. ${displayName(id)}" }
+        .joinToString(" · ")
+}
+
+/**
+ * Appearance mode for the Immersive look:
+ * - [SYSTEM] follows Android's system Light / Dark theme automatically.
+ * - [LIGHT] forces crisp light surfaces across Immersive pages.
+ * - [DARK] forces dark surfaces (or AMOLED Black when enabled).
+ */
+enum class ImmersiveThemeMode(val key: String) {
+    SYSTEM("system"),
+    LIGHT("light"),
+    DARK("dark"),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): ImmersiveThemeMode? = entries.firstOrNull { it.key == raw }
+    }
+}
+
+/**
+ * Theme preference for the Immersive look: supports automatic switching with Android's system
+ * Light / Dark theme ([ImmersiveThemeMode.SYSTEM]), manual [ImmersiveThemeMode.LIGHT], or manual
+ * [ImmersiveThemeMode.DARK].
+ */
+object ImmersiveLightModePref {
+    private const val KEY = "immersive_light_mode"
+    private const val KEY_MODE = "immersive_theme_mode"
+
+    private fun readSystemDark(): Boolean = runCatching {
+        (com.music.spotui.di.Graph.app.resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+    }.getOrDefault(true)
+
+    private fun loadInitialMode(): ImmersiveThemeMode = runCatching {
+        val sp = prefs(com.music.spotui.di.Graph.app)
+        val saved = ImmersiveThemeMode.fromKey(sp.getString(KEY_MODE, null))
+        saved ?: if (sp.getBoolean(KEY, false)) ImmersiveThemeMode.LIGHT else ImmersiveThemeMode.DARK
+    }.getOrDefault(ImmersiveThemeMode.DARK)
+
+    var mode by androidx.compose.runtime.mutableStateOf(loadInitialMode())
+        private set
+
+    var systemDark by androidx.compose.runtime.mutableStateOf(readSystemDark())
+        private set
+
+    /** True whenever Immersive should currently render its Light appearance. */
+    val on: Boolean
+        get() = when (mode) {
+            ImmersiveThemeMode.LIGHT -> true
+            ImmersiveThemeMode.DARK -> false
+            ImmersiveThemeMode.SYSTEM -> !systemDark
+        }
+
+    fun setMode(c: Context, next: ImmersiveThemeMode) {
+        mode = next
+        prefs(c).edit()
+            .putString(KEY_MODE, next.key)
+            .putBoolean(KEY, next == ImmersiveThemeMode.LIGHT)
+            .apply()
+        if (next == ImmersiveThemeMode.LIGHT) {
+            runCatching { app.myspoti.power.EnergySettings.setBlackBackground(false) }
+        }
+    }
+
+    fun set(c: Context, value: Boolean) {
+        setMode(c, if (value) ImmersiveThemeMode.LIGHT else ImmersiveThemeMode.DARK)
+    }
+
+    /** Called from [com.music.spotui.ui.theme.SpotuiTheme] so [ImmersiveThemeMode.SYSTEM] reacts live. */
+    fun updateSystemDark(dark: Boolean) {
+        if (systemDark != dark) {
+            systemDark = dark
+        }
+    }
+}
+
+
+

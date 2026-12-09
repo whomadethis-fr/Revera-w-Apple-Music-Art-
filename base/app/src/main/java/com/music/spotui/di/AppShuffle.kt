@@ -74,8 +74,8 @@ object AppShuffle {
     /** Myspoti's order may play [contextUri] now. */
     private fun usable(contextUri: String): Boolean =
         AppShufflePref.on && contextUri.isNotBlank() && contextUri !in imposed && SmartShuffle.on.value != contextUri &&
-            // Another device plays: the page only commands it, and the order is the page's own.
-            SongPlayer.activeDevice.value == null
+            // Another device or Soloist Connect plays: let Spotify's own shuffle handle it directly.
+            SongPlayer.activeDevice.value == null && !com.music.spotui.soloist.SoloistEngine.isHandlingPlayback
 
     /** A list Myspoti reads in full: a playlist, an album, Liked Songs. */
     private fun dealable(contextUri: String): Boolean =
@@ -118,7 +118,23 @@ object AppShuffle {
             Graph.currentSongState.shuffle.value = false
             // Turned off before the list was dealt: it still plays in its own order.
             if (!dealt) return true
-            whenPlaying {
+            whenPlaying(
+                onSkip = {
+                    val now = SongPlayer.nowPlaying.value
+                    if (now.contextUri != was || !now.uri.startsWith(TRACK)) return@whenPlaying false
+                    val nextUri = back?.let { b ->
+                        val idx = b.indexOf(now.uri)
+                        if (idx >= 0 && idx + 1 < b.size) b[idx + 1] else null
+                    }
+                    if (nextUri != null) {
+                        AppLog.d("shuffle: Myspoti's off on skip, $was back in its order at $nextUri")
+                        SongPlayer.playSong(nextUri, contextUri = was, order = back, positionMs = 0L, askExtensions = false)
+                        true
+                    } else {
+                        false
+                    }
+                },
+            ) {
                 val now = SongPlayer.nowPlaying.value
                 if (now.contextUri != was || !now.uri.startsWith(TRACK)) return@whenPlaying false
                 AppLog.d("shuffle: Myspoti's off, $was back in its order")
@@ -129,7 +145,7 @@ object AppShuffle {
         }
         if (!usable(ctx) || !dealable(ctx) || !np.uri.startsWith(TRACK)) return false
         val g = gen.incrementAndGet()
-        synchronized(this) { list = ctx; order = emptyList(); at = -1; plain = noted?.takeIf { it.uri == ctx }?.plain; landed = true; startedAt = SystemClock.elapsedRealtime(); retried = false; due = null }
+        synchronized(this) { list = ctx; order = emptyList(); at = -1; plain = noted?.takeIf { it.uri == ctx }?.plain; landed = true; startedAt = SystemClock.elapsedRealtime(); retried = false; due = null; dueOnSkip = null }
         Graph.currentSongState.shuffle.value = true
         MyspotiRuntime.scope.launch {
             val tracks = load(ctx)
@@ -143,7 +159,17 @@ object AppShuffle {
                     return@post
                 }
                 val back = plain
-                whenPlaying {
+                whenPlaying(
+                    onSkip = {
+                        val cur = SongPlayer.nowPlaying.value
+                        if (g != gen.get() || cur.contextUri != ctx) return@whenPlaying false
+                        val candidates = tracks.filter { it.spotifyTrackId.isNotBlank() && (TRACK + it.spotifyTrackId) != cur.uri }
+                        val nextTrack = candidates.randomOrNull() ?: return@whenPlaying false
+                        start(ctx, tracks, TRACK + nextTrack.spotifyTrackId, back, 0L).also {
+                            if (!it) { clear(); SongPlayer.setPageShuffle(true) }
+                        }
+                    },
+                ) {
                     val cur = SongPlayer.nowPlaying.value
                     if (g != gen.get() || cur.contextUri != ctx) return@whenPlaying false
                     // A song not in the list (one the user queued): Spotify's shuffle, as without the option.
@@ -156,13 +182,21 @@ object AppShuffle {
 
     /** Shuffle changed while paused: what [due] holds plays at the next play (SongPlayer.play). True: done here. */
     fun resume(): Boolean {
-        val d = synchronized(this) { dueAfter = null; due.also { due = null } } ?: return false
+        val d = synchronized(this) { dueAfter = null; dueOnSkip = null; due.also { due = null } } ?: return false
         return d()
     }
 
-    private fun whenPlaying(block: () -> Boolean) {
+    /** Shuffle toggled while playing and the user tapped Next before the song ended: apply the new order now on the next track. */
+    fun applyPendingOnSkip(): Boolean {
+        val d = synchronized(this) { dueAfter = null; due = null; dueOnSkip.also { dueOnSkip = null } } ?: return false
+        return d()
+    }
+
+    private var dueOnSkip: (() -> Boolean)? = null
+
+    private fun whenPlaying(onSkip: (() -> Boolean)? = null, block: () -> Boolean) {
         val after = SongPlayer.nowPlaying.value.uri.takeIf { SongPlayer.isPlaying() }
-        synchronized(this) { due = block; dueAfter = after }
+        synchronized(this) { due = block; dueOnSkip = onSkip; dueAfter = after }
     }
 
     /** The page reports [uri]: the song [due] waited out is over, the new order plays from this one. */
@@ -170,6 +204,7 @@ object AppShuffle {
         val d = synchronized(this) {
             if (due == null || !ShuffleOrder.songOver(dueAfter, uri, TRACK)) return
             dueAfter = null
+            dueOnSkip = null
             due.also { due = null }
         } ?: return
         main.post { d() }
@@ -268,7 +303,7 @@ object AppShuffle {
 
     private fun clearLocked() {
         gen.incrementAndGet()
-        list = null; order = emptyList(); at = -1; plain = null; landed = false; due = null; dueAfter = null
+        list = null; order = emptyList(); at = -1; plain = null; landed = false; due = null; dueOnSkip = null; dueAfter = null
     }
 
     /** Every song of the list [contextUri] (all its pages), null when it cannot be read in full. */

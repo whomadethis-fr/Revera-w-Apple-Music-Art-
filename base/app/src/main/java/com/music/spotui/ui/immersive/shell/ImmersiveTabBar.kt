@@ -148,14 +148,14 @@ internal fun TabBarContent(
             tabBarContentModifier = glassSurface,
             colors = FloatingTabBarDefaults.colors(
                 backgroundColor = Color.Transparent,
-                indicatorColor = Color.White.copy(alpha = 0.12f),
+                indicatorColor = if (Immersive.isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.12f),
             ),
             sizes = FloatingTabBarDefaults.sizes(
                 tabBarContentPadding = PaddingValues(PILL_INSET),
                 tabExpandedContentPadding = PaddingValues(vertical = TAB_VERTICAL_PADDING),
             ),
             reduceMotion = reduceMotion,
-            contentKey = selectedTab,
+            contentKey = selectedTab to Immersive.isLight,
         ) {
             // Search is the odd one out: a circle of its own beside the pill.
             listOf(Routes.Home, Routes.Library).forEach { item ->

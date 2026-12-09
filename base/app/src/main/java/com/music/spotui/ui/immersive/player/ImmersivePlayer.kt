@@ -13,6 +13,7 @@
  */
 package com.music.spotui.ui.immersive.player
 
+import com.music.spotui.ui.components.appleBlend
 import com.music.spotui.ui.components.artworkLoop
 
 import androidx.activity.compose.BackHandler
@@ -38,6 +39,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -113,8 +115,11 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -150,24 +155,31 @@ import com.music.spotui.ui.components.mixWave
 import com.music.spotui.ui.components.titleMarquee
 import com.music.spotui.ui.look.rememberArtworkColors
 import com.music.spotui.ui.look.rememberPauseScale
+import androidx.compose.foundation.gestures.detectTapGestures
+import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeInputScale
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sign
 
 // Sizes and gaps of the portrait layout, as the player this follows has them.
 private val THUMB_SIZE = 54.dp
-private val HEADER_HEIGHT = 60.dp
+private val HEADER_HEIGHT = 64.dp
 // Covers.large is 640px: the cover is always decoded at that, whatever size the box has right now.
 private const val COVER_DECODE_PX = 640
-private val ART_TITLE_GAP = 20.dp
+private val ART_TITLE_GAP = 24.dp
 private val ART_BOX_TOP_PAD = 8.dp
 private val DISMISS_STRIP_HEIGHT = 32.dp
 
 /** The player's side margin. Scrollable panels reach back across it. */
-internal val PLAYER_GUTTER = 30.dp
+internal val PLAYER_GUTTER = 24.dp
 
 /**
  * How wide the player's content is ever allowed to get: a sleeve and a volume slider stretched
@@ -178,7 +190,7 @@ internal val PLAYER_MAX_WIDTH = 560.dp
 /** How long the sleeve takes to travel between the full player and the header. */
 private const val PANEL_TRAVEL_MS = com.music.spotui.ui.immersive.motion.ImmersiveMotion.LONG_MS
 
-private val ArtCorner = RoundedCornerShape(8.dp)
+private val ArtCorner = RoundedCornerShape(12.dp)
 private const val HERO_FADE_FRACTION = 0.42f
 private const val MIX_BEAT_GROW = 0.025f
 
@@ -585,10 +597,13 @@ fun ImmersivePlayer(
     val queueOpen = panel == Panel.QUEUE
 
 
-    // 0 with the full player, 1 with the cover in the header. Read at measure, placement and draw.
+    // 0 with the full player, 1 with the cover in the header. Fluid critically-damped spring.
     val collapse = animateFloatAsState(
         targetValue = if (panel == Panel.NONE) 0f else 1f,
-        animationSpec = tween(PANEL_TRAVEL_MS, easing = FastOutSlowInEasing),
+        animationSpec = if (reduceMotion) tween(0) else spring(
+            dampingRatio = 0.90f,
+            stiffness = 280f,
+        ),
         label = "playerCollapse",
     )
     val pauseScale = rememberPauseScale(state.playing)
@@ -646,6 +661,13 @@ fun ImmersivePlayer(
         mutableStateOf(canvasUrl != null && com.music.spotui.ui.components.CanvasPlayer.isReady(canvasUrl))
     }
     val canvasOn = canvasUrl != null && canvasShown && !state.adPlaying && panel == Panel.NONE
+    val albumName = state.album.ifBlank { state.song?.album.orEmpty() }
+    val squareMotionUrl = com.music.spotui.ui.components.rememberSquareAlbumMotion(
+        album = albumName,
+        artist = state.artist,
+        allowedExtra = !state.adPlaying && !canvasOn && albumName.isNotBlank(),
+        allowWhenFullscreen = panel != Panel.NONE,
+    )
     // Opening on a clip already showing starts at the end; every later change animates from where it is.
     val canvasOpen = remember { androidx.compose.animation.core.Animatable(if (canvasOn) 1f else 0f) }
     // Opening the player: the heart of the song shown is checked again if its state is old.
@@ -669,7 +691,7 @@ fun ImmersivePlayer(
     // the clip stays full screen, so the controls sprang about over it and the wave crossed the
     // video (reported as the end of the mix bugging on a Canvas).
     val mixMotion = state.mixPulse.takeIf { panel == Panel.NONE && !canvasOn }
-    BoxWithConstraints(modifier.fillMaxSize().background(Color.Black).mixWave(mixMotion, Color.White)) {
+    BoxWithConstraints(modifier.fillMaxSize().mixWave(mixMotion, Color.White)) {
         // Wider than tall (a phone on its side, a tablet), or a large portrait tablet: the cover
         // beside the controls. Very wide windows (DeX, large tablets): the lyrics and the queue
         // open in a third pane instead of over the cover.
@@ -678,32 +700,142 @@ fun ImmersivePlayer(
         val landscape = window.playerSideBySide(maxWidth, maxHeight)
         val sidePane = window.large && maxWidth >= SIDE_PANE_MIN_WIDTH
         val playerWidth = maxWidth
-        PlayerBackdrop(palette, outgoingPalette, blend, state.coverUrl, shownCoverUrl, portrait = !landscape)
-        if (canvasUrl != null) {
-            com.music.spotui.ui.screens.CanvasVideo(
-                url = canvasUrl,
-                onFirstFrame = { canvasShown = true },
-                playing = PlayerSheet.open.value && state.playing && !state.buffering && panel == Panel.NONE,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    val o = canvasOpen.value
-                    alpha = o
-                    val s = 1f + CANVAS_OPEN_ZOOM * (1f - o)
-                    scaleX = s
-                    scaleY = s
-                },
-            )
-            Box(
-                Modifier.fillMaxSize().graphicsLayer { alpha = canvasOpen.value * (0.55f + 0.45f * collapse.value) }
-                    .background(CanvasShade),
+        val isAppleCanvas = canvasUrl != null && !landscape && com.music.spotui.ui.components.isAppleMotion(canvasUrl)
+        val isSpotifyCanvas = canvasUrl != null && !landscape && !isAppleCanvas
+        val spotifyCanvasActive = canvasOn && isSpotifyCanvas
+        // BitChord-style Spotify Canvas presentation:
+        // - Lower deck uses progressive frosted blur + blurred artwork blend just like Apple Music full-screen art.
+        // - Tapping anywhere above the media controls toggles showing song name, artist name, like song, and three-dot menu (+ controls).
+        var canvasControlsOpen by remember(canvasUrl) { mutableStateOf(true) }
+        val autoHideCanvas = com.music.spotui.data.preferences.ImmersiveChromePref.canvas
+        LaunchedEffect(spotifyCanvasActive, canvasControlsOpen, autoHideCanvas, state.playing, panel, showMenu, showDevices, showQuality, showNerd) {
+            if (!spotifyCanvasActive || !canvasControlsOpen || !autoHideCanvas || !state.playing ||
+                panel != Panel.NONE || showMenu || showDevices || showQuality || showNerd
+            ) return@LaunchedEffect
+            delay(SPOTIFY_CANVAS_AUTO_HIDE_MS)
+            canvasControlsOpen = false
+        }
+        LaunchedEffect(spotifyCanvasActive, panel) {
+            if (spotifyCanvasActive && panel != Panel.NONE) canvasControlsOpen = true
+        }
+        val canvasChromeAlpha = animateFloatAsState(
+            targetValue = if (!spotifyCanvasActive || canvasControlsOpen) 1f else 0f,
+            animationSpec = tween(
+                durationMillis = if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS,
+                easing = FastOutSlowInEasing,
+            ),
+            label = "spotifyCanvasChromeAlpha",
+        )
+        val canvasDimAlpha = animateFloatAsState(
+            targetValue = if (spotifyCanvasActive && canvasControlsOpen) 0.44f else 0f,
+            animationSpec = tween(
+                durationMillis = if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS,
+                easing = FastOutSlowInEasing,
+            ),
+            label = "spotifyCanvasDimAlpha",
+        )
+        val canvasHaze = remember { HazeState() }
+        val dismissProgress = com.music.spotui.ui.navigation.LocalPlayerDismissProgress.current
+        fun lerpF(start: Float, end: Float, fraction: Float): Float = start + (end - start) * fraction
+
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val d = dismissProgress()
+                    // Fade backdrop & black base quickly on swipe-down so the page underneath is revealed behind the flying artwork.
+                    alpha = (1f - d * 1.45f).coerceIn(0f, 1f)
+                }
+                .background(Color.Black),
+        ) {
+            PlayerBackdrop(
+                palette = palette,
+                outgoing = outgoingPalette,
+                blend = blend,
+                trackKey = state.coverUrl,
+                coverUrl = shownCoverUrl,
+                portrait = !landscape,
+                active = PlayerSheet.open.value,
             )
         }
-        var canvasControls by remember(canvasOn, canvasUrl, com.music.spotui.data.preferences.ImmersiveChromePref.canvas) { mutableStateOf(false) }
-        if (canvasOn && com.music.spotui.data.preferences.ImmersiveChromePref.canvas && !canvasControls) {
-            Box(Modifier.fillMaxSize().clickable(onClickLabel = stringResource(R.string.chrome_canvas_detail)) { canvasControls = true })
-        } else {
+        if (canvasUrl != null) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = (1f - dismissProgress() * 1.55f).coerceIn(0f, 1f)
+                    }
+                    .then(if (isSpotifyCanvas) Modifier.hazeSource(canvasHaze) else Modifier),
+            ) {
+                com.music.spotui.ui.screens.CanvasVideo(
+                    url = canvasUrl,
+                    onFirstFrame = { canvasShown = true },
+                    playing = PlayerSheet.open.value && state.playing && !state.buffering && panel == Panel.NONE,
+                    modifier = (if (isAppleCanvas) Modifier.appleBlend() else Modifier.fillMaxSize()).graphicsLayer {
+                        val o = canvasOpen.value
+                        alpha = o
+                        val s = 1f + CANVAS_OPEN_ZOOM * (1f - o)
+                        scaleX = s
+                        scaleY = s
+                    },
+                )
+            }
+            if (isSpotifyCanvas) {
+                // Apple Music full-screen art blur + BitChord frosted glass deck on Spotify Canvas.
+                // Progressive vertical feather from transparent top into live Haze blur + soft cover blur
+                // behind the lower credits & controls, sliding/fading cleanly when collapsed.
+                AnimatedVisibility(
+                    visible = spotifyCanvasActive && canvasControlsOpen,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.58f)
+                        .graphicsLayer {
+                            alpha = (1f - dismissProgress() * 1.9f).coerceIn(0f, 1f)
+                        },
+                    enter = fadeIn(tween(if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS, easing = FastOutSlowInEasing)) { it / 4 },
+                    exit = fadeOut(tween(if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS, easing = FastOutSlowInEasing)) +
+                        slideOutVertically(tween(if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS, easing = FastOutSlowInEasing)) { it / 4 },
+                ) {
+                    SpotifyCanvasBlurDeck(
+                        hazeState = canvasHaze,
+                        coverUrl = shownCoverUrl,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                // Subtle whole-canvas dim while controls are open; read in draw phase (zero recompositions).
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = canvasOpen.value * canvasDimAlpha.value * (1f - dismissProgress() * 1.55f).coerceIn(0f, 1f)
+                        }
+                        .background(Color.Black),
+                )
+            } else if (!isAppleCanvas) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = canvasOpen.value * (0.55f + 0.45f * collapse.value) * (1f - dismissProgress() * 1.55f).coerceIn(0f, 1f)
+                        }
+                        .background(CanvasShade),
+                )
+            }
+        }
         Box(Modifier.fillMaxSize().mixSqueeze(mixMotion)) {
         CompositionLocalProvider(LocalPlayerTint provides tint) {
-            if (landscape) LandscapePlayer(
+            if (landscape) Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val d = dismissProgress()
+                        translationY = d * 140.dp.toPx()
+                        alpha = (1f - d * 1.5f).coerceIn(0f, 1f)
+                    },
+            ) {
+                LandscapePlayer(
                 state = state,
                 actions = actions,
                 tint = tint,
@@ -729,7 +861,8 @@ fun ImmersivePlayer(
                 onSource = { showQuality = true },
                 onSourceLong = { showNerd = true },
                 sidePane = sidePane,
-            ) else {
+            )
+            } else {
                 val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                 // Interpolate the expanded cover; every size collapses to the same queue/lyrics thumbnail.
                 val coverSize = com.music.spotui.data.preferences.PlayerCoverSizing.expansion(
@@ -738,7 +871,16 @@ fun ImmersivePlayer(
                 val heroMode = coverSize > 0f
                 Box(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                Box(Modifier.fillMaxWidth().zIndex(2f)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .zIndex(2f)
+                        .graphicsLayer {
+                            val d = dismissProgress()
+                            alpha = (1f - d * 2.1f).coerceIn(0f, 1f)
+                            translationY = d * 20.dp.toPx()
+                        },
+                ) {
                     PlayerDismissStrip(tint) { actions.close() }
                 }
 
@@ -751,8 +893,12 @@ fun ImmersivePlayer(
                 BoxWithConstraints(Modifier.weight(1f, fill = !window.large).heightIn(max = blockMax).fillMaxWidth()) {
                     val contentWidth = minOf(maxWidth - PLAYER_GUTTER * 2, PLAYER_MAX_WIDTH)
                     val left = (maxWidth - contentWidth) / 2
-                    val fullArt = minOf(contentWidth, maxHeight - ART_BOX_TOP_PAD - titleGap - HEADER_HEIGHT - 16.dp)
+                    val squareScale = if (heroMode) 1f else com.music.spotui.data.preferences.PlayerCoverSizing.squareScale(
+                        com.music.spotui.data.preferences.ImmersivePlayerCoverPref.size,
+                    )
+                    val maxArt = minOf(contentWidth, maxHeight - ART_BOX_TOP_PAD - titleGap - HEADER_HEIGHT - 16.dp)
                         .coerceAtLeast(THUMB_SIZE)
+                    val fullArt = (maxArt * squareScale).coerceAtLeast(THUMB_SIZE)
                     val spare = (maxHeight - ART_BOX_TOP_PAD - fullArt - titleGap - HEADER_HEIGHT - 16.dp)
                         .coerceAtLeast(0.dp)
                     val groupTop = spare / 2
@@ -770,20 +916,44 @@ fun ImmersivePlayer(
                     val panelAlpha = { ((p() - 0.6f) / 0.4f).coerceIn(0f, 1f) }
                     Crossfade(
                         targetState = panel,
-                        animationSpec = tween(250),
+                        animationSpec = tween(280, easing = FastOutSlowInEasing),
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(top = ART_BOX_TOP_PAD + HEADER_HEIGHT)
-                            .graphicsLayer { alpha = panelAlpha() },
+                            .graphicsLayer {
+                                val d = dismissProgress()
+                                alpha = panelAlpha() * (1f - d * 1.9f).coerceIn(0f, 1f)
+                                translationY = d * 48.dp.toPx()
+                            },
                         label = "playerPanel",
                     ) { shown ->
-                        val inset = PaddingValues(start = left, end = left, top = 12.dp, bottom = 12.dp)
+                        // The queue list adds Immersive.Gutter itself, so only the remainder goes here;
+                        // otherwise its rows sit a gutter further in than the title and the seek bar.
+                        val queueSide = (left - Immersive.Gutter).coerceAtLeast(0.dp)
+                        val inset = PaddingValues(start = queueSide, end = queueSide, top = 12.dp, bottom = 12.dp)
                         when (shown) {
-                            Panel.LYRICS -> lyricsContent(inset)
+                            Panel.LYRICS -> {
+                                val side = (left - Immersive.Gutter).coerceAtLeast(0.dp)
+                                lyricsContent(PaddingValues(start = side, end = side, top = 12.dp, bottom = 12.dp))
+                            }
                             Panel.QUEUE -> ImmersiveQueuePanel(Modifier.fillMaxSize(), inset)
                             else -> Box(Modifier.fillMaxSize())
                         }
                     }
+
+                    // Invisible un-transformed anchor measuring the resting cover bounds for BitChord-style flight.
+                    var fullArtBounds by remember { mutableStateOf(Rect.Zero) }
+                    Box(
+                        Modifier
+                            .offset { IntOffset(artStart().roundToPx(), artTop().roundToPx()) }
+                            .layout { measurable, _ ->
+                                val w = artWidth().roundToPx().coerceAtLeast(1)
+                                val h = artHeight().roundToPx().coerceAtLeast(1)
+                                val placeable = measurable.measure(Constraints.fixed(w, h))
+                                layout(w, h) { placeable.place(0, 0) }
+                            }
+                            .onGloballyPositioned { fullArtBounds = it.boundsInWindow() },
+                    )
 
                     val activeGapPx = if (heroMode) 0f else gapPx
                     Box(
@@ -797,15 +967,40 @@ fun ImmersivePlayer(
                             }
                             .onSizeChanged { if (panel == Panel.NONE && it.width > 0) coverSwipe.spanPx = it.width + activeGapPx }
                             .graphicsLayer {
-                                val corner = 8.dp * (1f - coverSize * (1f - p()))
-                                shape = RoundedCornerShape(corner)
-                                clip = true
-                                compositingStrategy = if (heroMode && p() < 0.995f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                                val d = dismissProgress()
+                                val t = 1f - d
+                                val restCorner = 8.dp * (1f - coverSize * (1f - p()))
+                                val mini = PlayerSheet.miniArtBounds
+                                val full = fullArtBounds
+                                if (d > 0.001f && mini != Rect.Zero && full != Rect.Zero && full.width > 1f && full.height > 1f) {
+                                    val sx = lerpF(mini.width / full.width, 1f, t)
+                                    val sy = lerpF(mini.height / full.height, 1f, t)
+                                    translationX = lerpF(mini.center.x, full.center.x, t) - full.center.x
+                                    translationY = lerpF(mini.center.y, full.center.y, t) - full.center.y
+                                    scaleX = sx
+                                    scaleY = sy
+                                    val targetCornerPx = lerpF(8.dp.toPx(), restCorner.toPx(), t)
+                                    val preScaleCornerPx = (targetCornerPx / minOf(sx, sy).coerceAtLeast(0.08f))
+                                        .coerceAtMost(minOf(size.width, size.height) * 0.5f)
+                                    shape = RoundedCornerShape(preScaleCornerPx.toDp())
+                                    clip = true
+                                } else {
+                                    if (d > 0.001f) {
+                                        translationY = d * 240.dp.toPx()
+                                        val s = 1f - 0.14f * d
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = (1f - d * 1.3f).coerceIn(0f, 1f)
+                                    }
+                                    shape = RoundedCornerShape(restCorner)
+                                    clip = true
+                                }
+                                compositingStrategy = if (heroMode && p() < 0.995f && d < 0.98f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
                             }
                             .drawWithContent {
                                 drawContent()
                                 if (heroMode) {
-                                    val fadeShare = (coverSize * (1f - p())).coerceIn(0f, 1f)
+                                    val fadeShare = (coverSize * (1f - p()) * (1f - dismissProgress())).coerceIn(0f, 1f)
                                     if (fadeShare > 0.005f) {
                                         drawRect(
                                             brush = Brush.verticalGradient(
@@ -828,7 +1023,10 @@ fun ImmersivePlayer(
                                 nextCoverUrl = nextCoverUrl,
                             )
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                if (panel != Panel.NONE) panel = Panel.NONE
+                                when {
+                                    panel != Panel.NONE -> panel = Panel.NONE
+                                    spotifyCanvasActive -> canvasControlsOpen = !canvasControlsOpen
+                                }
                             },
                     ) {
                         val peekUrl = coverSwipe.incomingCoverUrl
@@ -879,21 +1077,25 @@ fun ImmersivePlayer(
                                     val dx = coverSwipe.offsetX.value * (1f - p())
                                     val span = (size.width + activeGapPx).coerceAtLeast(1f)
                                     val dragFrac = (abs(dx) / span).coerceIn(0f, 1f)
+                                    val d = dismissProgress()
+                                    val restPause = lerpF(pauseScale.value, 1f, d)
                                     val scale = if (heroMode) {
-                                        (1f + CANVAS_COVER_GROW * opened) * beat * (1f + 0.02f * dragFrac)
+                                        (1f + CANVAS_COVER_GROW * opened * (1f - d)) * beat * (1f + 0.02f * dragFrac)
                                     } else {
-                                        (pauseScale.value + (1f - pauseScale.value) * p()) *
-                                            (1f + CANVAS_COVER_GROW * opened) *
+                                        (restPause + (1f - restPause) * p()) *
+                                            (1f + CANVAS_COVER_GROW * opened * (1f - d)) *
                                             beat *
                                             (1f - 0.06f * dragFrac)
                                     }
-                                    translationX = dx
-                                    rotationZ = if (heroMode) 0f else (dx / span) * 4.5f * (1f - p())
+                                    translationX = dx * (1f - d)
+                                    rotationZ = if (heroMode) 0f else (dx / span) * 4.5f * (1f - p()) * (1f - d)
                                     scaleX = scale
                                     scaleY = scale
-                                    alpha = (1f - opened) * (1f - 0.18f * dragFrac) * coverSwipe.enterAlpha.value
+                                    // Materialize cover cleanly when dismissing from a full-screen Canvas video.
+                                    val canvasMask = opened * (1f - d * 2.5f).coerceIn(0f, 1f)
+                                    alpha = (1f - canvasMask) * (1f - 0.18f * dragFrac) * coverSwipe.enterAlpha.value
                                     if (!heroMode) {
-                                        shadowElevation = 10.dp.toPx() * (1f - p()) * (1f - opened)
+                                        shadowElevation = 10.dp.toPx() * (1f - p()) * (1f - opened) * (1f - d)
                                         shape = ArtCorner
                                         clip = true
                                     }
@@ -906,64 +1108,114 @@ fun ImmersivePlayer(
                                 contentScale = ContentScale.Crop,
                                 loading = placeholder(R.drawable.placeholder),
                                 failure = placeholder(R.drawable.placeholder),
-                                modifier = Modifier.fillMaxSize().artworkLoop(PlayerSheet.open.value && state.playing && !state.buffering && !state.adPlaying && !canvasOn && panel == Panel.NONE),
+                                modifier = Modifier.fillMaxSize().artworkLoop(
+                                    PlayerSheet.open.value && state.playing && !state.buffering && !state.adPlaying && !canvasOn && squareMotionUrl == null && panel == Panel.NONE,
+                                ),
                                 requestBuilderTransform = { it.override(COVER_DECODE_PX) },
                             )
+                            if (squareMotionUrl != null && !canvasOn && coverSwipe.overrideCoverUrl == null && coverSwipe.outgoingCoverUrl == null) {
+                                com.music.spotui.ui.components.MotionVideo(
+                                    url = squareMotionUrl,
+                                    modifier = Modifier.fillMaxSize(),
+                                    active = PlayerSheet.open.value && state.playing && !state.buffering && !state.adPlaying && !canvasOn,
+                                )
+                            }
                             if (coverSwipe.overrideCoverUrl == null && coverSwipe.outgoingCoverUrl == null) {
                                 SongBlendCover(blend, Modifier.fillMaxSize()) { it.override(COVER_DECODE_PX) }
+                            }
+                            if (!heroMode) {
+                                Box(Modifier.fillMaxSize().border(0.5.dp, Color.White.copy(alpha = 0.14f), ArtCorner))
                             }
                         }
                     }
 
+                    // Tap target above the media controls on full-screen Spotify Canvas:
+                    // tapping reveals/hides song name, artist name, like song, three-dot menu & controls.
+                    if (spotifyCanvasActive && panel == Panel.NONE) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .zIndex(1.5f)
+                                .dragToClose()
+                                .pointerInput(Unit) {
+                                    detectTapGestures(onTap = { canvasControlsOpen = !canvasControlsOpen })
+                                },
+                        )
+                    }
+
                     CurrentLyricStrip(
                         state = state,
-                        visible = lyricPreview && panel == Panel.NONE && scrolls,
+                        visible = lyricPreview && panel == Panel.NONE && scrolls && (!spotifyCanvasActive || canvasControlsOpen),
                         onOpenLyrics = { panel = Panel.LYRICS },
                         modifier = Modifier
                             .zIndex(2f)
-                            .offset { IntOffset(left.roundToPx(), (titleTop() - stripHeight).roundToPx()) }
-                            .width(contentWidth),
-                    )
-                    Row(
-                        modifier = Modifier
-                            .zIndex(2f)
-                            .offset {
-                                IntOffset(
-                                    left.roundToPx(),
-                                    (titleTop() - lerp(0.dp, (HEADER_HEIGHT - THUMB_SIZE) / 2, p())).roundToPx(),
-                                )
-                            }
+                            // Lowered slightly under the title and artist, balanced above the seek bar.
+                            .offset { IntOffset(left.roundToPx(), (titleTop() - stripHeight + HEADER_HEIGHT + 8.dp).roundToPx()) }
                             .width(contentWidth)
-                            .layout { measurable, constraints ->
-                                val start = titleStart().roundToPx()
-                                val placeable = measurable.measure(constraints.offset(horizontal = -start))
-                                layout(
-                                    constraints.constrainWidth(placeable.width + start),
-                                    constraints.constrainHeight(placeable.height),
-                                ) { placeable.placeRelative(start, 0) }
-                            }
-                            .height(HEADER_HEIGHT)
-                            .dragToClose(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        PlayerCredits(
-                            state = state, actions = actions, tint = tint, scrolls = scrolls, collapse = { p() },
-                            coverSwipe = coverSwipe,
-                            onMore = if (navController != null && state.song != null) ({ showMenu = true }) else null,
-                            onCollapseLyrics = if (lyricsFullscreen && lyricsOpen) ({ lyricsFullscreen = false }) else null,
-                        )
+                            .graphicsLayer {
+                                val d = dismissProgress()
+                                val chromeDismiss = (1f - d * 2.1f).coerceIn(0f, 1f)
+                                alpha = canvasChromeAlpha.value * chromeDismiss
+                                translationY = d * 36.dp.toPx()
+                                compositingStrategy = CompositingStrategy.ModulateAlpha
+                            },
+                    )
+                    if (!spotifyCanvasActive || canvasControlsOpen || canvasChromeAlpha.value > 0.01f) {
+                        Row(
+                            modifier = Modifier
+                                .zIndex(2f)
+                                .offset {
+                                    IntOffset(
+                                        left.roundToPx(),
+                                        // Raised by the lyric line's height while expanded; back in place as the header.
+                                        (titleTop() - lerp(if (lyricPreview) stripHeight else 0.dp, (HEADER_HEIGHT - THUMB_SIZE) / 2, p())).roundToPx(),
+                                    )
+                                }
+                                .width(contentWidth)
+                                .layout { measurable, constraints ->
+                                    val start = titleStart().roundToPx()
+                                    val placeable = measurable.measure(constraints.offset(horizontal = -start))
+                                    layout(
+                                        constraints.constrainWidth(placeable.width + start),
+                                        constraints.constrainHeight(placeable.height),
+                                    ) { placeable.placeRelative(start, 0) }
+                                }
+                                .height(HEADER_HEIGHT)
+                                .graphicsLayer {
+                                    val d = dismissProgress()
+                                    val chromeDismiss = (1f - d * 2.1f).coerceIn(0f, 1f)
+                                    alpha = canvasChromeAlpha.value * chromeDismiss
+                                    translationY = (1f - canvasChromeAlpha.value) * 18.dp.toPx() + d * 36.dp.toPx()
+                                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                                }
+                                .dragToClose(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PlayerCredits(
+                                state = state, actions = actions, tint = tint, scrolls = scrolls, collapse = { p() },
+                                coverSwipe = coverSwipe,
+                                onMore = if (navController != null && state.song != null) ({ showMenu = true }) else null,
+                                onCollapseLyrics = if (lyricsFullscreen && lyricsOpen) ({ lyricsFullscreen = false }) else null,
+                            )
+                        }
                     }
                 }
 
-                AnimatedVisibility(
-                    visible = !lyricsFullscreen || !lyricsOpen,
-                    enter = fadeIn(tween(lyricsMotionMs)) + expandVertically(
-                        tween(lyricsMotionMs, easing = FastOutSlowInEasing), expandFrom = Alignment.Bottom,
-                    ) + slideInVertically(tween(lyricsMotionMs, easing = FastOutSlowInEasing)) { it / 2 },
-                    exit = fadeOut(tween(lyricsMotionMs / 2)) + shrinkVertically(
-                        tween(lyricsMotionMs, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Bottom,
-                    ) + slideOutVertically(tween(lyricsMotionMs, easing = FastOutSlowInEasing)) { it / 2 },
-                    modifier = Modifier.align(Alignment.CenterHorizontally).zIndex(2f),
+                val deckVisible = (!lyricsFullscreen || !lyricsOpen) && (!spotifyCanvasActive || canvasControlsOpen)
+                val deckReveal = remember { Animatable(if (deckVisible) 1f else 0f) }
+                SlidingPlayerDeck(
+                    visible = deckVisible,
+                    reveal = deckReveal,
+                    durationMs = if (reduceMotion) 0 else if (spotifyCanvasActive) SPOTIFY_CANVAS_CONTROLS_MS else lyricsMotionMs,
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .zIndex(2f)
+                        .graphicsLayer {
+                            val d = dismissProgress()
+                            alpha = (1f - d * 2.1f).coerceIn(0f, 1f)
+                            translationY = d * 48.dp.toPx()
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                        },
                 ) {
                 Column(
                     modifier = Modifier
@@ -994,16 +1246,24 @@ fun ImmersivePlayer(
                             .fillMaxWidth()
                             .height(statusTop + DISMISS_STRIP_HEIGHT + 28.dp)
                             .align(Alignment.TopCenter)
-                            .graphicsLayer { alpha = coverSize * (1f - collapse.value).coerceIn(0f, 1f) }
+                            .graphicsLayer {
+                                alpha = coverSize * (1f - collapse.value).coerceIn(0f, 1f) * (1f - dismissProgress() * 2.1f).coerceIn(0f, 1f)
+                            }
                             .background(TopHeroScrim),
                     )
                 }
                 }
             }
         }
-        }
-        if (com.music.spotui.data.preferences.ImmersiveChromePref.stats && panel == Panel.NONE) {
-            androidx.compose.material3.IconButton(onClick = { showNerd = true }, modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 4.dp)) {
+        if (com.music.spotui.data.preferences.ImmersiveChromePref.stats && panel == Panel.NONE && (!spotifyCanvasActive || canvasControlsOpen)) {
+            androidx.compose.material3.IconButton(
+                onClick = { showNerd = true },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 4.dp)
+                    .graphicsLayer { alpha = (1f - dismissProgress() * 2.1f).coerceIn(0f, 1f) },
+            ) {
                 androidx.compose.material3.Icon(Icons.Rounded.Equalizer, stringResource(R.string.nerd_title), tint = tint)
             }
         }
@@ -1030,6 +1290,9 @@ fun ImmersivePlayer(
 
 /** The cover opening into the Canvas, and the clip's fade in. */
 private const val CANVAS_OPEN_MS = 720
+/** BitChord's smooth controls reveal/collapse duration on full-screen Spotify Canvas. */
+private const val SPOTIFY_CANVAS_CONTROLS_MS = 420
+private const val SPOTIFY_CANVAS_AUTO_HIDE_MS = 4_500L
 /** How much closer the clip starts as it opens. */
 private const val CANVAS_OPEN_ZOOM = 0.08f
 /** How much the sleeve grows as it opens into the clip. */
@@ -1038,6 +1301,112 @@ private val CanvasShade = Brush.verticalGradient(
     listOf(Color.Black.copy(alpha = 0.45f), Color.Black.copy(alpha = 0.05f), Color.Black.copy(alpha = 0.35f), Color.Black.copy(alpha = 0.8f)),
 )
 
+private val SpotifyCanvasDeckMask = Brush.verticalGradient(
+    0.00f to Color.Transparent,
+    0.34f to Color.Black,
+    1.00f to Color.Black,
+)
+
+private val SpotifyCanvasDeckScrim = Brush.verticalGradient(
+    0.00f to Color.Transparent,
+    0.36f to Color.Black.copy(alpha = 0.34f),
+    1.00f to Color.Black.copy(alpha = 0.62f),
+)
+
+/**
+ * Progressive lower-deck blur over full-screen Spotify Canvas, matching Apple Music full-screen
+ * art and BitChord's frosted Canvas deck: combines live Haze frosted blur with a softly blurred
+ * artwork tone masked smoothly from transparent top to solid bottom.
+ */
+@OptIn(ExperimentalHazeApi::class, ExperimentalGlideComposeApi::class)
+@Composable
+private fun SpotifyCanvasBlurDeck(
+    hazeState: HazeState,
+    coverUrl: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                drawRect(brush = SpotifyCanvasDeckMask, blendMode = BlendMode.DstIn)
+            },
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .hazeEffect(hazeState) {
+                    inputScale = HazeInputScale.Fixed(0.22f)
+                    backgroundColor = Color.Transparent
+                    tints = emptyList()
+                    blurRadius = 44.dp
+                    noiseFactor = 0f
+                },
+        )
+        if (coverUrl.isNotBlank()) {
+            GlideImage(
+                model = coverUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = 1.35f
+                        scaleY = -1.35f
+                        alpha = 0.56f
+                    },
+                requestBuilderTransform = { it.override(96).transform(BackdropBlurTransformation) },
+            )
+        }
+        Box(Modifier.fillMaxSize().background(SpotifyCanvasDeckScrim))
+    }
+}
+
+/**
+ * BitChord-style layout-phase sliding control deck: animates height via [reveal] in `.layout`
+ * and alpha via `CompositingStrategy.ModulateAlpha` so toggling controls never recomposes children.
+ */
+@Composable
+private fun SlidingPlayerDeck(
+    visible: Boolean,
+    reveal: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
+    durationMs: Int,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    var mounted by remember { mutableStateOf(visible) }
+    LaunchedEffect(visible, durationMs) {
+        if (visible) {
+            mounted = true
+            reveal.animateTo(1f, tween(durationMs, easing = FastOutSlowInEasing))
+        } else {
+            reveal.animateTo(0f, tween(durationMs, easing = FastOutSlowInEasing))
+            mounted = false
+        }
+    }
+    if (mounted) {
+        Box(
+            modifier = modifier
+                .graphicsLayer {
+                    alpha = reveal.value.coerceIn(0f, 1f)
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                }
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints.copy(minHeight = 0))
+                    val animatedHeight = (placeable.height * reveal.value)
+                        .roundToInt()
+                        .coerceIn(constraints.minHeight, constraints.maxHeight)
+                    layout(placeable.width, animatedHeight) {
+                        placeable.placeRelative(0, 0)
+                    }
+                },
+        ) {
+            content()
+        }
+    }
+}
+
 private val TopHeroScrim = Brush.verticalGradient(
     0.00f to Color.Black.copy(alpha = 0.38f),
     0.55f to Color.Black.copy(alpha = 0.14f),
@@ -1045,10 +1414,11 @@ private val TopHeroScrim = Brush.verticalGradient(
 )
 
 private val PortraitBackdropShade = Brush.verticalGradient(
-    0.00f to Color.Transparent,
-    0.42f to Color.Black.copy(alpha = 0.14f),
-    0.72f to Color.Black.copy(alpha = 0.22f),
-    1.00f to Color.Black.copy(alpha = 0.16f),
+    0.00f to Color.Black.copy(alpha = 0.06f),
+    0.26f to Color.Transparent,
+    0.52f to Color.Black.copy(alpha = 0.14f),
+    0.76f to Color.Black.copy(alpha = 0.28f),
+    1.00f to Color.Black.copy(alpha = 0.34f),
 )
 
 /**
@@ -1069,7 +1439,12 @@ private fun rememberImmersiveCanvas(state: ImmersivePlayerState): String? {
     val canvas = vm.canvasState.value
     // Known already (looked up when the song started): this very frame, not one later.
     val known = remember(trackId) { com.music.spotui.di.Graph.api.knownCanvas(trackId)?.getOrNull() }
-    return (if (canvas.trackId == trackId) canvas.url else known).takeIf { allowed && trackId.isNotBlank() && !state.adPlaying }
+    val show = allowed && trackId.isNotBlank() && !state.adPlaying
+    // Apple Music's moving cover wins when full-screen motion covers are enabled; otherwise fall back to regular cover/Canvas.
+    val motionCoverAllowed = show && com.music.spotui.data.preferences.FullscreenMotionCoverPref.on
+    val apple = com.music.spotui.ui.components.rememberMotionCover(state.album, state.artist, motionCoverAllowed)
+    if (!show || (motionCoverAllowed && !apple.done)) return null
+    return (if (motionCoverAllowed) apple.url else null) ?: if (canvas.trackId == trackId) canvas.url else known
 }
 
 @OptIn(ExperimentalGlideComposeApi::class)
@@ -1081,26 +1456,35 @@ private fun PlayerBackdrop(
     trackKey: String,
     coverUrl: String = "",
     portrait: Boolean = false,
+    active: Boolean = true,
 ) {
     MeshGradientBackground(
         palette = if (blend == null) palette else lerp(outgoing, palette, blend.progress()),
         trackKey = trackKey,
+        animated = active,
         colorFadeMillis = if (blend == null) 1400 else 250,
     )
     if (portrait && coverUrl.isNotBlank()) {
-        GlideImage(
-            model = coverUrl,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = 1.35f
-                    scaleY = -1.35f
-                    alpha = 0.44f
-                },
-            requestBuilderTransform = { it.override(96).transform(BackdropBlurTransformation) },
-        )
+        // Crossfade softly between blurred artwork washes on track switch so colors never jump.
+        Crossfade(
+            targetState = coverUrl,
+            animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+            label = "playerBlurredBackdrop",
+        ) { url ->
+            GlideImage(
+                model = url,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = 1.38f
+                        scaleY = -1.38f
+                        alpha = 0.42f
+                    },
+                requestBuilderTransform = { it.override(96).transform(BackdropBlurTransformation) },
+            )
+        }
     }
     if (portrait) {
         Box(Modifier.fillMaxSize().background(PortraitBackdropShade))
@@ -1265,6 +1649,7 @@ private fun RowScope.PlayerCredits(
         contentDescription = stringResource(if (state.liked) R.string.immersive_player_unlike else R.string.immersive_player_like),
         onClick = actions.toggleLike,
         active = state.liked,
+        haptic = false,
     )
     if (onMore != null) {
         Spacer(Modifier.width(8.dp))
@@ -1302,7 +1687,7 @@ private fun PlayerControlsBlock(
         onSource = onSource,
         onSourceLong = onSourceLong,
     )
-    Spacer(Modifier.height(8.dp))
+    Spacer(Modifier.height(14.dp))
     TransportRow(
         isPlaying = state.playing,
         isLoading = state.buffering,
@@ -1311,10 +1696,10 @@ private fun PlayerControlsBlock(
         onNext = onNextStep,
         compact = compact,
     )
-    Spacer(Modifier.height(if (showVolume) 12.dp else 6.dp))
+    Spacer(Modifier.height(if (showVolume) 16.dp else 10.dp))
     if (showVolume) {
         VolumeRow(volume)
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(10.dp))
     }
     PlayerActionRow(
         lyricsOpen = lyricsOpen,
@@ -1333,7 +1718,7 @@ private fun PlayerControlsBlock(
     val extTrack = remember(state.title, state.artist) { com.music.spotui.extensions.Extensions.currentTrack() }
     com.music.spotui.extensions.MirrorIndicator()
     com.music.spotui.extensions.ExtensionPlayerButtons(extTrack)
-    Spacer(Modifier.height(18.dp))
+    Spacer(Modifier.height(22.dp))
 }
 
 /**
@@ -1482,9 +1867,23 @@ private fun LandscapePlayer(
                                         modifier = Modifier.fillMaxSize(),
                                         requestBuilderTransform = { it.override(COVER_DECODE_PX) },
                                     )
+                                    val landscapeAlbumName = state.album.ifBlank { state.song?.album.orEmpty() }
+                                    val landscapeSquareMotion = com.music.spotui.ui.components.rememberSquareAlbumMotion(
+                                        album = landscapeAlbumName,
+                                        artist = state.artist,
+                                        allowedExtra = !state.adPlaying && landscapeAlbumName.isNotBlank(),
+                                    )
+                                    if (landscapeSquareMotion != null && coverSwipe.overrideCoverUrl == null && coverSwipe.outgoingCoverUrl == null) {
+                                        com.music.spotui.ui.components.MotionVideo(
+                                            url = landscapeSquareMotion,
+                                            modifier = Modifier.fillMaxSize(),
+                                            active = PlayerSheet.open.value && state.playing && !state.buffering && !state.adPlaying,
+                                        )
+                                    }
                                     if (coverSwipe.overrideCoverUrl == null && coverSwipe.outgoingCoverUrl == null) {
                                         SongBlendCover(state.blend, Modifier.fillMaxSize()) { it.override(COVER_DECODE_PX) }
                                     }
+                                    Box(Modifier.fillMaxSize().border(0.5.dp, Color.White.copy(alpha = 0.14f), ArtCorner))
                                 }
                             }
                         }

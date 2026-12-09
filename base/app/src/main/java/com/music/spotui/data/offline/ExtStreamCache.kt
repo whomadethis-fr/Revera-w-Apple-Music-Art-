@@ -23,7 +23,18 @@ import com.music.spotui.extensions.ExtensionAudio
  */
 @OptIn(UnstableApi::class)
 object ExtStreamCache {
-    private fun key(uri: Uri) = key(uri.lastPathSegment.orEmpty())
+    private fun key(uri: Uri): String =
+        if (uri.scheme == ExtensionAudio.SCHEME) key(uri.lastPathSegment.orEmpty())
+        else "trk:$uri"
+
+    private fun shouldCache(uri: Uri): Boolean {
+        if (!com.music.spotui.data.AppStorage.cacheTracks) return false
+        return when (uri.scheme) {
+            ExtensionAudio.SCHEME -> true
+            "http", "https" -> !com.music.spotui.radio.RadioPlayer.isActive()
+            else -> false
+        }
+    }
 
     private fun cached(context: Context): CacheDataSource.Factory = CacheDataSource.Factory()
         .setCache(SongPlayer.mediaCache(context.applicationContext))
@@ -52,7 +63,7 @@ object ExtStreamCache {
         }
 
         override fun open(dataSpec: DataSpec): Long {
-            active = if (dataSpec.uri.scheme == ExtensionAudio.SCHEME)
+            active = if (shouldCache(dataSpec.uri))
                 (cache ?: cachedSource().also { c -> listeners.forEach(c::addTransferListener); cache = c })
             else plain
             val length = active.open(dataSpec)
@@ -114,6 +125,7 @@ object ExtStreamCache {
      * stops it. Off a metered network only (the caller checks).
      */
     fun cacheAhead(context: Context, uri: Uri, keepGoing: () -> Boolean) {
+        if (!com.music.spotui.data.AppStorage.cacheTracks) return
         if (uri.scheme != ExtensionAudio.SCHEME) return
         val cap = com.music.spotui.data.AppStorage.mediaCacheLimit() / 2
         val spec = DataSpec.Builder().setUri(uri).setLength(cap).build()

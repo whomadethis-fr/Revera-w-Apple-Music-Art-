@@ -56,6 +56,11 @@ object EqualizerPref {
     private var customPreamp by mutableStateOf(p.getFloat("preamp", 0f))
     var speed by mutableStateOf(p.getFloat("speed", 1f).coerceIn(0.5f, 2f))
         private set
+    var pitch by mutableStateOf(p.getFloat("pitch", 1f).coerceIn(0.5f, 2f))
+        private set
+    /** When true, speed and pitch are linked 1:1 (vinyl / tape style). */
+    var pitchSpeedSynced by mutableStateOf(p.getBoolean("pitch_speed_synced", true))
+        private set
     var skipSilence by mutableStateOf(p.getBoolean("skip_silence", false))
         private set
     var spatial by mutableStateOf(p.getBoolean("spatial", false))
@@ -110,9 +115,56 @@ object EqualizerPref {
     }
 
     fun setSpeed(c: Context, value: Float) {
-        speed = value.coerceIn(0.5f, 2f)
-        prefs(c).edit().putFloat("speed", speed).apply()
+        val clamped = value.coerceIn(0.5f, 2f)
+        speed = clamped
+        if (pitchSpeedSynced) pitch = clamped
+        prefs(c).edit().putFloat("speed", speed).putFloat("pitch", pitch).apply()
+        notifyPlaybackRateChanged()
+    }
+
+    fun setPitch(c: Context, value: Float) {
+        val clamped = value.coerceIn(0.5f, 2f)
+        pitch = clamped
+        if (pitchSpeedSynced) speed = clamped
+        prefs(c).edit().putFloat("speed", speed).putFloat("pitch", pitch).apply()
+        notifyPlaybackRateChanged()
+    }
+
+    fun setPitchSpeedSynced(c: Context, synced: Boolean) {
+        pitchSpeedSynced = synced
+        if (synced) pitch = speed
+        prefs(c).edit()
+            .putBoolean("pitch_speed_synced", synced)
+            .putFloat("pitch", pitch)
+            .apply()
+        notifyPlaybackRateChanged()
+    }
+
+    fun setSpeedAndPitch(c: Context, newSpeed: Float, newPitch: Float, synced: Boolean = pitchSpeedSynced) {
+        val s = newSpeed.coerceIn(0.5f, 2f)
+        val pt = if (synced) s else newPitch.coerceIn(0.5f, 2f)
+        speed = s
+        pitch = pt
+        pitchSpeedSynced = synced
+        prefs(c).edit()
+            .putFloat("speed", s)
+            .putFloat("pitch", pt)
+            .putBoolean("pitch_speed_synced", synced)
+            .apply()
+        notifyPlaybackRateChanged()
+    }
+
+    fun resetSpeedAndPitch(c: Context) {
+        speed = 1f
+        pitch = 1f
+        prefs(c).edit().putFloat("speed", 1f).putFloat("pitch", 1f).apply()
+        notifyPlaybackRateChanged()
+    }
+
+    private fun notifyPlaybackRateChanged() {
         com.music.spotui.di.LocalPlayer.applyPlayback()
+        com.music.spotui.soloist.SoloistAudio.applyPlaybackParams()
+        com.music.spotui.di.NativeAudio.applyPlaybackParams()
         // Spotify's page plays at 1× only: the listen sync stops off 1×, and starts again at 1×.
         com.music.spotui.di.AccountSync.listen.refresh()
     }

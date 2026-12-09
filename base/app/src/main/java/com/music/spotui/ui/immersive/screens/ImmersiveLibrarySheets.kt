@@ -30,6 +30,17 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
+import com.music.spotui.ui.immersive.sheets.ImmersivePopoverMenu
+import com.music.spotui.ui.immersive.sheets.ImmersivePopoverRow
+import com.music.spotui.ui.immersive.sheets.ImmersivePopoverSeparator
+import com.music.spotui.ui.immersive.sheets.LocalImmersivePopoverLight
+import com.music.spotui.ui.immersive.sheets.LocalPopoverDismiss
 import app.myspoti.engine.R
 import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.data.entity.AccountModel
@@ -50,117 +61,97 @@ internal fun libraryOrderLabel(sort: LibraryOrder.Sort): Int = when (sort) {
 }
 
 /** "Sort by": custom order (moved by hand), recents, alphabetical or by creator, and a reset. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ImmersiveLibrarySortSheet(onDismiss: () -> Unit) {
-    ImmersiveGlassSheet(onDismiss) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 16.dp)) {
-            Text(
-                text = stringResource(R.string.filter_and_sort_sort_section_title),
-                style = Immersive.Title,
-                modifier = Modifier.padding(horizontal = Immersive.Gutter, vertical = 8.dp),
-            )
-            for (sort in LibraryOrder.Sort.entries) {
-                val selected = LibraryOrder.sort == sort
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(role = Role.Button) { LibraryOrder.choose(sort); onDismiss() }
-                        .padding(horizontal = Immersive.Gutter, vertical = 14.dp),
-                ) {
-                    Text(
-                        text = stringResource(libraryOrderLabel(sort)),
-                        style = Immersive.Body.copy(color = if (selected) Immersive.Accent else Immersive.Text),
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (selected) {
-                        Icon(Icons.Rounded.Check, contentDescription = null, tint = Immersive.Accent, modifier = Modifier.size(20.dp))
-                    }
-                }
+    ImmersivePopoverMenu(onDismiss = onDismiss, anchorTop = true) {
+        val closePopover = LocalPopoverDismiss.current
+        val headerColor = if (LocalImmersivePopoverLight.current) Color(0xFF111114).copy(alpha = 0.56f) else Color.White.copy(alpha = 0.56f)
+        Text(
+            text = stringResource(R.string.filter_and_sort_sort_section_title),
+            style = Immersive.Caption.copy(color = headerColor),
+            modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
+        )
+        for (sort in LibraryOrder.Sort.entries) {
+            val selected = LibraryOrder.sort == sort
+            ImmersivePopoverRow(
+                icon = if (selected) Icons.Rounded.Check else null,
+                label = stringResource(libraryOrderLabel(sort)),
+                tint = if (selected) Immersive.Accent else null,
+            ) {
+                LibraryOrder.choose(sort)
+                closePopover(onDismiss)
             }
-            Text(
-                text = stringResource(R.string.library_reorder_hint),
-                style = Immersive.Caption,
-                modifier = Modifier.padding(horizontal = Immersive.Gutter, vertical = 8.dp),
-            )
-            Text(
-                text = stringResource(R.string.immersive_screens_reset_order),
-                style = Immersive.BodyStrong,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Button) { LibraryOrder.reset(); onDismiss() }
-                    .padding(horizontal = Immersive.Gutter, vertical = 14.dp),
-            )
+        }
+        ImmersivePopoverSeparator()
+        ImmersivePopoverRow(
+            icon = Icons.Rounded.RestartAlt,
+            label = stringResource(R.string.immersive_screens_reset_order),
+            subtitle = stringResource(R.string.library_reorder_hint),
+        ) {
+            LibraryOrder.reset()
+            closePopover(onDismiss)
         }
     }
 }
 
 /** The account behind the avatar: who is signed in, the profile, settings and the account page. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ImmersiveAccountSheet(
     account: AccountModel,
     navController: NavController,
     onDismiss: () -> Unit,
 ) {
-    ImmersiveGlassSheet(onDismiss, rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(modifier = Modifier.navigationBarsPadding()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(Immersive.Gutter, 4.dp, Immersive.Gutter, 16.dp),
-            ) {
-                AvatarDisc(
-                    url = account.imageUrl,
-                    initial = account.name.trim().firstOrNull()?.uppercase() ?: "•",
-                    contentDescription = stringResource(R.string.account_title),
-                    onClick = null,
-                    size = 56.dp,
+    ImmersivePopoverMenu(onDismiss = onDismiss, coverUrl = account.imageUrl, anchorTop = true) {
+        val closePopover = LocalPopoverDismiss.current
+        val primaryInk = if (LocalImmersivePopoverLight.current) Color(0xFF111114) else Color.White
+        val secondaryInk = primaryInk.copy(alpha = 0.62f)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(16.dp, 10.dp, 16.dp, 6.dp),
+        ) {
+            AvatarDisc(
+                url = account.imageUrl,
+                initial = account.name.trim().firstOrNull()?.uppercase() ?: "•",
+                contentDescription = stringResource(R.string.account_title),
+                onClick = null,
+                size = 44.dp,
+            )
+            Column(Modifier.padding(start = 12.dp)) {
+                Text(
+                    text = account.name.ifBlank { stringResource(R.string.immersive_screens_account) },
+                    style = Immersive.Headline.copy(fontSize = 16.sp, color = primaryInk),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Column(Modifier.padding(start = 14.dp)) {
-                    Text(
-                        text = account.name.ifBlank { stringResource(R.string.immersive_screens_account) },
-                        style = Immersive.Headline,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (account.email.isNotBlank()) {
-                        Text(account.email, style = Immersive.Subhead, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (account.plan.isNotBlank()) {
-                        Text(account.plan, style = Immersive.Caption.copy(color = Immersive.Accent))
-                    }
+                if (account.email.isNotBlank()) {
+                    Text(account.email, style = Immersive.Caption.copy(color = secondaryInk), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (account.plan.isNotBlank()) {
+                    Text(account.plan, style = Immersive.Caption.copy(color = Immersive.Accent))
                 }
             }
-            HorizontalDivider(color = Immersive.Separator)
-            ProfileCache.id?.let { myId ->
-                AccountRow(stringResource(R.string.view_profile)) {
+        }
+        ImmersivePopoverSeparator()
+        ProfileCache.id?.let { myId ->
+            ImmersivePopoverRow(Icons.Rounded.Person, stringResource(R.string.view_profile)) {
+                closePopover {
                     onDismiss()
                     navController.navigate(profileRoute(myId, account.name))
                 }
             }
-            AccountRow(stringResource(R.string.settings_title)) {
+        }
+        ImmersivePopoverRow(Icons.Rounded.Settings, stringResource(R.string.settings_title)) {
+            closePopover {
                 onDismiss()
                 navController.navigate(Routes.Settings.route)
             }
-            AccountRow(stringResource(R.string.immersive_screens_account_page) + "  ↗") {
+        }
+        ImmersivePopoverRow(Icons.Rounded.OpenInNew, stringResource(R.string.immersive_screens_account_page)) {
+            closePopover {
                 onDismiss()
                 AccountBrowser.open(Graph.app, AccountBrowser.ACCOUNT_URL)
             }
-            HorizontalDivider(color = Immersive.Separator)
-            Spacer(Modifier.height(8.dp))
         }
     }
 }
 
-@Composable
-private fun AccountRow(label: String, onClick: () -> Unit) {
-    Text(
-        text = label,
-        style = Immersive.Body,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(Immersive.Gutter, 16.dp),
-    )
-}
