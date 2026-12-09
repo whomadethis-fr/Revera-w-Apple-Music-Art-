@@ -17,7 +17,11 @@ import androidx.compose.material.icons.rounded.Abc
 import androidx.compose.material.icons.rounded.Translate
 import com.music.spotui.ui.components.secondaryClick
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
@@ -26,6 +30,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -190,185 +199,218 @@ fun ImmersiveLyricsPanel(
     val heldKey = androidx.compose.runtime.remember { arrayOf(liveKey) }
     if (!hold) heldKey[0] = liveKey
     val trackKey = if (hold) heldKey[0] else liveKey
-    val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
-    val soloistActive = !com.music.spotui.di.LocalPlayer.active.value &&
-        SongPlayer.activeDevice.value == null &&
-        soloistState.running && soloistState.loggedIn &&
-        (soloistState.active || soloistState.playing)
     val lyricsOffsetMs by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsState()
-    LaunchedEffect(soloistActive) {
-        if (soloistActive) com.music.spotui.soloist.SoloistEngine.loadLyricsOffset(context)
+    var showLyricsOffsetSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        com.music.spotui.soloist.SoloistEngine.loadLyricsOffset(context)
     }
-    var showSyncBar by remember { mutableStateOf(false) }
+    if (showLyricsOffsetSheet) {
+        com.music.spotui.ui.components.SoloistLyricsSyncSheet(
+            onDismiss = { showLyricsOffsetSheet = false },
+        )
+    }
     DisposableEffect(hold, blend) {
         lyricsPosition = if (hold && blend != null) ({ blend.positionMs().coerceAtLeast(0L) }) else ({ com.music.spotui.soloist.SoloistEngine.adjustLyricsPosition(SongPlayer.getCurrentPosition()) })
         onDispose { lyricsPosition = { com.music.spotui.soloist.SoloistEngine.adjustLyricsPosition(SongPlayer.getCurrentPosition()) } }
     }
     val selecting by vm.selecting.collectAsState()
     val picked by vm.picked.collectAsState()
+    val reduceMotion = rememberReduceMotion()
     // Back and closing the panel end the picking before anything else.
     androidx.activity.compose.BackHandler(enabled = selecting) { vm.stopSelecting() }
     DisposableEffect(vm) { onDispose { vm.stopSelecting() } }
 
-    when (val current = state) {
-        is LyricsViewModel.State.Loading -> LyricsSkeleton(
-            modifier.padding(contentPadding).padding(horizontal = Immersive.Gutter),
-        )
-        is LyricsViewModel.State.NotFound -> Box(
-            modifier.padding(contentPadding).padding(horizontal = Immersive.Gutter),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = stringResource(R.string.immersive_lyrics_none),
-                style = Immersive.Headline,
-                color = Immersive.TextSecondary,
+    AnimatedContent(
+        targetState = state,
+        modifier = modifier,
+        contentKey = {
+            when (it) {
+                is LyricsViewModel.State.Loading -> "loading"
+                is LyricsViewModel.State.NotFound -> "none"
+                is LyricsViewModel.State.Loaded -> "loaded:$trackKey"
+            }
+        },
+        transitionSpec = {
+            if (reduceMotion) {
+                EnterTransition.None.togetherWith(ExitTransition.None)
+            } else if (targetState is LyricsViewModel.State.Loaded && initialState !is LyricsViewModel.State.Loaded) {
+                // Instant, silky upward glide & fade-in when switching from a no-lyric song to lyrics.
+                (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                    slideInVertically(tween(280, easing = FastOutSlowInEasing)) { (it * 0.08f).toInt().coerceAtLeast(36) })
+                    .togetherWith(
+                        fadeOut(tween(90, easing = FastOutSlowInEasing)) +
+                            slideOutVertically(tween(120, easing = FastOutSlowInEasing)) { -(it * 0.04f).toInt() },
+                    )
+            } else if (targetState is LyricsViewModel.State.Loaded) {
+                (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                    slideInVertically(tween(240, easing = FastOutSlowInEasing)) { (it * 0.05f).toInt() })
+                    .togetherWith(fadeOut(tween(140, easing = FastOutSlowInEasing)))
+            } else {
+                fadeIn(tween(160, easing = FastOutSlowInEasing))
+                    .togetherWith(fadeOut(tween(130, easing = FastOutSlowInEasing)))
+            }
+        },
+        label = "immersiveLyricsStateSwap",
+    ) { current ->
+        when (current) {
+            is LyricsViewModel.State.Loading -> LyricsSkeleton(
+                Modifier.fillMaxSize().padding(contentPadding).padding(horizontal = Immersive.Gutter),
             )
-        }
-        is LyricsViewModel.State.Loaded -> {
-            // A new track starts the list over: its scroll position and handover state belong to
-            // the lines they were made for.
-            key(trackKey) {
-                Box(modifier) {
-                    val target = com.music.spotui.ui.components.readerLanguage()
-                    val canRomanize = current.lyrics.hasRomanization
-                    val canTranslate = !LyricsViewModel.sameLanguage(current.sourceLanguage, target)
-                    val showTranslateButton = com.music.spotui.data.preferences.LyricsTranslateButtonPref.on && (canTranslate || current.showTranslation)
-                    val controlsVisible = !selecting
-                    // Other lyrics for the same song (the line-timed ones shown first, then the
-                    // word-timed ones): each has its own list, opened on the line being sung, and the
-                    // new one fades in over the old. Reported: the lines jumped when the words came,
-                    // the new list starting at its top for a frame before it found its line.
-                    androidx.compose.animation.Crossfade(
-                        targetState = current.lyrics, animationSpec = tween(LYRICS_SWAP_MS), label = "lyricsSwap",
-                        modifier = Modifier.fillMaxSize(),
-                    ) { shown ->
-                        val live = shown === current.lyrics
-                        // The translation the song options sheet turned on, line for line with the source's.
-                        LyricsList(
-                            shown, trackKey,
-                            Modifier.fillMaxSize(),
-                            contentPadding, vm,
-                            translations = current.translations.takeIf { live && current.showTranslation },
-                            romanizing = LyricsRomanizationPref.on && shown.hasRomanization,
-                            karaokeMode = false,
-                        )
-                    }
-                    // Expand the panel, romanization, and translation controls.
-                    if (controlsVisible) {
+            is LyricsViewModel.State.NotFound -> Box(
+                Modifier.fillMaxSize().padding(contentPadding).padding(horizontal = Immersive.Gutter),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.immersive_lyrics_none),
+                    style = Immersive.Headline,
+                    color = Color.White.copy(alpha = 0.62f),
+                )
+            }
+            is LyricsViewModel.State.Loaded -> {
+                // A new track starts the list over: its scroll position and handover state belong to
+                // the lines they were made for.
+                key(trackKey) {
+                    Box(Modifier.fillMaxSize()) {
+                        val target = com.music.spotui.ui.components.readerLanguage()
+                        val canRomanize = current.lyrics.hasRomanization
+                        val canTranslate = !LyricsViewModel.sameLanguage(current.sourceLanguage, target)
+                        val showTranslateButton = com.music.spotui.data.preferences.LyricsTranslateButtonPref.on && (canTranslate || current.showTranslation)
+                        val controlsVisible = !selecting
                         val layoutDirection = LocalLayoutDirection.current
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(
-                                    top = contentPadding.calculateTopPadding(),
-                                    end = Immersive.Gutter + contentPadding.calculateEndPadding(layoutDirection),
-                                ),
-                        ) {
-                            if (onExpand != null) LyricsToggle(
-                                icon = Icons.Rounded.OpenInFull,
-                                description = stringResource(R.string.lyrics_fullscreen),
-                                on = false,
-                                onClick = onExpand,
-                            )
-                            if (canRomanize) LyricsToggle(
-                                icon = Icons.Rounded.Abc,
-                                description = stringResource(R.string.lyrics_romanize),
-                                on = LyricsRomanizationPref.on,
-                                onClick = { LyricsRomanizationPref.set(context, !LyricsRomanizationPref.on) },
-                            )
-                            if (showTranslateButton) LyricsToggle(
-                                icon = Icons.Rounded.Translate,
-                                description = stringResource(if (current.showTranslation) R.string.lyrics_hide_translation else R.string.lyrics_fullscreen_chip_label_translate),
-                                on = current.showTranslation,
-                                loading = current.translating && current.translationRequested,
-                                onClick = { vm.toggleTranslation(target) },
-                            )
-                            if (soloistActive) LyricsToggle(
-                                icon = Icons.Rounded.Tune,
-                                description = "Lyrics sync",
-                                on = showSyncBar || lyricsOffsetMs != 0L,
-                                onClick = { showSyncBar = !showSyncBar },
+                        val listPadding = PaddingValues(
+                            start = contentPadding.calculateStartPadding(layoutDirection),
+                            top = contentPadding.calculateTopPadding(),
+                            end = contentPadding.calculateEndPadding(layoutDirection),
+                            bottom = contentPadding.calculateBottomPadding() + if (controlsVisible) 52.dp else 0.dp,
+                        )
+                        // Other lyrics for the same song (the line-timed ones shown first, then the
+                        // word-timed ones): each has its own list, opened on the line being sung, and the
+                        // new one fades in over the old.
+                        androidx.compose.animation.Crossfade(
+                            targetState = current.lyrics, animationSpec = tween(LYRICS_SWAP_MS), label = "lyricsSwap",
+                            modifier = Modifier.fillMaxSize(),
+                        ) { shown ->
+                            val live = shown === current.lyrics
+                            // The translation the song options sheet turned on, line for line with the source's.
+                            LyricsList(
+                                shown, trackKey,
+                                Modifier.fillMaxSize(),
+                                listPadding, vm,
+                                translations = current.translations.takeIf { live && current.showTranslation },
+                                romanizing = LyricsRomanizationPref.on && shown.hasRomanization,
+                                karaokeMode = false,
                             )
                         }
+                        // Subtle one-time Soloist lyrics sync warning: appears once, non-clickable, fades away automatically.
+                        val soloistActiveNow = SongPlayer.isUsingSoloistNow()
+                        var showSoloistNotice by remember { mutableStateOf(false) }
+                        LaunchedEffect(soloistActiveNow) {
+                            if (soloistActiveNow) {
+                                val prefs = context.getSharedPreferences("revera_prefs", android.content.Context.MODE_PRIVATE)
+                                if (!prefs.getBoolean("soloist_lyrics_notice_shown", false)) {
+                                    prefs.edit().putBoolean("soloist_lyrics_notice_shown", true).apply()
+                                    showSoloistNotice = true
+                                    kotlinx.coroutines.delay(4200L)
+                                    showSoloistNotice = false
+                                }
+                            } else {
+                                showSoloistNotice = false
+                            }
+                        }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showSoloistNotice,
+                            enter = fadeIn(tween(350)),
+                            exit = fadeOut(tween(700)),
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(
+                                    bottom = contentPadding.calculateBottomPadding() + 8.dp,
+                                    start = Immersive.Gutter + contentPadding.calculateStartPadding(layoutDirection),
+                                    end = 152.dp,
+                                ),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.Black.copy(alpha = 0.28f))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = "Soloist active · lyrics may drift out of sync",
+                                    style = Immersive.Caption.copy(
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        fontSize = 11.sp,
+                                        lineHeight = 14.sp,
+                                    ),
+                                    maxLines = 2,
+                                )
+                            }
+                        }
+                        // Lyric offset, translation, romanization, and Full Screen Lyrics controls placed cleanly at the bottom.
+                        if (controlsVisible) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(
+                                        bottom = contentPadding.calculateBottomPadding() + 6.dp,
+                                        end = Immersive.Gutter + contentPadding.calculateEndPadding(layoutDirection),
+                                    )
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.24f))
+                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                            ) {
+                                LyricsToggle(
+                                    icon = Icons.Rounded.Tune,
+                                    description = "Lyrics sync offset",
+                                    on = lyricsOffsetMs != com.music.spotui.soloist.SoloistEngine.DEFAULT_LYRICS_OFFSET_MS,
+                                    onClick = {
+                                        com.music.spotui.di.Haptics.light()
+                                        showLyricsOffsetSheet = true
+                                    },
+                                )
+                                if (canRomanize) LyricsToggle(
+                                    icon = Icons.Rounded.Abc,
+                                    description = stringResource(R.string.lyrics_romanize),
+                                    on = LyricsRomanizationPref.on,
+                                    onClick = {
+                                        val next = !LyricsRomanizationPref.on
+                                        com.music.spotui.di.Haptics.toggle(next)
+                                        LyricsRomanizationPref.set(context, next)
+                                    },
+                                )
+                                if (showTranslateButton) LyricsToggle(
+                                    icon = Icons.Rounded.Translate,
+                                    description = stringResource(if (current.showTranslation) R.string.lyrics_hide_translation else R.string.lyrics_fullscreen_chip_label_translate),
+                                    on = current.showTranslation,
+                                    loading = current.translating && current.translationRequested,
+                                    onClick = {
+                                        com.music.spotui.di.Haptics.toggle(!current.showTranslation)
+                                        vm.toggleTranslation(target)
+                                    },
+                                )
+                                if (onExpand != null) LyricsToggle(
+                                    icon = Icons.Rounded.OpenInFull,
+                                    description = stringResource(R.string.lyrics_fullscreen),
+                                    on = false,
+                                    onClick = {
+                                        com.music.spotui.di.Haptics.light()
+                                        onExpand()
+                                    },
+                                )
+                            }
+                        }
+                        if (selecting) ShareBar(
+                            canShare = picked != null,
+                            onCancel = { vm.stopSelecting() },
+                            onShare = { picked?.let { shareLyricLines(context, current.lyrics, it, title, artist); vm.stopSelecting() } },
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(contentPadding).padding(horizontal = Immersive.Gutter),
+                        )
                     }
-                    if (selecting) ShareBar(
-                        canShare = picked != null,
-                        onCancel = { vm.stopSelecting() },
-                        onShare = { picked?.let { shareLyricLines(context, current.lyrics, it, title, artist); vm.stopSelecting() } },
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(contentPadding).padding(horizontal = Immersive.Gutter),
-                    )
-                    if (soloistActive && showSyncBar && !selecting) LyricsSyncBar(
-                        offsetMs = lyricsOffsetMs,
-                        onOffsetChange = { ms -> com.music.spotui.soloist.SoloistEngine.setLyricsOffsetMs(context, ms) },
-                        onReset = {
-                            com.music.spotui.di.Haptics.light()
-                            com.music.spotui.soloist.SoloistEngine.setLyricsOffsetMs(context, 0L)
-                        },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(contentPadding)
-                            .padding(horizontal = Immersive.Gutter, vertical = 6.dp),
-                    )
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun LyricsSyncBar(
-    offsetMs: Long,
-    onOffsetChange: (Long) -> Unit,
-    onReset: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color(0xD8141418))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Lyrics sync · ${com.music.spotui.soloist.SoloistEngine.formatLyricsOffset(offsetMs)}",
-                style = Immersive.Caption,
-                color = Color.White.copy(alpha = 0.92f),
-            )
-            if (offsetMs != 0L) {
-                Text(
-                    text = "Reset",
-                    style = Immersive.Caption,
-                    color = Color.White,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .clickable(onClick = onReset)
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-            }
-        }
-        Slider(
-            value = offsetMs.toFloat(),
-            onValueChange = { raw ->
-                val step = raw / 50f
-                val snapped = (if (step >= 0f) (step + 0.5f).toLong() else (step - 0.5f).toLong()) * 50L
-                if (snapped != offsetMs) onOffsetChange(snapped)
-            },
-            valueRange = com.music.spotui.soloist.SoloistEngine.LYRICS_OFFSET_MIN_MS.toFloat()..
-                com.music.spotui.soloist.SoloistEngine.LYRICS_OFFSET_MAX_MS.toFloat(),
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = Color.White,
-                inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-            ),
-            modifier = Modifier.fillMaxWidth().height(28.dp),
-        )
     }
 }
 
@@ -955,8 +997,11 @@ private fun PanelRow(
             enabled = synced || onHold != null || onPick != null, interactionSource = interaction, indication = null,
             onLongClick = onHold,
             onClick = {
-                if (onPick != null) onPick()
-                else if (synced) {
+                if (onPick != null) {
+                    com.music.spotui.di.Haptics.light()
+                    onPick()
+                } else if (synced) {
+                    com.music.spotui.di.Haptics.lyricTap()
                     val room = with(density) { GLOW_ROOM.roundToPx() }
                     val laid = measureNoteLine(noteMeasurer, row.text, lineStyle, pressWidth, room)
                     onSeek(tapTime(row.swept, laid, pressAt - Offset(room.toFloat(), room.toFloat())))
@@ -986,10 +1031,7 @@ private fun PanelRow(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            // Under the words, smaller and dimmer, and they take the row's blur and brightness with
-            // them: the backing vocals, then the romanization, then the translation. The romanization
-            // in italics and the translation a little apart: one says how the line sounds, the other
-            // what it means.
+            // Under the words, smaller and subtly translucent (BitChord style), keeping crisp readability in Light & Dark Mode.
             val romanized = row.romanization.takeIf { romanizing }
             if (row.background != null) {
                 PanelBackground(
@@ -1002,7 +1044,7 @@ private fun PanelRow(
                 Text(
                     text = romanized,
                     style = secondaryStyle(ROMANIZATION_STYLE.copy(fontSize = ROMANIZATION_STYLE.fontSize * appearance.scale, lineHeight = ROMANIZATION_STYLE.lineHeight * appearance.scale), lane),
-                    color = Immersive.TextSecondary,
+                    color = Color.White.copy(alpha = if (isActive) 0.70f else 0.46f),
                     modifier = Modifier.fillMaxWidth().padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = if (translation != null) 10.dp else GLOW_ROOM),
                 )
             }
@@ -1010,7 +1052,7 @@ private fun PanelRow(
                 Text(
                     text = translation,
                     style = secondaryStyle(TRANSLATION_STYLE.copy(fontSize = TRANSLATION_STYLE.fontSize * appearance.scale, lineHeight = TRANSLATION_STYLE.lineHeight * appearance.scale), lane),
-                    color = Immersive.TextSecondary,
+                    color = Color.White.copy(alpha = if (isActive) 0.74f else 0.48f),
                     modifier = Modifier.fillMaxWidth().padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = GLOW_ROOM),
                 )
             }
@@ -1211,7 +1253,9 @@ private fun PanelVoice(
     // handover rather than cut, so a line warms as it is reached and cools as it is left.
     // Lyrics with no timing have no line being sung, and stay white throughout.
     val color by animateColorAsState(
-        targetValue = com.music.spotui.ui.components.rememberLyricsAppearance().color(if (isActive || !synced) Color.White else Immersive.TextSecondary.copy(alpha = 0.85f)),
+        targetValue = com.music.spotui.ui.components.rememberLyricsAppearance().color(
+            if (isActive || !synced) Color.White.copy(alpha = 0.96f) else Color.White.copy(alpha = 0.44f),
+        ),
         label = "lyricLineColor",
     )
     if (row.isWordSynced && synced) {
@@ -1269,7 +1313,9 @@ private fun PanelBackground(
     modifier: Modifier = Modifier,
 ) {
     val color by animateColorAsState(
-        targetValue = com.music.spotui.ui.components.rememberLyricsAppearance().color(if (isActive || !synced) Color.White else Immersive.TextSecondary.copy(alpha = 0.85f)),
+        targetValue = com.music.spotui.ui.components.rememberLyricsAppearance().color(
+            if (isActive || !synced) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.42f),
+        ),
         label = "lyricBackgroundColor",
     )
     val dimmer = modifier.graphicsLayer { alpha = BACKGROUND_ALPHA }

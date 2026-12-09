@@ -45,6 +45,7 @@ import com.music.spotui.ui.immersive.shell.backdrop.backdrops.layerBackdrop
 import com.music.spotui.ui.immersive.shell.backdrop.backdrops.rememberLayerBackdrop
 import com.music.spotui.ui.navigation.LocalPageSettled
 import com.music.spotui.ui.navigation.PlayerSheet
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -60,7 +61,7 @@ private const val FLING_VELOCITY = 1_000f
 private fun flightSpec(reduce: Boolean) = if (reduce) {
     snap<Float>()
 } else {
-    spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 220f, visibilityThreshold = 4f)
+    spring<Float>(dampingRatio = 0.90f, stiffness = 240f, visibilityThreshold = 1.5f)
 }
 
 /**
@@ -151,7 +152,7 @@ fun ImmersivePlayerOverlay(navController: NavController) {
             PlayerSheet.dismissProgress = 1f
             return@LaunchedEffect
         }
-        snapshotFlow { dismissProgressProvider() }.collect { p ->
+        snapshotFlow { dismissProgressProvider() }.distinctUntilChanged().collect { p ->
             PlayerSheet.dismissProgress = p
         }
     }

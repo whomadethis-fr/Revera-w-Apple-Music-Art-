@@ -223,6 +223,7 @@ internal object NerdStats {
             AudioRoute.Kind.USB_DAC -> R.string.nerd_output_usb
             AudioRoute.Kind.BLUETOOTH -> R.string.nerd_output_bluetooth
             AudioRoute.Kind.WIRED -> R.string.nerd_output_wired
+            AudioRoute.Kind.CAR -> R.string.nerd_output_bluetooth
             AudioRoute.Kind.SPEAKER -> R.string.nerd_output_speaker
         }
         val device = usb.takeIf { route.kind == AudioRoute.Kind.USB_DAC }

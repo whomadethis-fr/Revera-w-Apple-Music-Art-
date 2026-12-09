@@ -176,9 +176,7 @@ fun ImmersiveSearchScreen(navController: NavController) {
 
     val title = stringResource(R.string.navigationbar_musicappitems_search_title)
     val playSong: (SongsModel) -> Unit = { song ->
-        // A radio from the tapped track (queue = this song + recommendations), not the list.
-        vm.startRadioFromSong(song)
-        SongPlayer.playSong(song.url, context, songs = listOf(song), alone = true)
+        vm.playFromSearch(song, text, data, context)
     }
 
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().background(Immersive.PageFill)) {
@@ -187,6 +185,7 @@ fun ImmersiveSearchScreen(navController: NavController) {
             minOf(maxWidth, com.music.spotui.ui.components.WindowSize.MaxPageWidth), 2, 220.dp)
         LazyColumn(
             state = listState,
+            flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
             contentPadding = PaddingValues(bottom = Immersive.BottomChrome),
             // The field and the results capped at a readable width, centred, on wide windows
             // (they ran 1800 dp long).
@@ -464,11 +463,12 @@ private fun LazyListScope.searchResults(
     val podcasts = Features.PODCASTS && (top || filter == SearchFilter.Podcasts)
     val shows = if (podcasts) data.shows else emptyList()
     val episodes = if (podcasts) data.episodes else emptyList()
+    val lyricMatches = if (top || filter == SearchFilter.Songs) data.lyricMatches else emptyList()
     val sectioned = top
     val previewLimit = 5
 
     if (filter != SearchFilter.Profiles &&
-        songs.isEmpty() && artists.isEmpty() && albums.isEmpty() && playlists.isEmpty() && shows.isEmpty() && episodes.isEmpty()
+        songs.isEmpty() && artists.isEmpty() && albums.isEmpty() && playlists.isEmpty() && shows.isEmpty() && episodes.isEmpty() && lyricMatches.isEmpty()
     ) {
         when {
             loading -> immersiveSongListSkeleton(keyPrefix = "skeleton:search")
@@ -584,6 +584,35 @@ private fun LazyListScope.searchResults(
         emitSongs()
         emitAlbums()
         emitArtists()
+    }
+
+    // Relevant lyric matches (capped at 3) surfaced cleanly without overwhelming primary results.
+    if (lyricMatches.isNotEmpty()) {
+        section(
+            id = "lyrics",
+            titled = true,
+            title = { "Lyrics" },
+            count = lyricMatches.size,
+        ) { range ->
+            items(range.count(), key = { "lyric:${lyricMatches[range.first + it].song.spotifyTrackId}:${range.first + it}" }) { n ->
+                val hit = lyricMatches[range.first + n]
+                val song = hit.song
+                ImmersiveSwipeToQueue(song) {
+                    ImmersiveListRow(
+                        title = song.title,
+                        subtitle = "“${hit.snippet}” · ${song.singer}",
+                        imageUrl = song.coverUri,
+                        round = false,
+                        playing = song.id == currentSongId && playing,
+                        onClick = { onSong(song) },
+                        trailing = {
+                            ImmersiveMoreButton(onClick = { onSongMore(song) }, tint = Immersive.TextSecondary)
+                        },
+                    )
+                }
+                if (n < range.count() - 1) RowDivider()
+            }
+        }
     }
 
     val shownPlaylists = if (sectioned) playlists.take(previewLimit) else playlists

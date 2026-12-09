@@ -294,18 +294,128 @@ object AppleArtworkPref {
 }
 
 /**
- * "Full-screen motion album covers" (on by default): when off, animated Apple Music album covers
- * are not shown full-screen on Now Playing or Album pages, keeping standard framed album sleeves
- * while preserving artist logos, portraits, and editorial bios.
+ * Unified artwork & motion style for Now Playing and Album views.
+ * Cleanly separates Square-style motion effects from full-cover artwork geometry so users can
+ * pick a clear visual mode from a single menu instead of juggling overlapping toggles.
  */
-object FullscreenMotionCoverPref {
-    private const val KEY = "fullscreen_motion_covers_enabled"
-    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+enum class ArtworkDisplayMode(
+    val id: String,
+    val title: String,
+    val summary: String,
+    val fullCoverArtwork: Boolean,
+    val squareMotionEnabled: Boolean,
+    val tallMotionEnabled: Boolean,
+) {
+    SQUARE_MOTION(
+        id = "square_motion",
+        title = "Square Motion",
+        summary = "Framed sleeve with animated 1:1 square artwork, subtle depth motion, and blurred album backdrop",
+        fullCoverArtwork = false,
+        squareMotionEnabled = true,
+        tallMotionEnabled = false,
+    ),
+    FULL_COVER_MOTION(
+        id = "full_cover_motion",
+        title = "Full-Screen Motion",
+        summary = "Edge-to-edge full-cover artwork with animated motion covers when available",
+        fullCoverArtwork = true,
+        squareMotionEnabled = true,
+        tallMotionEnabled = true,
+    ),
+    FULL_COVER_STILL(
+        id = "full_cover_still",
+        title = "Full-Screen Cover",
+        summary = "Clean edge-to-edge still album artwork with Spotify Canvas support",
+        fullCoverArtwork = true,
+        squareMotionEnabled = false,
+        tallMotionEnabled = false,
+    ),
+    FRAMED_CLASSIC(
+        id = "framed_classic",
+        title = "Framed Classic",
+        summary = "Standard framed album sleeve with Spotify Canvas when available",
+        fullCoverArtwork = false,
+        squareMotionEnabled = false,
+        tallMotionEnabled = false,
+    );
+
+    companion object {
+        fun fromId(id: String?): ArtworkDisplayMode? = entries.firstOrNull { it.id == id }
+    }
+}
+
+object ArtworkDisplayPref {
+    private const val KEY = "artwork_display_mode_v1"
+    private val store get() = prefs(com.music.spotui.di.Graph.app)
+
+    private fun resolveInitial(): ArtworkDisplayMode {
+        ArtworkDisplayMode.fromId(store.getString(KEY, null))?.let { return it }
+        val legacyFullCover = store.getBoolean("immersive_player_cover_fullscreen_v2", true)
+        val legacyFullMotion = store.getBoolean("fullscreen_motion_covers_enabled", true)
+        val legacySquare = store.getBoolean("prefer_square_motion_before_canvas", true)
+        return when {
+            legacyFullCover && legacyFullMotion -> ArtworkDisplayMode.FULL_COVER_MOTION
+            legacyFullCover -> ArtworkDisplayMode.FULL_COVER_STILL
+            legacySquare -> ArtworkDisplayMode.SQUARE_MOTION
+            else -> ArtworkDisplayMode.FRAMED_CLASSIC
+        }
+    }
+
+    var mode by androidx.compose.runtime.mutableStateOf(resolveInitial())
         private set
 
+    /** Whether Now Playing uses edge-to-edge full-cover artwork framing. */
+    val fullCoverArtwork: Boolean get() = mode.fullCoverArtwork
+
+    /** Whether Square-style 1:1 animated covers & motion presentation are enabled (independent of full-cover). */
+    val squareMotionEnabled: Boolean get() = mode.squareMotionEnabled
+
+    /** Whether tall full-bleed motion artwork is allowed in full-cover modes. */
+    val tallMotionEnabled: Boolean get() = mode.tallMotionEnabled
+
+    fun set(c: Context, value: ArtworkDisplayMode) {
+        mode = value
+        prefs(c).edit().putString(KEY, value.id).apply()
+        ImmersivePlayerCoverPref.syncFromMode(c, value.fullCoverArtwork)
+    }
+}
+
+/**
+ * Compatibility facade backed by [ArtworkDisplayPref] so all screens consistently respect the
+ * unified Artwork & Motion mode without a separate "Full-screen motion cover" toggle.
+ */
+object FullscreenMotionCoverPref {
+    val on: Boolean get() = ArtworkDisplayPref.tallMotionEnabled
+
+    val effectiveFullscreen: Boolean
+        get() = ArtworkDisplayPref.tallMotionEnabled &&
+            (LookPref.look != Look.IMMERSIVE || ArtworkDisplayPref.fullCoverArtwork)
+
     fun set(c: Context, value: Boolean) {
-        on = value
-        prefs(c).edit().putBoolean(KEY, value).apply()
+        val next = when {
+            value && ArtworkDisplayPref.fullCoverArtwork -> ArtworkDisplayMode.FULL_COVER_MOTION
+            value -> ArtworkDisplayMode.SQUARE_MOTION
+            ArtworkDisplayPref.fullCoverArtwork -> ArtworkDisplayMode.FULL_COVER_STILL
+            else -> ArtworkDisplayMode.FRAMED_CLASSIC
+        }
+        ArtworkDisplayPref.set(c, next)
+    }
+}
+
+/**
+ * Compatibility facade backed by [ArtworkDisplayPref] for Square-style 1:1 motion preference.
+ */
+object SquareMotionBeforeCanvasPref {
+    val on: Boolean get() = ArtworkDisplayPref.squareMotionEnabled
+
+    fun set(c: Context, value: Boolean) {
+        val next = when {
+            value && ArtworkDisplayPref.fullCoverArtwork -> ArtworkDisplayMode.FULL_COVER_MOTION
+            value -> ArtworkDisplayMode.SQUARE_MOTION
+            ArtworkDisplayPref.fullCoverArtwork -> ArtworkDisplayMode.FULL_COVER_STILL
+            else -> ArtworkDisplayMode.FRAMED_CLASSIC
+        }
+        ArtworkDisplayPref.set(c, next)
     }
 }
 
@@ -746,14 +856,16 @@ object ImmersiveChromePref {
         private set
     var stats by androidx.compose.runtime.mutableStateOf(store.getBoolean("player_stats_shortcut", false))
         private set
-    var canvas by androidx.compose.runtime.mutableStateOf(store.getBoolean("player_canvas_focus", false))
-        private set
+
+    /** Built-in behavior: Canvas tap-to-focus / unobtrusive chrome is always available without a setting toggle. */
+    val canvas: Boolean get() = true
+
     fun handle(value: Boolean) { handle = value; store.edit().putBoolean("player_handle_visible", value).apply() }
     fun stats(value: Boolean) { stats = value; store.edit().putBoolean("player_stats_shortcut", value).apply() }
-    fun canvas(value: Boolean) { canvas = value; store.edit().putBoolean("player_canvas_focus", value).apply() }
+    fun canvas(@Suppress("UNUSED_PARAMETER") value: Boolean) {}
 }
 
-/** Contained cover size and the separate full-screen mode. Keeps the last chosen geometry. */
+/** Contained cover size and full-screen cover geometry synced with [ArtworkDisplayPref]. */
 object ImmersivePlayerCoverPref {
     private const val SIZE = "immersive_player_cover_scale"
     private const val FULLSCREEN = "immersive_player_cover_fullscreen_v2"
@@ -763,17 +875,23 @@ object ImmersivePlayerCoverPref {
         store.getFloat(SIZE, if (store.contains(LEGACY_SIZE)) PlayerCoverSizing.migrateSize(store.getFloat(LEGACY_SIZE, 0f)) else 1f).coerceIn(0f, 1f)
     )
         private set
-    var fullScreen by androidx.compose.runtime.mutableStateOf(
-        store.getBoolean(FULLSCREEN, if (store.contains(LEGACY_SIZE)) store.getFloat(LEGACY_SIZE, 0f) >= 1f
-            else store.getBoolean("immersive_player_fullscreen_cover", true))
-    )
-        private set
+    val fullScreen: Boolean
+        get() = ArtworkDisplayPref.fullCoverArtwork
+
+    internal fun syncFromMode(c: Context, full: Boolean) {
+        prefs(c).edit().putBoolean(FULLSCREEN, full).apply()
+    }
 
     fun previewSize(value: Float) { size = value.coerceIn(0f, 1f) }
     fun saveSize(c: Context) { prefs(c).edit().putFloat(SIZE, size).apply() }
     fun setFullScreen(c: Context, value: Boolean) {
-        fullScreen = value
-        prefs(c).edit().putBoolean(FULLSCREEN, value).apply()
+        val next = when {
+            value && ArtworkDisplayPref.squareMotionEnabled -> ArtworkDisplayMode.FULL_COVER_MOTION
+            value -> ArtworkDisplayMode.FULL_COVER_STILL
+            ArtworkDisplayPref.squareMotionEnabled -> ArtworkDisplayMode.SQUARE_MOTION
+            else -> ArtworkDisplayMode.FRAMED_CLASSIC
+        }
+        ArtworkDisplayPref.set(c, next)
     }
 }
 

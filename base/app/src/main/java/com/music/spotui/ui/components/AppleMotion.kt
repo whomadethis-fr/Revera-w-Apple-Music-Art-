@@ -44,19 +44,49 @@ fun rememberArtistMotion(name: String): String? {
 
 @Composable
 fun rememberAlbumMotion(album: String, artist: String): String? {
-    val allowed = motionAllowed() && com.music.spotui.data.preferences.FullscreenMotionCoverPref.on
+    val allowed = motionAllowed() && com.music.spotui.data.preferences.FullscreenMotionCoverPref.effectiveFullscreen
     return rememberMotionCover(album, artist, allowed).url.takeIf {
         allowed && com.music.spotui.data.preferences.AppleArtworkPref.on
     }
 }
 
-/** Square 1:1 animated cover URL used inside framed sleeves when full-screen motion covers are off. */
+/** Square 1:1 animated cover URL used inside framed sleeves and Now Playing mini header. */
 @Composable
-fun rememberSquareAlbumMotion(album: String, artist: String, allowedExtra: Boolean = true): String? {
+fun rememberSquareAlbumMotion(
+    album: String,
+    artist: String,
+    allowedExtra: Boolean = true,
+    allowWhenFullscreen: Boolean = false,
+): String? {
     val allowed = allowedExtra && motionAllowed() &&
         com.music.spotui.data.preferences.AppleArtworkPref.on &&
-        !com.music.spotui.data.preferences.FullscreenMotionCoverPref.on
+        com.music.spotui.data.preferences.ArtworkDisplayPref.squareMotionEnabled &&
+        (allowWhenFullscreen || !com.music.spotui.data.preferences.ArtworkDisplayPref.tallMotionEnabled)
     return rememberSquareMotionCover(album, artist, allowed).url.takeIf { allowed }
+}
+
+/**
+ * Pure resolution helper for full-screen Canvas / tall Apple Motion vs square Apple Music motion:
+ * - Full-screen motion mode: wait for tall Apple Motion, then tall Apple URL or Spotify Canvas.
+ * - Non-full-screen mode with [preferSquareBeforeCanvas]: wait for square Apple Motion; if found,
+ *   suppress Spotify Canvas (return null) so the square motion cover & blurred album backdrop show.
+ */
+fun resolvePlayerCanvasUrl(
+    show: Boolean,
+    tallAllowed: Boolean,
+    tallDone: Boolean,
+    tallUrl: String?,
+    preferSquareBeforeCanvas: Boolean,
+    squareDone: Boolean,
+    squareUrl: String?,
+    spotifyCanvas: String?,
+): String? {
+    if (!show) return null
+    if (tallAllowed) return if (!tallDone) null else (tallUrl ?: spotifyCanvas)
+    if (preferSquareBeforeCanvas) {
+        if (!squareDone || squareUrl != null) return null
+    }
+    return spotifyCanvas
 }
 
 /**

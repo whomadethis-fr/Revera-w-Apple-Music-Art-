@@ -20,8 +20,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -29,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
@@ -42,6 +46,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -81,6 +86,7 @@ import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.screens.installedRoute
 import com.music.spotui.ui.screens.shareDiagnosticReport
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /** Where the Immersive Settings are: the list of categories, one category, or a choice inside it. */
 internal enum class SettingsPage { Root, Playback, Sources, Lyrics, StreamingWifi, StreamingCell, Crossfade, Downloads, DownloadQuality, Storage, Data, Display, Look, Rotation, Language, LyricsLanguage, App, Accounts, Library, Wallpaper, Themes }
@@ -273,7 +279,7 @@ private fun SourcesPage(navController: NavController, back: () -> Unit) {
         // Where searches, albums and artists come from: the metadata providers, in their order.
         immersiveGroup("metadata", headerRes = R.string.metadata_title, footerRes = R.string.metadata_footer) {
             row {
-                com.music.spotui.ui.screens.MetadataOrderList(ImmersiveSourceLook, rowPadding = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                com.music.spotui.ui.screens.MetadataOrderList(immersiveSourceLook(), rowPadding = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
         }
         // The installed extensions that declare settings, each opening its page.
@@ -301,8 +307,10 @@ private fun SourcesPage(navController: NavController, back: () -> Unit) {
 
 // ---------------------------------------------------------------- Playback
 
-private val ImmersiveSourceLook = com.music.spotui.ui.screens.SourceLook(
-    Immersive.Text, Immersive.TextSecondary, Immersive.Accent, Immersive.BodyStrong, Immersive.Caption)
+@Composable
+private fun immersiveSourceLook() = com.music.spotui.ui.screens.SourceLook(
+    Immersive.Text, Immersive.TextSecondary, Immersive.Accent, Immersive.BodyStrong, Immersive.Caption,
+)
 
 /** The order a source action asks extensions in, as a card ([com.music.spotui.ui.screens.SourceOrderList]); nothing without any such extension. */
 private fun androidx.compose.foundation.lazy.LazyListScope.sourcesGroup(action: app.myspoti.extensions.Action, navController: NavController) {
@@ -312,7 +320,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.sourcesGroup(action: 
         headerRes = if (audio) R.string.sources_audio_title else R.string.sources_download_title,
         footerRes = if (audio) R.string.sources_audio_footer else R.string.sources_download_footer) {
         row {
-            com.music.spotui.ui.screens.SourceOrderList(action, withAccount = audio, look = ImmersiveSourceLook,
+            com.music.spotui.ui.screens.SourceOrderList(action, withAccount = audio, look = immersiveSourceLook(),
                 onOpen = { navController.navigate(com.music.spotui.ui.screens.installedRoute(it)) },
                 rowPadding = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         }
@@ -566,17 +574,38 @@ internal fun LyricsPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
     var wordSync by remember { mutableStateOf(com.music.spotui.data.preferences.isLyricsWordSync(ctx)) }
     var lyricsExtra by remember { mutableStateOf(com.music.spotui.data.preferences.isLyricsExtraSources(ctx)) }
     var showSourcesSheet by remember { mutableStateOf(false) }
+    var showOffsetSheet by remember { mutableStateOf(false) }
+    val lyricsOffsetMs by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        com.music.spotui.soloist.SoloistEngine.loadLyricsOffset(ctx)
+    }
     if (showSourcesSheet) {
         com.music.spotui.ui.components.LyricsSourcesSheet(onDismiss = { showSourcesSheet = false })
     }
+    if (showOffsetSheet) {
+        com.music.spotui.ui.components.SoloistLyricsSyncSheet(onDismiss = { showOffsetSheet = false })
+    }
     ImmersivePage(title = stringResource(R.string.settings_section_lyrics), onBack = back) {
-        immersiveGroup("lyrics_sources_tier", headerRes = R.string.lyrics_sources_tier_header) {
+        immersiveGroup(
+            "lyrics_sources_tier",
+            headerRes = R.string.lyrics_sources_tier_header,
+            footerRes = R.string.soloist_lyrics_disclaimer,
+        ) {
             row {
                 ImmersiveGroupRow(
                     title = stringResource(R.string.lyrics_sources_tier_title),
                     detail = com.music.spotui.data.preferences.LyricsSourceOrderPref.summaryTopThree(),
                     chevron = true,
                     onClick = { showSourcesSheet = true },
+                )
+            }
+            row {
+                ImmersiveGroupRow(
+                    title = "Lyrics sync offset",
+                    detail = "Fine-tune lyric timing ahead or behind the audio",
+                    value = com.music.spotui.soloist.SoloistEngine.formatLyricsOffset(lyricsOffsetMs),
+                    chevron = true,
+                    onClick = { showOffsetSheet = true },
                 )
             }
         }
@@ -948,27 +977,145 @@ internal fun StoragePage(back: () -> Unit) {
     val size = android.text.format.Formatter.formatShortFileSize(ctx, com.music.spotui.data.offline.OfflineStore.totalBytes())
     val opened = storage.mediaCacheMbOpen
     val labels = storage.MEDIA_CACHE_CHOICES.associateWith { com.music.spotui.ui.screens.cacheSizeLabel(it) }
+    val formattedTotal = usage?.let { android.text.format.Formatter.formatShortFileSize(ctx, it.totalUsed) } ?: "…"
+    val formattedCanvas = usage?.let { android.text.format.Formatter.formatShortFileSize(ctx, it.canvasAndMotion) } ?: "…"
+    val formattedAudio = usage?.let { android.text.format.Formatter.formatShortFileSize(ctx, it.cachedAudio) } ?: "…"
+    val formattedOther = usage?.let { android.text.format.Formatter.formatShortFileSize(ctx, it.otherAppData) } ?: "…"
+    val formattedAllCache = usage?.let { android.text.format.Formatter.formatShortFileSize(ctx, it.caches) } ?: "…"
     ImmersivePage(title = stringResource(R.string.settings_section_storage), onBack = back) {
-        immersiveGroup("media", headerRes = R.string.settings_storage_media_cache,
-            footerRes = if (opened != null && opened != storage.mediaCacheMb) R.string.settings_storage_media_cache_restart else R.string.settings_storage_media_cache_detail) {
-            storage.MEDIA_CACHE_CHOICES.forEach { mb ->
-                row { ImmersiveChoiceRow(labels.getValue(mb), selected = storage.mediaCacheMb == mb, onClick = { storage.chooseMediaCacheMb(mb) }) }
-            }
-        }
-        immersiveGroup("caches") {
+        immersiveGroup("overview", headerRes = R.string.settings_storage_total_used, footerRes = R.string.settings_storage_clear_safe_note) {
             row {
-                ImmersiveSwitchRow(
-                    stringResource(R.string.settings_storage_clear_on_start),
-                    checked = storage.clearMediaOnNewSession,
-                    onChecked = storage::chooseClearMediaOnNewSession,
-                    detail = stringResource(R.string.settings_storage_clear_on_start_detail),
+                androidx.compose.foundation.layout.Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_storage_total_used),
+                            style = Immersive.Subhead,
+                            color = Immersive.TextSecondary,
+                        )
+                        Text(
+                            text = formattedTotal,
+                            style = Immersive.Headline.copy(fontWeight = FontWeight.SemiBold),
+                            color = Immersive.Text,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    val total = (usage?.totalUsed ?: 0L).coerceAtLeast(1L)
+                    val canvasFrac = ((usage?.canvasAndMotion ?: 0L).toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    val audioFrac = ((usage?.cachedAudio ?: 0L).toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    val otherFrac = ((usage?.otherAppData ?: 0L).toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    val trackBg = if (Immersive.isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.10f)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(trackBg),
+                    ) {
+                        if (canvasFrac > 0.005f) {
+                            Box(Modifier.weight(canvasFrac.coerceAtLeast(0.02f)).fillMaxHeight().background(Immersive.Accent))
+                        }
+                        if (audioFrac > 0.005f) {
+                            Box(Modifier.weight(audioFrac.coerceAtLeast(0.02f)).fillMaxHeight().background(Color(0xFF32ADE6)))
+                        }
+                        if (otherFrac > 0.005f) {
+                            Box(Modifier.weight(otherFrac.coerceAtLeast(0.02f)).fillMaxHeight().background(Immersive.TextTertiary))
+                        }
+                        val remainder = (1f - canvasFrac - audioFrac - otherFrac).coerceAtLeast(0f)
+                        if (remainder > 0.005f) {
+                            Box(Modifier.weight(remainder).fillMaxHeight())
+                        }
+                    }
+                }
+            }
+            row {
+                ImmersiveGroupRow(
+                    title = stringResource(R.string.settings_storage_cat_canvas_motion),
+                    detail = formattedCanvas,
+                    trailing = {
+                        val canClear = !clearing && (usage?.canvasAndMotion ?: 0L) > 0L
+                        TextButton(
+                            enabled = canClear,
+                            onClick = {
+                                clearing = true
+                                scope.launch {
+                                    storage.clearCanvasAndMotion(ctx)
+                                    clearing = false
+                                    refresh++
+                                    android.widget.Toast.makeText(ctx, ctx.getString(R.string.settings_storage_cleared), android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        ) {
+                            Text(
+                                stringResource(R.string.settings_storage_clear_action),
+                                color = if (canClear) Immersive.Accent else Immersive.TextTertiary,
+                            )
+                        }
+                    },
+                )
+            }
+            row {
+                ImmersiveGroupRow(
+                    title = stringResource(R.string.settings_storage_cat_cached_audio),
+                    detail = formattedAudio,
+                    trailing = {
+                        val canClear = !clearing && (usage?.cachedAudio ?: 0L) > 0L
+                        TextButton(
+                            enabled = canClear,
+                            onClick = {
+                                clearing = true
+                                scope.launch {
+                                    storage.clearCachedAudio(ctx)
+                                    clearing = false
+                                    refresh++
+                                    android.widget.Toast.makeText(ctx, ctx.getString(R.string.settings_storage_cleared), android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        ) {
+                            Text(
+                                stringResource(R.string.settings_storage_clear_action),
+                                color = if (canClear) Color(0xFF32ADE6) else Immersive.TextTertiary,
+                            )
+                        }
+                    },
+                )
+            }
+            row {
+                ImmersiveGroupRow(
+                    title = stringResource(R.string.settings_storage_cat_other_data),
+                    detail = formattedOther,
+                    trailing = {
+                        val canClear = !clearing && (usage?.clearableOtherCache ?: 0L) > 0L
+                        TextButton(
+                            enabled = canClear,
+                            onClick = {
+                                clearing = true
+                                scope.launch {
+                                    storage.clearOtherCaches(ctx)
+                                    clearing = false
+                                    refresh++
+                                    android.widget.Toast.makeText(ctx, ctx.getString(R.string.settings_storage_cleared), android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        ) {
+                            Text(
+                                stringResource(R.string.settings_storage_clear_action),
+                                color = if (canClear) Immersive.TextSecondary else Immersive.TextTertiary,
+                            )
+                        }
+                    },
                 )
             }
             row {
                 ImmersiveGroupRow(
                     stringResource(R.string.settings_storage_clear_cache),
-                    detail = usage?.let { stringResource(R.string.settings_storage_clear_cache_detail, android.text.format.Formatter.formatShortFileSize(ctx, it.caches)) },
-                    enabled = !clearing,
+                    detail = stringResource(R.string.settings_storage_clear_cache_detail, formattedAllCache),
+                    enabled = !clearing && (usage?.caches ?: 0L) > 0L,
                     onClick = {
                         clearing = true
                         scope.launch {
@@ -978,6 +1125,30 @@ internal fun StoragePage(back: () -> Unit) {
                             android.widget.Toast.makeText(ctx, ctx.getString(R.string.settings_storage_cleared), android.widget.Toast.LENGTH_SHORT).show()
                         }
                     },
+                )
+            }
+        }
+        immersiveGroup("media", headerRes = R.string.settings_storage_media_cache,
+            footerRes = if (opened != null && opened != storage.mediaCacheMb) R.string.settings_storage_media_cache_restart else R.string.settings_storage_media_cache_detail) {
+            storage.MEDIA_CACHE_CHOICES.forEach { mb ->
+                row { ImmersiveChoiceRow(labels.getValue(mb), selected = storage.mediaCacheMb == mb, onClick = { storage.chooseMediaCacheMb(mb) }) }
+            }
+        }
+        immersiveGroup("caches") {
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.settings_storage_cache_tracks),
+                    checked = storage.cacheTracks,
+                    onChecked = storage::chooseCacheTracks,
+                    detail = stringResource(R.string.settings_storage_cache_tracks_detail),
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.settings_storage_clear_on_start),
+                    checked = storage.clearMediaOnNewSession,
+                    onChecked = storage::chooseClearMediaOnNewSession,
+                    detail = stringResource(R.string.settings_storage_clear_on_start_detail),
                 )
             }
         }
@@ -1277,31 +1448,74 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
             if (look == com.music.spotui.data.preferences.Look.IMMERSIVE) {
                 row { ImmersiveSwitchRow(stringResource(R.string.chrome_handle), checked = com.music.spotui.data.preferences.ImmersiveChromePref.handle, onChecked = { com.music.spotui.data.preferences.ImmersiveChromePref.handle(it) }, detail = stringResource(R.string.chrome_handle_detail)) }
                 row { ImmersiveSwitchRow(stringResource(R.string.chrome_stats), checked = com.music.spotui.data.preferences.ImmersiveChromePref.stats, onChecked = { com.music.spotui.data.preferences.ImmersiveChromePref.stats(it) }, detail = stringResource(R.string.chrome_stats_detail)) }
-                row { ImmersiveSwitchRow(stringResource(R.string.chrome_canvas), checked = com.music.spotui.data.preferences.ImmersiveChromePref.canvas, onChecked = { com.music.spotui.data.preferences.ImmersiveChromePref.canvas(it) }, detail = stringResource(R.string.chrome_canvas_detail)) }
+            }
+            row {
+                var styleMenuOpen by remember { mutableStateOf(false) }
+                val activeMode = com.music.spotui.data.preferences.ArtworkDisplayPref.mode
+                ImmersiveGroupRow(
+                    title = stringResource(R.string.settings_artwork_style_title),
+                    detail = activeMode.summary,
+                    value = activeMode.title,
+                    chevron = true,
+                    onClick = {
+                        com.music.spotui.di.Haptics.menuOpen()
+                        styleMenuOpen = true
+                    },
+                )
+                if (styleMenuOpen) {
+                    com.music.spotui.ui.immersive.sheets.ImmersiveSheet(
+                        onDismiss = { styleMenuOpen = false },
+                    ) {
+                        com.music.spotui.ui.immersive.sheets.ImmersiveSheetTitle(
+                            title = stringResource(R.string.settings_artwork_style_title),
+                            subtitle = stringResource(R.string.settings_artwork_style_detail),
+                        )
+                        com.music.spotui.ui.immersive.sheets.ImmersiveSheetDivider()
+                        com.music.spotui.data.preferences.ArtworkDisplayMode.entries.forEach { option ->
+                            val isSelected = option == activeMode
+                            com.music.spotui.ui.immersive.sheets.ImmersiveSheetOption(
+                                label = option.title,
+                                detail = option.summary,
+                                selected = isSelected,
+                                onClick = {
+                                    com.music.spotui.di.Haptics.toggle(true)
+                                    com.music.spotui.data.preferences.ArtworkDisplayPref.set(ctx, option)
+                                    styleMenuOpen = false
+                                },
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                }
+            }
+            if (look == com.music.spotui.data.preferences.Look.IMMERSIVE && !com.music.spotui.data.preferences.ArtworkDisplayPref.fullCoverArtwork) {
                 row {
                     androidx.compose.foundation.layout.Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                         val coverSize = com.music.spotui.data.preferences.ImmersivePlayerCoverPref.size
-                        Text(stringResource(R.string.player_cover_size), style = Immersive.Body, color = Immersive.Text)
+                        val coverPct = (com.music.spotui.data.preferences.PlayerCoverSizing.squareScale(coverSize) * 100f).roundToInt()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(stringResource(R.string.player_cover_size), style = Immersive.Body, color = Immersive.Text)
+                            Text(
+                                stringResource(R.string.player_cover_size_percent, coverPct),
+                                style = Immersive.Subhead,
+                                color = Immersive.Accent,
+                            )
+                        }
                         Text(stringResource(R.string.player_cover_size_detail), style = Immersive.Caption, color = Immersive.TextSecondary)
                         androidx.compose.material3.Slider(
                             value = coverSize,
                             onValueChange = { com.music.spotui.data.preferences.ImmersivePlayerCoverPref.previewSize(it) },
                             onValueChangeFinished = { com.music.spotui.data.preferences.ImmersivePlayerCoverPref.saveSize(ctx) },
-                            enabled = !com.music.spotui.data.preferences.ImmersivePlayerCoverPref.fullScreen,
                             modifier = Modifier.semantics { contentDescription = ctx.getString(R.string.player_cover_size) },
                             colors = androidx.compose.material3.SliderDefaults.colors(
                                 thumbColor = Immersive.Accent, activeTrackColor = Immersive.Accent,
                             ),
                         )
                     }
-                }
-                row {
-                    ImmersiveSwitchRow(
-                        stringResource(R.string.player_cover_fullscreen),
-                        checked = com.music.spotui.data.preferences.ImmersivePlayerCoverPref.fullScreen,
-                        onChecked = { com.music.spotui.data.preferences.ImmersivePlayerCoverPref.setFullScreen(ctx, it) },
-                        detail = stringResource(R.string.player_cover_fullscreen_detail),
-                    )
                 }
             }
             row {
@@ -1319,14 +1533,6 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
             row {
                 ImmersiveSwitchRow("Apple Music artwork", checked = com.music.spotui.data.preferences.AppleArtworkPref.on,
                     onChecked = { com.music.spotui.data.preferences.AppleArtworkPref.set(ctx, it) }, detail = "Artist logos and photos, moving portraits and animated album covers. Moving ones also follow your Canvas data and battery settings.")
-            }
-            if (com.music.spotui.data.preferences.AppleArtworkPref.on) row {
-                ImmersiveSwitchRow(
-                    stringResource(R.string.settings_motion_album_covers_title),
-                    checked = com.music.spotui.data.preferences.FullscreenMotionCoverPref.on,
-                    onChecked = { com.music.spotui.data.preferences.FullscreenMotionCoverPref.set(ctx, it) },
-                    detail = stringResource(R.string.settings_motion_album_covers_detail),
-                )
             }
             row {
                 ImmersiveSwitchRow(stringResource(R.string.settings_music_video_title), checked = com.music.spotui.data.preferences.MusicVideoPref.on,

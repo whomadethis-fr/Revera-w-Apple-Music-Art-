@@ -310,13 +310,35 @@ fun PlayerScreen(navController: NavController) {
     val knownCanvas = remember(displayedTrackId) { com.music.spotui.di.Graph.api.knownCanvas(displayedTrackId)?.getOrNull() }
     val canvasAllowed = energy.policy.allowCanvas && !com.music.spotui.data.DataSaver.active &&
             !(com.music.spotui.data.DataSaver.metered && com.music.spotui.data.preferences.isCanvasWifiOnly(context))
-    // Apple Music's moving cover wins; the Canvas waits for Apple's answer so one never replaces the other.
+    val albumName = playerViewModel.currentSongAlbum.value
+    val appleEnabled = com.music.spotui.data.preferences.AppleArtworkPref.on && albumName.isNotBlank()
+    val effectiveFullscreen = com.music.spotui.data.preferences.FullscreenMotionCoverPref.effectiveFullscreen
+    // Apple Music's moving cover wins when full-screen motion covers are enabled; when non-full-screen
+    // and SquareMotionBeforeCanvasPref is enabled, square Apple Music motion wins before Spotify Canvas.
+    val motionCoverAllowed = canvasAllowed && displayedTrackId.isNotBlank() && !adPlaying && appleEnabled && effectiveFullscreen
     val apple = com.music.spotui.ui.components.rememberMotionCover(
-        playerViewModel.currentSongAlbum.value, songSinger, canvasAllowed && displayedTrackId.isNotBlank(),
+        albumName, songSinger, motionCoverAllowed,
     )
-    val canvasUrl = (apple.url ?: if (canvas.trackId == displayedTrackId) canvas.url else knownCanvas).takeIf {
-        canvasAllowed && apple.done && displayedTrackId.isNotBlank()
-    }
+    val squareAllowed = canvasAllowed && displayedTrackId.isNotBlank() && !adPlaying && appleEnabled && !effectiveFullscreen
+    val squareLookup = com.music.spotui.ui.components.rememberSquareMotionCover(
+        album = albumName,
+        artist = songSinger,
+        allowed = squareAllowed,
+    )
+    val preferSquareBeforeCanvas = !effectiveFullscreen &&
+        com.music.spotui.data.preferences.SquareMotionBeforeCanvasPref.on &&
+        appleEnabled
+    val spotifyCanvas = if (canvas.trackId == displayedTrackId) canvas.url else knownCanvas
+    val canvasUrl = com.music.spotui.ui.components.resolvePlayerCanvasUrl(
+        show = canvasAllowed && displayedTrackId.isNotBlank() && !adPlaying,
+        tallAllowed = motionCoverAllowed,
+        tallDone = apple.done,
+        tallUrl = apple.url,
+        preferSquareBeforeCanvas = preferSquareBeforeCanvas,
+        squareDone = squareLookup.done,
+        squareUrl = squareLookup.url,
+        spotifyCanvas = spotifyCanvas,
+    )
     // The cover stays until the Canvas has drawn its first frame: hiding it earlier showed
     // the bare background for a moment (a flash) between the cover and the clip.
     // Prepared beforehand by the mini player: the clip is shown from the first frame, no cover.
@@ -324,11 +346,12 @@ fun PlayerScreen(navController: NavController) {
     // Cover to Canvas as one cross-fade: the clip (full screen) fades in while the cover fades
     // out and grows a little into it, instead of the background switching at once.
     val canvasOn = canvasUrl != null && canvasShown
+    val squareMotionUrl = if (squareAllowed && !canvasOn) squareLookup.url else null
     // The immersive view is the Canvas's, but a skip must not collapse it while the next clip
     // loads: it is left only once the new song is known to have no Canvas (lookup done with no
     // url, or Canvases off). A lookup that never answers gives up after a few seconds.
-    LaunchedEffect(immersive, canvasUrl, canvasAllowed, displayedTrackId, apple.done) {
-        if (!apple.done || !immersive || canvasUrl != null || displayedTrackId.isBlank()) return@LaunchedEffect
+    LaunchedEffect(immersive, canvasUrl, canvasAllowed, displayedTrackId, apple.done, squareLookup.done) {
+        if (!apple.done || (preferSquareBeforeCanvas && !squareLookup.done) || !immersive || canvasUrl != null || displayedTrackId.isBlank()) return@LaunchedEffect
         kotlinx.coroutines.withTimeoutOrNull(8000) {
             while (canvasAllowed && com.music.spotui.di.Graph.api.knownCanvas(displayedTrackId) == null) kotlinx.coroutines.delay(250)
         }
@@ -484,270 +507,9 @@ fun PlayerScreen(navController: NavController) {
         // previous / next buttons were cut off (reported). Never a phone held upright, whatever
         // this box measures for a moment (WindowSize.portraitPhone).
         val twoPane = !immersive && com.music.spotui.ui.components.windowSize().playerSideBySide(maxWidth, maxHeight, minWidth = 600.dp)
-        // One column is capped too: on a foldable or a portrait tablet the cover grew to 750 dp
-        // and shuffle and repeat sat 730 dp apart. Phones are narrower than the cap.
         val contentWidth = if (twoPane) ((maxWidth - 72.dp) / 2).coerceIn(0.dp, 560.dp)
             else maxWidth.coerceAtMost(520.dp)
-        // Immersive: the artwork takes the whole height instead of leaving room for controls.
         val screenHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
-        val topBar: @Composable () -> Unit = {
-            // Immersive mode has no top bar: only the artwork and the compact strip remain.
-            if (!immersive) {
-                PlayerTopBar(
-                    navController,
-                    onMenuClick = { showMenu = true },
-                    np = np,
-                    fallbackName = playerViewModel.currentSongAlbum.value,
-                )
-                // Official: the cover starts closer to the header.
-                Spacer(modifier = Modifier.height(if (shortWindow) 4.dp else 14.dp))
-            }
-        }
-        val mediaArea: @Composable (Modifier, Alignment) -> Unit = { mediaModifier, mediaAlignment ->
-            // Media area: the artwork (swipe to change track), the Canvas behind it.
-            // Square, but never taller than what the controls leave (foldables, landscape-ish
-            // screens): otherwise play / pause ends up under the lyrics card.
-            // A clear upward drag on the artwork opens the lyrics (observed on the initial pass,
-            // never consumed, so the pager and the pull-to-close keep working).
-            // The media slot takes whatever height the controls below leave (they are measured
-            // first, so they are never squeezed): the Connect row always stays above the lyrics
-            // peek, with or without Canvas, on short screens too. The art shrinks, the
-            // controls do not; on tall screens the slot's spare height sits under the art.
-            androidx.compose.foundation.layout.BoxWithConstraints(
-                modifier = mediaModifier,
-                contentAlignment = mediaAlignment,
-            ) {
-            val artSide = if (immersive) screenHeight
-                else minOf(contentWidth, maxHeight).coerceAtLeast(0.dp)
-            // The cover: the width less its 24dp margins, or all the height when that is shorter.
-            // The margins used to be taken off the height-bound side too, a cover 48dp smaller
-            // than the room it had on most phones (reported: it looks small).
-            val coverInset = ((artSide - minOf(contentWidth - 48.dp, maxHeight)) / 2).coerceAtLeast(0.dp)
-            Box(modifier = Modifier.size(artSide).pointerInput(immersive, videoOn, canvasOn) {
-                detectTapGestures(onTap = {
-                    // A tap on a Canvas hides the rest to show the whole clip. A plain cover has
-                    // nothing more to show: blown up to the screen's height it was only cropped
-                    // on both sides (reported: the tap "broke" the image), so it does nothing.
-                    if (!videoOn && canvasOn) immersive = !immersive
-                })
-            }.pointerInput(Unit) {
-                val threshold = 80.dp.toPx()
-                // A deliberate flick, judged on release: an upward drag that crosses the threshold in
-                // under [maxMs]. Reported bug: scrolling up through the player opened the lyrics —
-                // that gesture crosses a distance threshold too, but never that fast, so distance
-                // alone was not a gesture.
-                val maxMs = 350L
-                while (true) awaitPointerEventScope {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                    var dx = 0f
-                    var dy = 0f
-                    while (true) {
-                        val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        val d = change.positionChange()
-                        dx += d.x; dy += d.y
-                        if (!change.pressed) {
-                            val quick = change.uptimeMillis - down.uptimeMillis <= maxMs
-                            if (quick && com.music.spotui.radio.RadioPlayer.current() == null && -dy > threshold && -dy > kotlin.math.abs(dx) * 2f) showLyrics = true
-                            break
-                        }
-                    }
-                }
-            }) {
-            if (showVideo) Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                // The full-screen button in the clip's corner: under it, it overlapped the pills.
-                Box {
-                    com.music.spotui.ui.components.VideoSurface(onTap = { mv.fullscreen.value = true })
-                    if (!immersive) com.music.spotui.ui.components.VideoFullscreenButton(Modifier.align(Alignment.BottomEnd))
-                }
-            } else androidx.compose.runtime.key("artwork") {
-            // Back on screen after the clip (or its full screen, laid out landscape): the pager
-            // can come back on the page it had or a neighbour, which showed the next song's
-            // cover (or the one before) over the song playing. It opens on the song playing.
-            LaunchedEffect(songId) {
-                if (artworkPagerState.currentPage != 1) { artworkSwiped = false; artworkPagerState.scrollToPage(1) }
-            }
-            HorizontalPager(
-                state = artworkPagerState,
-                // Immersive: the artwork fills the screen instead of sitting in a square.
-                modifier = if (immersive) Modifier.fillMaxSize()
-                    else Modifier.fillMaxWidth().aspectRatio(1f),
-                // A Live Radio station is a "queue" of one with nothing to swipe to: without this the
-                // artwork could be dragged onto a page falling back to the very same cover.
-                // (Read again each time np changes, which a station starting does.)
-                userScrollEnabled = com.music.spotui.radio.RadioPlayer.current() == null,
-            ) { page ->
-                val cover = when (page) {
-                    0 -> np.prev?.coverUri
-                    2 -> np.next?.coverUri
-                    else -> null
-                } ?: songCoverUri
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    GlideImage(
-                        modifier = (if (immersive) Modifier.fillMaxSize()
-                            // Normal layout keeps the inset, rounded cover.
-                            else Modifier.padding(horizontal = coverInset).aspectRatio(1f).clip(RoundedCornerShape(8.dp)))
-                            .graphicsLayer {
-                                val shown = 1f - canvasProgress.value
-                                val slideFrac = if (page == 1) classicSlideX.value else 0f
-                                val slideAlpha = if (page == 1) classicSlideAlpha.value else 1f
-                                alpha = shown * slideAlpha
-                                translationX = slideFrac * size.width
-                                rotationZ = slideFrac * 4.5f
-                                val beat = if (page == 1) 1f + 0.025f * (mixPulse?.level() ?: 0f) else 1f
-                                val grow = (1f + (1f - shown) * 0.06f) * beat * (1f - 0.06f * kotlin.math.abs(slideFrac))
-                                scaleX = grow; scaleY = grow
-                            }.artworkLoop(page == 1 && songPlayingState && !audioBuffering && !canvasOn && !showLyrics && !adPlaying),
-                        model = app.myspoti.host.android.Covers.large(cover),
-                        contentScale = ContentScale.Crop,
-                        contentDescription = "")
-                    // The song a crossfade fades out, dissolving into this one.
-                    if (page == 1) com.music.spotui.ui.components.SongBlendCover(
-                        blend,
-                        (if (immersive) Modifier.fillMaxSize()
-                            else Modifier.padding(horizontal = coverInset).aspectRatio(1f).clip(RoundedCornerShape(8.dp)))
-                            .graphicsLayer { alpha = 1f - canvasProgress.value }
-                            .mixBeat(mixPulse),
-                    )
-                }
-            }
-            }
-            // Over the artwork / video; with a Canvas the artwork is hidden, so the
-            // pill sits above the title instead of floating mid-screen.
-            if (!immersive && (videoReady || videoOn) && !pillAboveTitle) {
-                com.music.spotui.ui.components.VideoSwitchPill(
-                    on = videoOn,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 36.dp),
-                )
-            }
-            }
-            }
-        }
-        val controls: @Composable ColumnScope.() -> Unit = {
-            // The slot (pill 32dp + 20dp gap) is reserved in every non-immersive layout, Canvas or
-            // not, and before the clip is even known: the title, seek bar and buttons then sit at
-            // the same height on every track, and a skip between the two kinds no longer moves
-            // them. Only the Canvas layout draws the pill here, fading in inside the slot.
-            if (!immersive) {
-                val pillIn by androidx.compose.animation.core.animateFloatAsState(
-                    if (videoReady || videoOn) 1f else 0f, tween(250), label = "pillIn",
-                )
-                // A short window keeps the pill (32 dp) but not the gap under it.
-                Box(modifier = Modifier.fillMaxWidth().height(if (shortWindow) 36.dp else 52.dp), contentAlignment = Alignment.TopCenter) {
-                    if (pillAboveTitle && pillIn > 0f) com.music.spotui.ui.components.VideoSwitchPill(
-                        on = videoOn,
-                        modifier = Modifier
-                            .padding(bottom = if (shortWindow) 4.dp else 20.dp)
-                            .graphicsLayer { alpha = pillIn; val k = 0.85f + 0.15f * pillIn; scaleX = k; scaleY = k },
-                    )
-                }
-            }
-
-            // Immersive mode keeps none of this: the compact strip at the bottom of
-            // the screen replaces the title block and every control.
-            if (!immersive) {
-                if (com.music.spotui.data.preferences.PlayerLyricsCardPref.shown && !adPlaying) {
-                    CurrentLyricLine(
-                        lyricsState = lyricsState,
-                        playing = songPlayingState && !audioBuffering,
-                        position = { blend?.takeIf { outgoing != null }?.positionMs() ?: mv.position() },
-                        onOpenLyrics = { if (!radioActive) showLyrics = true },
-                        modifier = Modifier.padding(horizontal = 24.dp),
-                        visible = !showLyrics,
-                    )
-                }
-                PlayerInfo(
-                    songTitle = outgoing?.title ?: songTitle,
-                    songSinger = outgoing?.artist ?: songSinger,
-                    wordsAlpha = { blend?.wordsAlpha() ?: 1f },
-                    explicit = outgoing == null && (np.explicit || currentTrack?.explicit == true),
-                    liked = com.music.spotui.radio.RadioPlayer.likedOr(isLiked.value),
-                    onLikeClick = { playerViewModel.updateLikeState(!com.music.spotui.radio.RadioPlayer.likedOr(isLiked.value)) },
-                    likeSong = { nowPlayingSong(playerViewModel) },
-                    adPlaying = adPlaying,
-                    onTitleClick = { openNowPlayingAlbum(playerViewModel, songSinger, titleScope) { navController.navigate(it) } },
-                    onArtistClick = {
-                        playerViewModel.goToArtist(SongPlayer.currentTrackId, songSinger) { route ->
-                            navController.navigate(route)
-                        }
-                    },
-                    // One tap per artist: each name opens that artist, not the choice.
-                    artistCredit = com.music.spotui.ui.components.rememberArtistCredit(displayedTrackId, outgoing?.artist ?: songSinger, Color.White.copy(alpha = 0.7f)) { a ->
-                        navController.navigate(com.music.spotui.ui.components.ArtistChooser.routeOf(a))
-                    },
-                )
-
-                // Seek bar: follows the finger while dragging, seeks once on release.
-                var isDragging by remember { mutableStateOf(false) }
-                var dragValue by remember { mutableStateOf(0f) }
-                // The outgoing song's times until half way through a crossfade, as its words.
-                val duration = outgoing?.durationMs ?: mv.duration()
-                val outgoingAt = blend?.takeIf { outgoing != null }
-                SpotifySeekBar(
-                    fraction = {
-                        frame.value // redraw each frame
-                        if (isDragging) dragValue else {
-                            val d = if (outgoingAt != null) duration else mv.duration()
-                            val at = outgoingAt?.positionMs() ?: mv.position()
-                            if (d > 0) (at.toFloat() / d).coerceIn(0f, 1f) else 0f
-                        }
-                    },
-                    onDrag = { isDragging = true; dragValue = it },
-                    onRelease = {
-                        val target = (dragValue * mv.duration()).toLong()
-                        mv.seekTo(target)
-                        isDragging = false
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp)
-                        .padding(top = if (shortWindow) 6.dp else 11.dp),
-                )
-                PlayerTimeLabels(Modifier.padding(horizontal = 24.dp)) {
-                    ElapsedLabel(songPlayingState, if (isDragging) (dragValue * duration).toLong() else null,
-                        position = outgoingAt?.let { o -> { o.positionMs() } } ?: mv::position) {
-                        playerViewModel.formatDuration(it)
-                    }
-                    Text(
-                        text = playerViewModel.formatDuration(duration.coerceAtLeast(0)),
-                        color = Color.White.copy(alpha = 0.7f),
-                        fontSize = 13.sp,
-                        lineHeight = 14.sp,
-                    )
-                }
-
-                PlayerFull(
-                    songPlayingState,
-                    playerViewModel,
-                    context,
-                    shuffle,
-                    repeat,
-                    queueSongs,
-                    compact = shortWindow,
-                    onStepAnim = classicStepAnim,
-                )
-
-                PlayerConnectRow(
-                    context = context,
-                    title = songTitle,
-                    artist = songSinger,
-                    coverUri = songCoverUri,
-                    onDevices = { showDevices = true },
-                    onQueue = { showQueue = true },
-                    queueEnabled = !radioActive,
-                )
-                // Buttons from extensions (player.buttons), under the player's own controls.
-                val extTrack = androidx.compose.runtime.remember(songTitle, songSinger) { com.music.spotui.extensions.Extensions.currentTrack() }
-                com.music.spotui.extensions.MirrorIndicator()
-                com.music.spotui.extensions.ExtensionPlayerButtons(extTrack)
-                // 8dp card margin + the Connect row's lower half (24 dp) + this = the official 37dp
-                // from the row's centre to the card.
-                Spacer(modifier = Modifier.height(4.dp))
-            }
-        }
         if (twoPane) Column(
             modifier = Modifier
                 .fillMaxHeight()
@@ -755,15 +517,90 @@ fun PlayerScreen(navController: NavController) {
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(Modifier.width(contentWidth * 2 + 72.dp)) { Column { topBar() } }
+            Box(Modifier.width(contentWidth * 2 + 72.dp)) {
+                Column {
+                    ClassicPlayerTopBar(
+                        immersive = immersive,
+                        shortWindow = shortWindow,
+                        navController = navController,
+                        onMenuClick = { showMenu = true },
+                        np = np,
+                        fallbackName = playerViewModel.currentSongAlbum.value,
+                    )
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(72.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                mediaArea(Modifier.width(contentWidth).fillMaxHeight(), Alignment.Center)
-                // Scrolls when the window is lower than the controls (a phone on its side): never cut off.
-                Column(Modifier.width(contentWidth).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) { controls() }
+                ClassicPlayerMediaArea(
+                    mediaModifier = Modifier.width(contentWidth).fillMaxHeight(),
+                    mediaAlignment = Alignment.Center,
+                    immersive = immersive,
+                    screenHeight = screenHeight,
+                    contentWidth = contentWidth,
+                    videoOn = videoOn,
+                    canvasOn = canvasOn,
+                    showVideo = showVideo,
+                    videoReady = videoReady,
+                    pillAboveTitle = pillAboveTitle,
+                    mv = mv,
+                    songId = songId,
+                    songCoverUri = songCoverUri,
+                    songPlayingState = songPlayingState,
+                    audioBuffering = audioBuffering,
+                    adPlaying = adPlaying,
+                    showLyrics = showLyrics,
+                    squareMotionUrl = squareMotionUrl,
+                    np = np,
+                    artworkPagerState = artworkPagerState,
+                    artworkSwiped = artworkSwiped,
+                    onArtworkSwiped = { artworkSwiped = it },
+                    canvasProgress = { canvasProgress.value },
+                    classicSlideX = { classicSlideX.value },
+                    classicSlideAlpha = { classicSlideAlpha.value },
+                    mixPulse = mixPulse,
+                    blend = blend,
+                    onToggleImmersive = { immersive = !immersive },
+                    onOpenLyrics = { showLyrics = true },
+                )
+                Column(Modifier.width(contentWidth).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+                    ClassicPlayerControls(
+                        immersive = immersive,
+                        shortWindow = shortWindow,
+                        pillAboveTitle = pillAboveTitle,
+                        videoReady = videoReady,
+                        videoOn = videoOn,
+                        adPlaying = adPlaying,
+                        radioActive = radioActive,
+                        showLyrics = showLyrics,
+                        lyricsState = lyricsState,
+                        songPlayingState = songPlayingState,
+                        audioBuffering = audioBuffering,
+                        songTitle = songTitle,
+                        songSinger = songSinger,
+                        songCoverUri = songCoverUri,
+                        displayedTrackId = displayedTrackId,
+                        shuffle = shuffle,
+                        repeat = repeat,
+                        queueSongs = queueSongs,
+                        np = np,
+                        currentTrack = currentTrack,
+                        isLiked = isLiked.value,
+                        outgoing = outgoing,
+                        blend = blend,
+                        mv = mv,
+                        frameTick = { frame.value },
+                        playerViewModel = playerViewModel,
+                        navController = navController,
+                        titleScope = titleScope,
+                        classicStepAnim = classicStepAnim,
+                        onOpenLyrics = { showLyrics = true },
+                        onOpenDevices = { showDevices = true },
+                        onOpenQueue = { showQueue = true },
+                    )
+                }
             }
         } else Column(
             modifier = Modifier
@@ -772,9 +609,79 @@ fun PlayerScreen(navController: NavController) {
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            topBar()
-            mediaArea(if (immersive) Modifier else Modifier.fillMaxWidth().weight(1f), Alignment.TopCenter)
-            controls()
+            ClassicPlayerTopBar(
+                immersive = immersive,
+                shortWindow = shortWindow,
+                navController = navController,
+                onMenuClick = { showMenu = true },
+                np = np,
+                fallbackName = playerViewModel.currentSongAlbum.value,
+            )
+            ClassicPlayerMediaArea(
+                mediaModifier = if (immersive) Modifier else Modifier.fillMaxWidth().weight(1f),
+                mediaAlignment = Alignment.TopCenter,
+                immersive = immersive,
+                screenHeight = screenHeight,
+                contentWidth = contentWidth,
+                videoOn = videoOn,
+                canvasOn = canvasOn,
+                showVideo = showVideo,
+                videoReady = videoReady,
+                pillAboveTitle = pillAboveTitle,
+                mv = mv,
+                songId = songId,
+                songCoverUri = songCoverUri,
+                songPlayingState = songPlayingState,
+                audioBuffering = audioBuffering,
+                adPlaying = adPlaying,
+                showLyrics = showLyrics,
+                squareMotionUrl = squareMotionUrl,
+                np = np,
+                artworkPagerState = artworkPagerState,
+                artworkSwiped = artworkSwiped,
+                onArtworkSwiped = { artworkSwiped = it },
+                canvasProgress = { canvasProgress.value },
+                classicSlideX = { classicSlideX.value },
+                classicSlideAlpha = { classicSlideAlpha.value },
+                mixPulse = mixPulse,
+                blend = blend,
+                onToggleImmersive = { immersive = !immersive },
+                onOpenLyrics = { showLyrics = true },
+            )
+            ClassicPlayerControls(
+                immersive = immersive,
+                shortWindow = shortWindow,
+                pillAboveTitle = pillAboveTitle,
+                videoReady = videoReady,
+                videoOn = videoOn,
+                adPlaying = adPlaying,
+                radioActive = radioActive,
+                showLyrics = showLyrics,
+                lyricsState = lyricsState,
+                songPlayingState = songPlayingState,
+                audioBuffering = audioBuffering,
+                songTitle = songTitle,
+                songSinger = songSinger,
+                songCoverUri = songCoverUri,
+                displayedTrackId = displayedTrackId,
+                shuffle = shuffle,
+                repeat = repeat,
+                queueSongs = queueSongs,
+                np = np,
+                currentTrack = currentTrack,
+                isLiked = isLiked.value,
+                outgoing = outgoing,
+                blend = blend,
+                mv = mv,
+                frameTick = { frame.value },
+                playerViewModel = playerViewModel,
+                navController = navController,
+                titleScope = titleScope,
+                classicStepAnim = classicStepAnim,
+                onOpenLyrics = { showLyrics = true },
+                onOpenDevices = { showDevices = true },
+                onOpenQueue = { showQueue = true },
+            )
         }
         }
         }
@@ -823,6 +730,324 @@ fun PlayerScreen(navController: NavController) {
         )
         // Full-screen clip: the video over everything, turned sideways, with its own controls.
         if (videoOn && mv.fullscreen.value) VideoFullscreen()
+    }
+}
+
+@Composable
+private fun ClassicPlayerTopBar(
+    immersive: Boolean,
+    shortWindow: Boolean,
+    navController: NavController,
+    onMenuClick: () -> Unit,
+    np: SongPlayer.NowPlaying,
+    fallbackName: String,
+) {
+    if (!immersive) {
+        PlayerTopBar(
+            navController = navController,
+            onMenuClick = onMenuClick,
+            np = np,
+            fallbackName = fallbackName,
+        )
+        Spacer(modifier = Modifier.height(if (shortWindow) 4.dp else 14.dp))
+    }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun ClassicPlayerMediaArea(
+    mediaModifier: Modifier,
+    mediaAlignment: Alignment,
+    immersive: Boolean,
+    screenHeight: androidx.compose.ui.unit.Dp,
+    contentWidth: androidx.compose.ui.unit.Dp,
+    videoOn: Boolean,
+    canvasOn: Boolean,
+    showVideo: Boolean,
+    videoReady: Boolean,
+    pillAboveTitle: Boolean,
+    mv: com.music.spotui.video.MusicVideoController,
+    songId: Int,
+    songCoverUri: String,
+    songPlayingState: Boolean,
+    audioBuffering: Boolean,
+    adPlaying: Boolean,
+    showLyrics: Boolean,
+    squareMotionUrl: String?,
+    np: SongPlayer.NowPlaying,
+    artworkPagerState: androidx.compose.foundation.pager.PagerState,
+    artworkSwiped: Boolean,
+    onArtworkSwiped: (Boolean) -> Unit,
+    canvasProgress: () -> Float,
+    classicSlideX: () -> Float,
+    classicSlideAlpha: () -> Float,
+    mixPulse: com.music.spotui.ui.components.MixPulse?,
+    blend: com.music.spotui.ui.components.SongBlend?,
+    onToggleImmersive: () -> Unit,
+    onOpenLyrics: () -> Unit,
+) {
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier = mediaModifier,
+        contentAlignment = mediaAlignment,
+    ) {
+        val artSide = if (immersive) screenHeight else minOf(contentWidth, maxHeight).coerceAtLeast(0.dp)
+        val coverInset = ((artSide - minOf(contentWidth - 48.dp, maxHeight)) / 2).coerceAtLeast(0.dp)
+        Box(
+            modifier = Modifier
+                .size(artSide)
+                .pointerInput(immersive, videoOn, canvasOn) {
+                    detectTapGestures(onTap = {
+                        if (!videoOn && canvasOn) onToggleImmersive()
+                    })
+                }
+                .pointerInput(Unit) {
+                    val threshold = 80.dp.toPx()
+                    val maxMs = 350L
+                    while (true) awaitPointerEventScope {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        var dx = 0f
+                        var dy = 0f
+                        while (true) {
+                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            val d = change.positionChange()
+                            dx += d.x; dy += d.y
+                            if (!change.pressed) {
+                                val quick = change.uptimeMillis - down.uptimeMillis <= maxMs
+                                if (quick && com.music.spotui.radio.RadioPlayer.current() == null && -dy > threshold && -dy > kotlin.math.abs(dx) * 2f) {
+                                    onOpenLyrics()
+                                }
+                                break
+                            }
+                        }
+                    }
+                },
+        ) {
+            if (showVideo) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Box {
+                        com.music.spotui.ui.components.VideoSurface(onTap = { mv.fullscreen.value = true })
+                        if (!immersive) com.music.spotui.ui.components.VideoFullscreenButton(Modifier.align(Alignment.BottomEnd))
+                    }
+                }
+            } else androidx.compose.runtime.key("artwork") {
+                LaunchedEffect(songId) {
+                    if (artworkPagerState.currentPage != 1) {
+                        onArtworkSwiped(false)
+                        artworkPagerState.scrollToPage(1)
+                    }
+                }
+                HorizontalPager(
+                    state = artworkPagerState,
+                    modifier = if (immersive) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(1f),
+                    userScrollEnabled = com.music.spotui.radio.RadioPlayer.current() == null,
+                ) { page ->
+                    val cover = when (page) {
+                        0 -> np.prev?.coverUri
+                        2 -> np.next?.coverUri
+                        else -> null
+                    } ?: songCoverUri
+                    val coverShape = RoundedCornerShape(10.dp)
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = (if (immersive) Modifier.fillMaxSize()
+                            else Modifier.padding(horizontal = coverInset).aspectRatio(1f).clip(coverShape))
+                                .graphicsLayer {
+                                    val shown = 1f - canvasProgress()
+                                    val slideFrac = if (page == 1) classicSlideX() else 0f
+                                    val slideAlpha = if (page == 1) classicSlideAlpha() else 1f
+                                    alpha = shown * slideAlpha
+                                    translationX = slideFrac * size.width
+                                    rotationZ = slideFrac * 4.5f
+                                    val beat = if (page == 1) 1f + 0.025f * (mixPulse?.level() ?: 0f) else 1f
+                                    val grow = (1f + (1f - shown) * 0.06f) * beat * (1f - 0.06f * kotlin.math.abs(slideFrac))
+                                    scaleX = grow; scaleY = grow
+                                },
+                        ) {
+                            GlideImage(
+                                modifier = Modifier.fillMaxSize().artworkLoop(
+                                    page == 1 && songPlayingState && !audioBuffering && !canvasOn && squareMotionUrl == null && !showLyrics && !adPlaying,
+                                ),
+                                model = app.myspoti.host.android.Covers.large(cover),
+                                contentScale = ContentScale.Crop,
+                                contentDescription = "",
+                            )
+                            if (page == 1 && !immersive && !canvasOn && squareMotionUrl != null) {
+                                com.music.spotui.ui.components.MotionVideo(
+                                    url = squareMotionUrl,
+                                    modifier = Modifier.fillMaxSize().clip(coverShape),
+                                    active = songPlayingState && !audioBuffering && !adPlaying && !showLyrics && !canvasOn,
+                                )
+                            }
+                        }
+                        if (page == 1) com.music.spotui.ui.components.SongBlendCover(
+                            blend,
+                            (if (immersive) Modifier.fillMaxSize()
+                            else Modifier.padding(horizontal = coverInset).aspectRatio(1f).clip(coverShape))
+                                .graphicsLayer { alpha = 1f - canvasProgress() }
+                                .mixBeat(mixPulse),
+                        )
+                    }
+                }
+            }
+            if (!immersive && (videoReady || videoOn) && !pillAboveTitle) {
+                com.music.spotui.ui.components.VideoSwitchPill(
+                    on = videoOn,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 36.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClassicPlayerControls(
+    immersive: Boolean,
+    shortWindow: Boolean,
+    pillAboveTitle: Boolean,
+    videoReady: Boolean,
+    videoOn: Boolean,
+    adPlaying: Boolean,
+    radioActive: Boolean,
+    showLyrics: Boolean,
+    lyricsState: com.music.spotui.ui.viewmodel.LyricsViewModel.State,
+    songPlayingState: Boolean,
+    audioBuffering: Boolean,
+    songTitle: String,
+    songSinger: String,
+    songCoverUri: String,
+    displayedTrackId: String,
+    shuffle: Boolean,
+    repeat: Boolean,
+    queueSongs: List<SongsModel>,
+    np: SongPlayer.NowPlaying,
+    currentTrack: SongsModel?,
+    isLiked: Boolean,
+    outgoing: SongPlayer.FadingSong?,
+    blend: com.music.spotui.ui.components.SongBlend?,
+    mv: com.music.spotui.video.MusicVideoController,
+    frameTick: () -> Long,
+    playerViewModel: PlayerViewModel,
+    navController: NavController,
+    titleScope: kotlinx.coroutines.CoroutineScope,
+    classicStepAnim: (Int) -> Unit,
+    onOpenLyrics: () -> Unit,
+    onOpenDevices: () -> Unit,
+    onOpenQueue: () -> Unit,
+) {
+    val context = LocalContext.current
+    if (!immersive) {
+        val pillIn by androidx.compose.animation.core.animateFloatAsState(
+            if (videoReady || videoOn) 1f else 0f, tween(250), label = "pillIn",
+        )
+        Box(modifier = Modifier.fillMaxWidth().height(if (shortWindow) 36.dp else 52.dp), contentAlignment = Alignment.TopCenter) {
+            if (pillAboveTitle && pillIn > 0f) com.music.spotui.ui.components.VideoSwitchPill(
+                on = videoOn,
+                modifier = Modifier
+                    .padding(bottom = if (shortWindow) 4.dp else 20.dp)
+                    .graphicsLayer { alpha = pillIn; val k = 0.85f + 0.15f * pillIn; scaleX = k; scaleY = k },
+            )
+        }
+    }
+
+    if (!immersive) {
+        if (com.music.spotui.data.preferences.PlayerLyricsCardPref.shown && !adPlaying) {
+            CurrentLyricLine(
+                lyricsState = lyricsState,
+                playing = songPlayingState && !audioBuffering,
+                position = { blend?.takeIf { outgoing != null }?.positionMs() ?: mv.position() },
+                onOpenLyrics = { if (!radioActive) onOpenLyrics() },
+                modifier = Modifier.padding(horizontal = 24.dp),
+                visible = !showLyrics,
+            )
+        }
+        PlayerInfo(
+            songTitle = outgoing?.title ?: songTitle,
+            songSinger = outgoing?.artist ?: songSinger,
+            wordsAlpha = { blend?.wordsAlpha() ?: 1f },
+            explicit = outgoing == null && (np.explicit || currentTrack?.explicit == true),
+            liked = com.music.spotui.radio.RadioPlayer.likedOr(isLiked),
+            onLikeClick = { playerViewModel.updateLikeState(!com.music.spotui.radio.RadioPlayer.likedOr(isLiked)) },
+            likeSong = { nowPlayingSong(playerViewModel) },
+            adPlaying = adPlaying,
+            onTitleClick = { openNowPlayingAlbum(playerViewModel, songSinger, titleScope) { navController.navigate(it) } },
+            onArtistClick = {
+                playerViewModel.goToArtist(SongPlayer.currentTrackId, songSinger) { route ->
+                    navController.navigate(route)
+                }
+            },
+            artistCredit = com.music.spotui.ui.components.rememberArtistCredit(displayedTrackId, outgoing?.artist ?: songSinger, Color.White.copy(alpha = 0.7f)) { a ->
+                navController.navigate(com.music.spotui.ui.components.ArtistChooser.routeOf(a))
+            },
+        )
+
+        var isDragging by remember { mutableStateOf(false) }
+        var dragValue by remember { mutableStateOf(0f) }
+        val duration = outgoing?.durationMs ?: mv.duration()
+        val outgoingAt = blend?.takeIf { outgoing != null }
+        SpotifySeekBar(
+            fraction = {
+                frameTick()
+                if (isDragging) dragValue else {
+                    val d = if (outgoingAt != null) duration else mv.duration()
+                    val at = outgoingAt?.positionMs() ?: mv.position()
+                    if (d > 0) (at.toFloat() / d).coerceIn(0f, 1f) else 0f
+                }
+            },
+            onDrag = { isDragging = true; dragValue = it },
+            onRelease = {
+                val target = (dragValue * mv.duration()).toLong()
+                mv.seekTo(target)
+                isDragging = false
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .padding(top = if (shortWindow) 6.dp else 11.dp),
+        )
+        PlayerTimeLabels(Modifier.padding(horizontal = 24.dp)) {
+            ElapsedLabel(
+                songPlayingState,
+                if (isDragging) (dragValue * duration).toLong() else null,
+                position = outgoingAt?.let { o -> { o.positionMs() } } ?: mv::position,
+            ) {
+                playerViewModel.formatDuration(it)
+            }
+            Text(
+                text = playerViewModel.formatDuration(duration.coerceAtLeast(0)),
+                color = Color.White.copy(alpha = 0.7f),
+                fontSize = 13.sp,
+                lineHeight = 14.sp,
+            )
+        }
+
+        PlayerFull(
+            songPlayingState,
+            playerViewModel,
+            context,
+            shuffle,
+            repeat,
+            queueSongs,
+            compact = shortWindow,
+            onStepAnim = classicStepAnim,
+        )
+
+        PlayerConnectRow(
+            context = context,
+            title = songTitle,
+            artist = songSinger,
+            coverUri = songCoverUri,
+            onDevices = onOpenDevices,
+            onQueue = onOpenQueue,
+            queueEnabled = !radioActive,
+        )
+        val extTrack = androidx.compose.runtime.remember(songTitle, songSinger) { com.music.spotui.extensions.Extensions.currentTrack() }
+        com.music.spotui.extensions.MirrorIndicator()
+        com.music.spotui.extensions.ExtensionPlayerButtons(extTrack)
+        Spacer(modifier = Modifier.height(4.dp))
     }
 }
 

@@ -67,10 +67,70 @@ object Haptics {
             composePrimitives(
                 fallbackConstant = if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_FREQUENT_TICK else HapticFeedbackConstants.CLOCK_TICK,
                 fallbackAlt = HapticFeedbackConstants.CLOCK_TICK,
-                Triple(VibrationEffect.Composition.PRIMITIVE_TICK, 0.36f, 0),
+                Triple(VibrationEffect.Composition.PRIMITIVE_TICK, 0.34f, 0),
             )
         } else {
             perform(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
+
+    /** Ultra-subtle navigation tab / sheet pill tick so tab switching feels effortless, never buzzy. */
+    fun navTab() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            composePrimitives(
+                fallbackConstant = if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_FREQUENT_TICK else HapticFeedbackConstants.CLOCK_TICK,
+                fallbackAlt = HapticFeedbackConstants.CLOCK_TICK,
+                Triple(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.24f, 0),
+            )
+        } else {
+            light()
+        }
+    }
+
+    /** Delicate tactile pop when jumping to a lyrics line. */
+    fun lyricTap() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            composePrimitives(
+                fallbackConstant = if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_TICK else HapticFeedbackConstants.CLOCK_TICK,
+                fallbackAlt = HapticFeedbackConstants.CLOCK_TICK,
+                Triple(VibrationEffect.Composition.PRIMITIVE_TICK, 0.30f, 0),
+            )
+        } else {
+            perform(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
+
+    /** Subtle crisp feedback when opening contextual 3-dot menus and sheets. */
+    fun menuOpen() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            composePrimitives(
+                fallbackConstant = HapticFeedbackConstants.CONTEXT_CLICK,
+                fallbackAlt = HapticFeedbackConstants.CLOCK_TICK,
+                Triple(VibrationEffect.Composition.PRIMITIVE_TICK, 0.42f, 0),
+            )
+        } else {
+            perform(HapticFeedbackConstants.CONTEXT_CLICK)
+        }
+    }
+
+    /** Crisp, intentional play/pause feedback: slightly firmer on play, softer release on pause. */
+    fun playPause(willPlay: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (willPlay) {
+                composePrimitives(
+                    fallbackConstant = HapticFeedbackConstants.CONTEXT_CLICK,
+                    fallbackAlt = HapticFeedbackConstants.CLOCK_TICK,
+                    Triple(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.56f, 0),
+                )
+            } else {
+                composePrimitives(
+                    fallbackConstant = HapticFeedbackConstants.CLOCK_TICK,
+                    fallbackAlt = HapticFeedbackConstants.CLOCK_TICK,
+                    Triple(VibrationEffect.Composition.PRIMITIVE_TICK, 0.40f, 0),
+                )
+            }
+        } else {
+            perform(HapticFeedbackConstants.CONTEXT_CLICK)
         }
     }
 
@@ -80,7 +140,7 @@ object Haptics {
             composePrimitives(
                 fallbackConstant = HapticFeedbackConstants.CONTEXT_CLICK,
                 fallbackAlt = HapticFeedbackConstants.CLOCK_TICK,
-                Triple(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.58f, 0),
+                Triple(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.54f, 0),
             )
         } else {
             perform(HapticFeedbackConstants.CONTEXT_CLICK)

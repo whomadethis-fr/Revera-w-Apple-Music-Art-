@@ -2,6 +2,8 @@ package com.music.spotui.ui.immersive.sheets
 
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -38,6 +41,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -100,9 +105,9 @@ fun ImmersiveSongOptionsSheet(
     var showQuality by remember { mutableStateOf(false) }
     var showDevices by remember { mutableStateOf(false) }
     var showAbLoop by remember { mutableStateOf(false) }
-    var showLyricsSync by remember { mutableStateOf(false) }
+    var showPlaybackSource by remember { mutableStateOf(false) }
 
-    if (showLyricsSync) { com.music.spotui.ui.components.SoloistLyricsSyncSheet(onDismiss = { showLyricsSync = false; onDismiss() }); return }
+    if (showPlaybackSource) { SoloistPlaybackSourceSheet(onDismiss = { showPlaybackSource = false; onDismiss() }); return }
     if (showAbLoop) { com.music.spotui.ui.components.AbLoopSheet(onDismiss = { showAbLoop = false; onDismiss() }); return }
     if (showQuality) { com.music.spotui.ui.components.QualitySheet(onDismiss = { showQuality = false; onDismiss() }); return }
     if (showDevices) { com.music.spotui.ui.components.DevicesSheet(onDismiss = { showDevices = false; onDismiss() }); return }
@@ -132,6 +137,8 @@ fun ImmersiveSongOptionsSheet(
 
     ImmersivePopoverMenu(onDismiss = onDismiss, coverUrl = song.coverUri) {
         val accent = LocalImmersiveSheetTint.current.accent
+        val closePopover = LocalPopoverDismiss.current
+        val dismissSmooth: () -> Unit = { closePopover(onDismiss) }
 
         // ── Group 1: BitChord Top 3-Tile Quick Action Row (Like · Dislike · Share) ──
         ImmersivePopoverQuickActions {
@@ -154,7 +161,7 @@ fun ImmersiveSongOptionsSheet(
                 Haptics.toggle(!hidden)
                 if (hidden) com.music.spotui.data.preferences.HiddenSongs.show(context, song.spotifyTrackId)
                 else SongPlayer.hideSong(song)
-                onDismiss()
+                dismissSmooth()
             }
             ImmersivePopoverQuickAction(
                 icon = Icons.Rounded.Share,
@@ -162,9 +169,11 @@ fun ImmersiveSongOptionsSheet(
                 enabled = hasId || isRadio,
             ) {
                 Haptics.light()
-                if (isRadio) com.music.spotui.radio.RadioPlayer.share(context)
-                else SpotifyCode.show(ShareTarget("spotify:track:${song.spotifyTrackId}", song.title, song.singer, song.coverUri))
-                onDismiss()
+                closePopover {
+                    if (isRadio) com.music.spotui.radio.RadioPlayer.share(context)
+                    else SpotifyCode.show(ShareTarget("spotify:track:${song.spotifyTrackId}", song.title, song.singer, song.coverUri))
+                    onDismiss()
+                }
             }
         }
 
@@ -176,7 +185,7 @@ fun ImmersiveSongOptionsSheet(
                     ImmersivePopoverRow(
                         icon = Icons.Rounded.Speed,
                         label = stringResource(R.string.playback_speed),
-                    ) { showSpeed = true }
+                    ) { closePopover { showSpeed = true } }
                 } else {
                     val activeRate = abs(EqualizerPref.speed - 1f) > 0.005f || abs(EqualizerPref.pitch - 1f) > 0.005f
                     ImmersivePopoverRow(
@@ -184,7 +193,7 @@ fun ImmersiveSongOptionsSheet(
                         label = stringResource(R.string.pitch_speed_title),
                         subtitle = formatSpeedPitchSummary(EqualizerPref.speed, EqualizerPref.pitch, EqualizerPref.pitchSpeedSynced),
                         tint = if (activeRate) accent else null,
-                    ) { showPitchSpeed = true }
+                    ) { closePopover { showPitchSpeed = true } }
                 }
             }
             val sleepEndsAt = SongPlayer.sleepEndsAt.value
@@ -217,14 +226,16 @@ fun ImmersiveSongOptionsSheet(
                 label = stringResource(R.string.context_menu_sleep_timer),
                 subtitle = sleepSubtitle,
                 tint = if (sleepActive) accent else null,
-            ) { showSleep = true }
+            ) { closePopover { showSleep = true } }
             if (!isRadio && com.music.spotui.di.LocalPlayer.active.value) {
                 ImmersivePopoverRow(
                     icon = Icons.Rounded.GraphicEq,
                     label = stringResource(R.string.equalizer_title),
                 ) {
-                    onDismiss()
-                    navController.navigate(com.music.spotui.ui.navigation.Routes.Equalizer.route)
+                    closePopover {
+                        onDismiss()
+                        navController.navigate(com.music.spotui.ui.navigation.Routes.Equalizer.route)
+                    }
                 }
             }
         }
@@ -235,20 +246,22 @@ fun ImmersiveSongOptionsSheet(
             icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
             label = stringResource(R.string.context_menu_add_to_playlist),
             enabled = hasId,
-        ) { showSavedIn = true }
+        ) { closePopover { showSavedIn = true } }
         ImmersivePopoverRow(
             icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
             label = stringResource(R.string.context_menu_add_to_another_playlist),
             enabled = hasId,
-        ) { showAddTo = true }
+        ) { closePopover { showAddTo = true } }
         if (onRemoveFromPlaylist != null) {
             ImmersivePopoverRow(
                 icon = Icons.Rounded.DeleteOutline,
                 label = stringResource(R.string.context_menu_remove_from_playlist),
                 enabled = hasId,
             ) {
-                onDismiss()
-                onRemoveFromPlaylist()
+                closePopover {
+                    onDismiss()
+                    onRemoveFromPlaylist()
+                }
             }
         }
 
@@ -259,12 +272,14 @@ fun ImmersiveSongOptionsSheet(
             label = stringResource(R.string.context_menu_go_to_song_radio),
             enabled = hasId,
         ) {
-            onDismiss()
-            playerViewModel.goToSongRadio(
-                song.spotifyTrackId, song.title,
-                navigate = { route -> navController.navigate(route) },
-                onFailed = { toast(context.getString(R.string.song_radio_failed)) },
-            )
+            closePopover {
+                onDismiss()
+                playerViewModel.goToSongRadio(
+                    song.spotifyTrackId, song.title,
+                    navigate = { route -> navController.navigate(route) },
+                    onFailed = { toast(context.getString(R.string.song_radio_failed)) },
+                )
+            }
         }
         if (!nowPlaying) {
             ImmersivePopoverRow(
@@ -273,7 +288,7 @@ fun ImmersiveSongOptionsSheet(
                 enabled = SongQueue.canQueue(song),
             ) {
                 SongQueue.add(context, song, next = true)
-                onDismiss()
+                dismissSmooth()
             }
             ImmersivePopoverRow(
                 icon = Icons.AutoMirrored.Rounded.QueueMusic,
@@ -281,7 +296,7 @@ fun ImmersiveSongOptionsSheet(
                 enabled = SongQueue.canQueue(song),
             ) {
                 SongQueue.add(context, song)
-                onDismiss()
+                dismissSmooth()
             }
         } else if (onOpenQueue != null) {
             ImmersivePopoverRow(
@@ -289,8 +304,10 @@ fun ImmersiveSongOptionsSheet(
                 label = stringResource(R.string.context_menu_go_to_queue),
                 enabled = !isRadio,
             ) {
-                onDismiss()
-                onOpenQueue()
+                closePopover {
+                    onDismiss()
+                    onOpenQueue()
+                }
             }
         }
         val offline = com.music.spotui.data.offline.OfflineStore.statusOf(downloadKey)
@@ -305,7 +322,7 @@ fun ImmersiveSongOptionsSheet(
                     true
                 } else com.music.spotui.data.offline.OfflineCollections.removeSong(downloadKey)
                 toast(if (gone) context.getString(R.string.toast_undownload) else com.music.spotui.data.offline.OfflineCollections.keptMessage(context, downloadKey))
-                onDismiss()
+                dismissSmooth()
             }
             offline == com.music.spotui.data.offline.OfflineStatus.Queued ||
                 offline is com.music.spotui.data.offline.OfflineStatus.Downloading -> ImmersivePopoverRow(
@@ -315,7 +332,7 @@ fun ImmersiveSongOptionsSheet(
             ) {
                 if (episodeKey != null) com.music.spotui.data.offline.PodcastDownloader.cancel(downloadKey)
                 else com.music.spotui.data.offline.OfflineDownloader.cancel(downloadKey)
-                onDismiss()
+                dismissSmooth()
             }
             else -> ImmersivePopoverRow(
                 icon = Icons.Rounded.ArrowCircleDown,
@@ -330,7 +347,7 @@ fun ImmersiveSongOptionsSheet(
                     Haptics.confirm()
                     toast(context.getString(R.string.download_notification_downloading))
                 }
-                onDismiss()
+                dismissSmooth()
             }
         }
 
@@ -342,8 +359,10 @@ fun ImmersiveSongOptionsSheet(
             subtitle = song.album.takeIf { it.isNotBlank() },
             enabled = !isRadio && (song.album.isNotBlank() || song.albumId.isNotBlank()),
         ) {
-            onDismiss()
-            navController.navigate(albumRoute(song.album, song.singer, song.albumId))
+            closePopover {
+                onDismiss()
+                navController.navigate(albumRoute(song.album, song.singer, song.albumId))
+            }
         }
         ImmersivePopoverRow(
             icon = Icons.Rounded.Mic,
@@ -351,19 +370,21 @@ fun ImmersiveSongOptionsSheet(
             subtitle = song.singer.takeIf { it.isNotBlank() },
             enabled = !isRadio && song.singer.isNotBlank(),
         ) {
-            onDismiss()
-            playerViewModel.goToArtist(song.spotifyTrackId, song.singer) { route -> navController.navigate(route) }
+            closePopover {
+                onDismiss()
+                playerViewModel.goToArtist(song.spotifyTrackId, song.singer) { route -> navController.navigate(route) }
+            }
         }
         ImmersivePopoverRow(
             icon = Icons.Rounded.Info,
             label = stringResource(R.string.track_credits),
             enabled = hasId,
-        ) { showCredits = true }
+        ) { closePopover { showCredits = true } }
         if (nowPlaying && hasId && !isEpisode && com.music.spotui.data.preferences.GeniusPref.on) {
             ImmersivePopoverRow(
                 icon = Icons.Rounded.Lightbulb,
                 label = stringResource(R.string.lyrics_meaning_title),
-            ) { showMeaning = true }
+            ) { closePopover { showMeaning = true } }
         }
 
         // ── Group 6: Lyrics actions (when lyrics panel is open) ──
@@ -381,7 +402,7 @@ fun ImmersiveSongOptionsSheet(
             if (lyrics != null) {
                 ImmersivePopoverRow(Icons.Rounded.Share, stringResource(R.string.lyrics_share)) {
                     lyricsVm.startSelecting()
-                    onDismiss()
+                    dismissSmooth()
                 }
             }
             if (lyrics != null && !sameLanguage) {
@@ -390,7 +411,7 @@ fun ImmersiveSongOptionsSheet(
                     stringResource(if (lyrics.showTranslation) R.string.lyrics_fullscreen_translate_button_enabled_readout_value else R.string.lyrics_fullscreen_context_menu_main_page_translate_lyrics_action),
                 ) {
                     lyricsVm.toggleTranslation(target)
-                    onDismiss()
+                    dismissSmooth()
                 }
             }
             if (lyrics != null && lyrics.lyrics.hasRomanization) {
@@ -401,11 +422,11 @@ fun ImmersiveSongOptionsSheet(
                     tint = if (on) accent else null,
                 ) {
                     com.music.spotui.data.preferences.LyricsRomanizationPref.set(context, !on)
-                    onDismiss()
+                    dismissSmooth()
                 }
             }
             if (lyricsState !is com.music.spotui.ui.viewmodel.LyricsViewModel.State.Loading) {
-                ImmersivePopoverRow(Icons.Rounded.SwapHoriz, stringResource(R.string.lyrics_other_source)) { showSources = true }
+                ImmersivePopoverRow(Icons.Rounded.SwapHoriz, stringResource(R.string.lyrics_other_source)) { closePopover { showSources = true } }
             }
         }
 
@@ -413,46 +434,76 @@ fun ImmersiveSongOptionsSheet(
         ImmersivePopoverSeparator()
         if (nowPlaying) {
             val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
-            val soloistActive = !com.music.spotui.di.LocalPlayer.active.value &&
-                SongPlayer.activeDevice.value == null &&
-                soloistState.running && soloistState.loggedIn &&
-                (soloistState.active || soloistState.playing)
-            val lyricsOffsetMs by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsState()
-            LaunchedEffect(soloistActive) {
-                if (soloistActive) com.music.spotui.soloist.SoloistEngine.loadLyricsOffset(context)
+            val soloistActive = SongPlayer.isUsingSoloistNow()
+            val canSwitchSource = SongPlayer.canSwitchPlaybackSourceWithSoloist()
+            if (canSwitchSource) {
+                ImmersivePopoverRow(
+                    icon = Icons.Rounded.SwapHoriz,
+                    label = "Playback Source",
+                    value = SongPlayer.currentPlaybackSourceLabel(),
+                    tint = if (soloistActive) accent else null,
+                ) { closePopover { showPlaybackSource = true } }
             }
             if (soloistActive) {
                 ImmersivePopoverRow(
                     icon = Icons.Rounded.GraphicEq,
-                    label = "Soloist Quality",
+                    label = "Soloist (Beta) Quality",
                     value = com.music.spotui.soloist.SoloistEngine.compactQualityLabel(context),
                     tint = if (soloistState.isLossless) accent else null,
-                ) { showQuality = true }
-                ImmersivePopoverRow(
-                    icon = Icons.Rounded.Tune,
-                    label = "Lyrics Sync",
-                    value = com.music.spotui.soloist.SoloistEngine.formatLyricsOffset(lyricsOffsetMs),
-                    tint = if (lyricsOffsetMs != 0L) accent else null,
-                ) { showLyricsSync = true }
+                ) { closePopover { showQuality = true } }
             }
             val ab = SongPlayer.abLoop.value
             ImmersivePopoverRow(
                 icon = Icons.Rounded.Repeat,
                 label = stringResource(R.string.ab_loop_title),
                 tint = if (ab.aMs != null || ab.bMs != null) accent else null,
-            ) { showAbLoop = true }
-            if (!soloistActive && !com.music.spotui.data.preferences.PlayerSourceLinePref.shown) {
-                ImmersivePopoverRow(Icons.Rounded.GraphicEq, stringResource(R.string.quality_sheet_title)) { showQuality = true }
+            ) { closePopover { showAbLoop = true } }
+            if (!soloistActive) {
+                val currentQualityLabel = com.music.spotui.ui.components.playingSourceLabel().takeIf { it.isNotBlank() }
+                ImmersivePopoverRow(
+                    icon = Icons.Rounded.GraphicEq,
+                    label = stringResource(R.string.quality_sheet_title),
+                    subtitle = currentQualityLabel,
+                ) { closePopover { showQuality = true } }
             }
             if (!com.music.spotui.data.preferences.PlayerCapsulePref.shown) {
-                ImmersivePopoverRow(Icons.Rounded.Devices, stringResource(R.string.listen_on)) { showDevices = true }
+                ImmersivePopoverRow(Icons.Rounded.Devices, stringResource(R.string.listen_on)) { closePopover { showDevices = true } }
             }
-            ImmersivePopoverRow(Icons.Rounded.Analytics, stringResource(R.string.nerd_title)) { showNerd = true }
+            ImmersivePopoverRow(Icons.Rounded.Analytics, stringResource(R.string.nerd_title)) { closePopover { showNerd = true } }
+            val isTrackCached by produceState(false, song.spotifyTrackId, song.url, isRadio) {
+                value = if (isRadio) false else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.music.spotui.data.offline.ExtStreamCache.isTrackCached(context, song.spotifyTrackId, song.url)
+                }
+            }
+            if (!isRadio && isTrackCached) {
+                ImmersivePopoverRow(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = "Remove from cache",
+                ) {
+                    val appCtx = context.applicationContext
+                    app.myspoti.host.android.MyspotiRuntime.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val removed = com.music.spotui.data.offline.ExtStreamCache.removeTrackFromCache(
+                            appCtx,
+                            song.spotifyTrackId,
+                            song.url,
+                        )
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            Toast.makeText(
+                                appCtx,
+                                if (removed) "Removed from cache" else "Track is not cached",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                    Haptics.confirm()
+                    dismissSmooth()
+                }
+            }
         }
         if (hasId && !isRadio) {
             ImmersivePopoverRow(Icons.Rounded.ContentCopy, stringResource(R.string.copy_link)) {
                 SpotifyCode.copyLink(context, "spotify:track:${song.spotifyTrackId}")
-                onDismiss()
+                dismissSmooth()
             }
         }
         if (isEpisode) {
@@ -470,7 +521,7 @@ fun ImmersiveSongOptionsSheet(
                     runCatching { app.myspoti.host.android.MyspotiRuntime.api.podcasts.setEpisodeSaved(episodeUri, save) }
                 }
                 Haptics.confirm()
-                onDismiss()
+                dismissSmooth()
             }
         }
         val trackUri = "spotify:track:${song.spotifyTrackId}"
@@ -487,7 +538,7 @@ fun ImmersiveSongOptionsSheet(
                 runCatching { app.myspoti.host.android.MyspotiRuntime.api.extras.setExcludedFromTaste(trackUri, exclude) }
             }
             Haptics.confirm()
-            onDismiss()
+            dismissSmooth()
         }
         val artistBan by produceState<Pair<String, Boolean>?>(null, trackUri) {
             if (!hasId) return@produceState
@@ -508,12 +559,51 @@ fun ImmersiveSongOptionsSheet(
             }
             toast(context.getString(if (banned) R.string.artist_unbanned else R.string.artist_banned, song.singer.substringBefore(",").trim()))
             Haptics.confirm()
-            onDismiss()
+            dismissSmooth()
         }
 
         // Extension entries
         if (hasId) com.music.spotui.extensions.ExtensionMenuEntries(
-            app.myspoti.extensions.Surface.TRACK_MENU, trackUri, song.title, song.singer, onDone = onDismiss,
+            app.myspoti.extensions.Surface.TRACK_MENU, trackUri, song.title, song.singer, onDone = dismissSmooth,
         )
     }
 }
+
+@Composable
+private fun SoloistPlaybackSourceSheet(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val usingSoloist = SongPlayer.isUsingSoloistNow()
+    val altLabel = SongPlayer.availableAlternatePlaybackSourceLabel() ?: return
+    ImmersiveSheet(onDismiss = onDismiss) {
+        ImmersiveSheetTitle(
+            title = "Playback Source",
+            subtitle = "Choose which engine handles playback",
+        )
+        ImmersiveSheetDivider()
+        ImmersiveSheetOption(
+            label = "Soloist",
+            detail = "Lossless FLAC & direct Spotify Connect engine",
+            selected = usingSoloist,
+            onClick = {
+                Haptics.toggle(true)
+                SongPlayer.switchPlaybackSource(toSoloist = true)
+                Toast.makeText(context, "Switched playback to Soloist", Toast.LENGTH_SHORT).show()
+                onDismiss()
+            },
+        )
+        ImmersiveSheetOption(
+            label = altLabel,
+            detail = "Pauses Soloist and hands off track & position cleanly",
+            selected = !usingSoloist,
+            onClick = {
+                Haptics.toggle(false)
+                SongPlayer.switchPlaybackSource(toSoloist = false)
+                Toast.makeText(context, "Switched playback to $altLabel", Toast.LENGTH_SHORT).show()
+                onDismiss()
+            },
+        )
+        ImmersiveSheetDivider()
+        ImmersiveSheetNote(text = stringResource(R.string.soloist_wip_queue_note))
+    }
+}
+

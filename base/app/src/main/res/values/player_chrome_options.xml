@@ -6,7 +6,7 @@
     <string name="chrome_canvas">Unobstructed Canvas</string>
     <string name="chrome_canvas_detail">Hide playback controls while Canvas plays; tap the video to show them</string>
     <string name="player_cover_fullscreen">Full-screen cover art</string>
-    <string name="player_cover_fullscreen_detail">Fill the player with cover art; turn off to use the size slider</string>
+    <string name="player_cover_fullscreen_detail">Fill the player with cover art; turn off for a square cover with Apple Music motion on Now Playing and Album view over a blurred album backdrop</string>
     <string name="player_cover_size">Cover art size</string>
     <string name="player_cover_size_detail">Adjust the cover size below full screen</string>
 </resources>

@@ -13,6 +13,7 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -352,6 +353,55 @@ fun SongOptionsSheet(
                 SpotifyCode.copyLink(context, "spotify:track:${song.spotifyTrackId}"); onDismiss()
             }
             if (nowPlaying) {
+                var showPlaybackSourceDialog by remember { mutableStateOf(false) }
+                if (SongPlayer.canSwitchPlaybackSourceWithSoloist()) {
+                    val usingSoloist = SongPlayer.isUsingSoloistNow()
+                    MenuRow(
+                        Icons.Outlined.GraphicEq,
+                        "Playback Source · ${SongPlayer.currentPlaybackSourceLabel()}",
+                        tint = if (usingSoloist) MenuGreen else MenuIconColor,
+                    ) { showPlaybackSourceDialog = true }
+                }
+                if (showPlaybackSourceDialog) {
+                    val altLabel = SongPlayer.availableAlternatePlaybackSourceLabel() ?: "Web Player"
+                    val usingSoloist = SongPlayer.isUsingSoloistNow()
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { showPlaybackSourceDialog = false },
+                        containerColor = com.music.spotui.ui.theme.tone(0xFF282828),
+                        title = { Text("Playback Source", color = AppText) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MenuRow(
+                                    Icons.Default.Check.takeIf { usingSoloist },
+                                    "Soloist",
+                                    tint = if (usingSoloist) MenuGreen else MenuIconColor,
+                                ) {
+                                    com.music.spotui.di.Haptics.toggle(true)
+                                    SongPlayer.switchPlaybackSource(toSoloist = true)
+                                    toast("Switched playback to Soloist")
+                                    showPlaybackSourceDialog = false
+                                    onDismiss()
+                                }
+                                MenuRow(
+                                    Icons.Default.Check.takeIf { !usingSoloist },
+                                    altLabel,
+                                    tint = if (!usingSoloist) MenuGreen else MenuIconColor,
+                                ) {
+                                    com.music.spotui.di.Haptics.toggle(false)
+                                    SongPlayer.switchPlaybackSource(toSoloist = false)
+                                    toast("Switched playback to $altLabel")
+                                    showPlaybackSourceDialog = false
+                                    onDismiss()
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(onClick = { showPlaybackSourceDialog = false }) {
+                                Text(stringResource(R.string.cancel), color = AppText)
+                            }
+                        },
+                    )
+                }
                 val active = SongPlayer.sleepEndsAt.value != null
                 MenuRow(
                     Icons.Default.Bedtime,
@@ -369,6 +419,32 @@ fun SongOptionsSheet(
                     MenuRow(Icons.Outlined.GraphicEq, stringResource(R.string.quality_sheet_title)) { showQuality = true }
                 }
                 MenuRow(Icons.Outlined.Analytics, stringResource(R.string.nerd_title)) { showNerd = true }
+                val isTrackCached by androidx.compose.runtime.produceState(false, song.spotifyTrackId, song.url, isRadio) {
+                    value = if (isRadio) false else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.music.spotui.data.offline.ExtStreamCache.isTrackCached(context, song.spotifyTrackId, song.url)
+                    }
+                }
+                if (!isRadio && isTrackCached) {
+                    MenuRow(Icons.Outlined.Delete, "Remove from cache") {
+                        val appCtx = context.applicationContext
+                        app.myspoti.host.android.MyspotiRuntime.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val removed = com.music.spotui.data.offline.ExtStreamCache.removeTrackFromCache(
+                                appCtx,
+                                song.spotifyTrackId,
+                                song.url,
+                            )
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                Toast.makeText(
+                                    appCtx,
+                                    if (removed) "Removed from cache" else "Track is not cached",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                        com.music.spotui.di.Haptics.confirm()
+                        onDismiss()
+                    }
+                }
             }
             // Entries from extensions (menu.items), after the app's own; each names its extension.
             if (hasId) com.music.spotui.extensions.ExtensionMenuEntries(

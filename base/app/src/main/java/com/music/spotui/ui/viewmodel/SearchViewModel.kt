@@ -74,20 +74,72 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         }
     }
 
+    /**
+     * Plays a tapped track from Search:
+     * - When the search is for an artist and [song] is by that artist, preserves that artist's
+     *   song order in the queue (or shuffles the artist's liked songs when shuffle is active).
+     * - Otherwise starts a clean radio from the selected track.
+     */
+    fun playFromSearch(
+        song: SongsModel,
+        searchQuery: String,
+        results: SearchResults,
+        context: android.content.Context,
+    ) {
+        val matchedArtist = com.music.spotui.ui.screens.SearchRanker.matchedArtistForSong(searchQuery, results, song)
+        if (matchedArtist != null) {
+            val normArtist = matchedArtist.lowercase().trim()
+            val artistSongs = results.songs.filter {
+                it.singer.lowercase().contains(normArtist) || it.id == song.id
+            }.distinctBy { it.spotifyTrackId.ifBlank { it.url } }
+            if (artistSongs.size >= 2) {
+                currentSongState.updateQueue(artistSongs)
+                val artistUri = results.artists.firstOrNull {
+                    it.name.equals(matchedArtist, ignoreCase = true)
+                }?.id?.takeIf { it.isNotBlank() }?.let { "spotify:artist:$it" }
+                    ?: song.artistIds.firstOrNull()?.takeIf { it.isNotBlank() }?.let { "spotify:artist:$it" }
+                    ?: ""
+                com.music.spotui.di.SongPlayer.playArtistSearchSelection(
+                    selected = song,
+                    artistTracks = artistSongs,
+                    artistName = matchedArtist,
+                    artistUri = artistUri,
+                )
+                return
+            }
+        }
+        startRadioFromSong(song)
+        com.music.spotui.di.SongPlayer.playSong(song.url, context, songs = listOf(song), alone = true)
+    }
+
+    private var lastSubmittedNorm = ""
+
     fun search(query: String) {
         this.query = query
-        searchJob?.cancel()
-        // Typed again lately (back to a shorter text, a retyped word): the results of then, at once.
+        val norm = query.trim().lowercase()
+        if (norm.isBlank()) {
+            searchJob?.cancel()
+            lastSubmittedNorm = ""
+            _results.value = Response.Success(SearchResults())
+            _songs.value = Response.Success(emptyList())
+            return
+        }
+        // Typed again lately (back to a shorter text, a retyped word): return cached results immediately.
         RecentSearches.get(query)?.let { cached ->
+            searchJob?.cancel()
+            lastSubmittedNorm = norm
             _results.value = Response.Success(cached)
             _songs.value = Response.Success(cached.songs)
             return
         }
+        if (norm == lastSubmittedNorm && searchJob?.isActive == true) return
+        searchJob?.cancel()
+        lastSubmittedNorm = norm
         searchJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(300) // the debounce: a result per pause in typing, not per letter
+            delay(170) // crisp debounce: fast response without firing per keystroke
             var last: SearchResults? = null
-            repository.searchEverything(query).collect { result ->
-                // While the next results load, the last ones stay on screen.
+            repository.searchEverything(query.trim()).collect { result ->
+                // While the next results load, keep the previous results visible without jarring flashes.
                 val keep = result is Response.Loading && (_results.value as? Response.Success)?.data?.let { it != SearchResults() } == true
                 if (!keep) _results.value = result
                 if (result is Response.Success) last = result.data

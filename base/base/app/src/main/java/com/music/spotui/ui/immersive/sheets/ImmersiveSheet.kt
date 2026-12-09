@@ -76,6 +76,8 @@ import com.music.spotui.ui.immersive.components.rememberImmersiveOverscrollFacto
 import com.music.spotui.ui.immersive.motion.ImmersiveMotion
 import com.music.spotui.ui.look.rememberArtworkColors
 import com.music.spotui.ui.look.rememberReduceMotion
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 /** The sheets' top corners (BitChord's `SHEET_SHAPE`). */
 val ImmersiveSheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
@@ -96,6 +98,9 @@ enum class ImmersiveRowStyle { Sheet, Menu }
 /** Set by whichever surface the rows are drawn on; see [ImmersiveHeldContextMenu]. */
 val LocalImmersiveRowStyle = staticCompositionLocalOf { ImmersiveRowStyle.Sheet }
 
+/** True when the active [ImmersiveSheet] uses a light surface (Immersive Light Mode outside Now Playing). */
+val LocalImmersiveSheetLight = staticCompositionLocalOf { false }
+
 /**
  * A cover's colours made into a sheet tint: a deep wash of its dominant colour for the ground
  * and a brightened version for the accent. Without a cover ([imageUrl] null) the flat ground and
@@ -105,14 +110,26 @@ val LocalImmersiveRowStyle = staticCompositionLocalOf { ImmersiveRowStyle.Sheet 
 @Composable
 fun rememberImmersiveSheetTint(imageUrl: String?): ImmersiveSheetTint {
     val hasCover = !imageUrl.isNullOrBlank()
+    val isLight = Immersive.isLight && !com.music.spotui.ui.navigation.PlayerSheet.open.value
+    val currentAccent = Immersive.Accent
     val colors = rememberArtworkColors(if (hasCover) spotifyImageUrl(imageUrl) ?: imageUrl else null).colors
-    val seed = colors.firstOrNull() ?: Immersive.Accent
-    val target = remember(seed, hasCover) {
-        if (!hasCover) return@remember ImmersiveSheetTint(FlatSheetColor, Immersive.Accent)
+    val seed = colors.firstOrNull() ?: currentAccent
+    val target = remember(seed, hasCover, isLight, currentAccent) {
+        if (!hasCover) {
+            return@remember ImmersiveSheetTint(if (isLight) Color(0xFFF7F7FA) else FlatSheetColor, currentAccent)
+        }
         val hsl = FloatArray(3)
         ColorUtils.colorToHSL(seed.toArgb(), hsl)
-        val ground = floatArrayOf(hsl[0], hsl[1].coerceIn(0.25f, 0.6f), 0.14f)
-        val accent = floatArrayOf(hsl[0], hsl[1].coerceIn(0.55f, 1f), 0.68f)
+        val ground = if (isLight) {
+            floatArrayOf(hsl[0], hsl[1].coerceIn(0.16f, 0.38f), 0.93f)
+        } else {
+            floatArrayOf(hsl[0], hsl[1].coerceIn(0.25f, 0.6f), 0.14f)
+        }
+        val accent = if (isLight) {
+            floatArrayOf(hsl[0], hsl[1].coerceIn(0.58f, 0.95f), 0.44f)
+        } else {
+            floatArrayOf(hsl[0], hsl[1].coerceIn(0.55f, 1f), 0.68f)
+        }
         ImmersiveSheetTint(
             Color(ColorUtils.HSLToColor(ground)),
             Color(ColorUtils.HSLToColor(accent)),
@@ -128,7 +145,7 @@ fun rememberImmersiveSheetTint(imageUrl: String?): ImmersiveSheetTint {
  * The bottom sheet of the Immersive look. A Material modal sheet, so it drags with the finger,
  * flings away with velocity and settles on the usual dismissal thresholds, but painted here:
  * with an [imageUrl] it wears that cover's colours (the cover blurred across the top, dissolving
- * into the tint, as BitChord's song sheet does), without one a flat dark ground.
+ * into the tint, as BitChord's song sheet does), without one a flat ground.
  *
  * The rows scroll inside, capped at [maxHeightFraction] of the screen (or exactly that when
  * [expand] is set, for lists that bring their own scrolling), with the iOS rubber band.
@@ -145,6 +162,8 @@ fun ImmersiveSheet(
     scrollable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val overPlayer = com.music.spotui.ui.navigation.PlayerSheet.open.value
+    val sheetLight = Immersive.isLight && !overPlayer
     val tint = rememberImmersiveSheetTint(imageUrl)
     val maxHeight = LocalConfiguration.current.screenHeightDp.dp * maxHeightFraction
     val canBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -160,36 +179,52 @@ fun ImmersiveSheet(
     ) {
         CompositionLocalProvider(
             LocalImmersiveSheetTint provides tint,
+            LocalImmersiveSheetLight provides sheetLight,
             LocalOverscrollFactory provides rememberImmersiveOverscrollFactory(),
         ) {
             val reduceMotion = rememberReduceMotion()
-            val liquidActive = com.music.spotui.data.preferences.LiquidGlassPref.on &&
+            val liquidActive = !overPlayer &&
+                com.music.spotui.data.preferences.LiquidGlassPref.on &&
                 com.music.spotui.ui.immersive.shell.LocalImmersiveBackdrop.current != null
             val entrance = remember { androidx.compose.animation.core.Animatable(if (reduceMotion) 1f else 0.96f) }
+            val fadeIn = remember { androidx.compose.animation.core.Animatable(if (reduceMotion) 1f else 0f) }
             androidx.compose.runtime.LaunchedEffect(Unit) {
                 if (!reduceMotion) {
-                    entrance.animateTo(
-                        1f,
-                        androidx.compose.animation.core.spring(
-                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
-                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
-                        ),
-                    )
+                    coroutineScope {
+                        launch {
+                            fadeIn.animateTo(
+                                1f,
+                                tween(210, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                            )
+                        }
+                        launch {
+                            entrance.animateTo(
+                                1f,
+                                androidx.compose.animation.core.spring(
+                                    dampingRatio = 0.90f,
+                                    stiffness = 380f,
+                                ),
+                            )
+                        }
+                    }
                 }
             }
+            val borderCol = if (sheetLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.13f)
             val glassSurfaceMod = if (liquidActive) {
                 Modifier.immersiveGlassSurface(ImmersiveSheetShape)
             } else {
                 Modifier
                     .clip(ImmersiveSheetShape)
-                    .background(tint.background.copy(alpha = 0.94f))
-                    .border(0.75.dp, Color.White.copy(alpha = 0.12f), ImmersiveSheetShape)
+                    .background(tint.background.copy(alpha = 0.97f))
+                    .border(0.75.dp, borderCol, ImmersiveSheetShape)
             }
+            val handleCol = if (sheetLight) Color(0xFF111114).copy(alpha = 0.28f) else Color.White.copy(alpha = 0.35f)
             Box(
                 modifier
                     .fillMaxWidth()
                     .graphicsLayer {
                         val s = entrance.value
+                        alpha = fadeIn.value
                         scaleX = s
                         scaleY = s
                         transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
@@ -206,20 +241,20 @@ fun ImmersiveSheet(
                                 .fillMaxWidth()
                                 .fillMaxHeight(WASH_FRACTION)
                                 .graphicsLayer {
-                                    scaleX = 1.4f
-                                    scaleY = 1.4f
-                                    alpha = if (liquidActive) 0.32f else 0.72f
+                                    scaleX = 1.35f
+                                    scaleY = 1.35f
+                                    alpha = if (liquidActive) 0.32f else 0.56f
                                 }
-                                .blur(72.dp, BlurredEdgeTreatment.Unbounded),
+                                .blur(56.dp, BlurredEdgeTreatment.Rectangle),
                         )
                     }
                     Box(
                         Modifier.fillMaxSize().background(
                             Brush.verticalGradient(
-                                0f to tint.background.copy(alpha = if (liquidActive) 0.18f else 0.40f),
-                                0.25f to tint.background.copy(alpha = if (liquidActive) 0.30f else 0.58f),
-                                0.60f to tint.background.copy(alpha = if (liquidActive) 0.44f else 0.85f),
-                                WASH_FRACTION to tint.background.copy(alpha = if (liquidActive) 0.56f else 0.96f),
+                                0f to tint.background.copy(alpha = if (liquidActive) 0.18f else 0.44f),
+                                0.25f to tint.background.copy(alpha = if (liquidActive) 0.30f else 0.62f),
+                                0.60f to tint.background.copy(alpha = if (liquidActive) 0.44f else 0.86f),
+                                WASH_FRACTION to tint.background.copy(alpha = if (liquidActive) 0.56f else 0.97f),
                             ),
                         ),
                     )
@@ -236,7 +271,7 @@ fun ImmersiveSheet(
                             Modifier
                                 .size(width = 34.dp, height = 4.dp)
                                 .clip(CircleShape)
-                                .background(Immersive.Text.copy(alpha = 0.35f)),
+                                .background(handleCol),
                         )
                     }
                     Column(
@@ -262,17 +297,19 @@ fun ImmersiveSheetTitle(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
-    subtitleColor: Color = Immersive.TextSecondary,
+    subtitleColor: Color = Color.Unspecified,
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    val ink = if (LocalImmersiveSheetLight.current) Color(0xFF111114) else Color.White
+    val resolvedSubtitleColor = if (subtitleColor == Color.Unspecified) ink.copy(alpha = 0.60f) else subtitleColor
     Row(
         modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = Immersive.Title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = Immersive.Title.copy(color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, style = Immersive.Subhead.copy(color = subtitleColor), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = Immersive.Subhead.copy(color = resolvedSubtitleColor), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         trailing?.invoke()
@@ -292,6 +329,7 @@ fun ImmersiveSheetHeader(
     explicit: Boolean = false,
     round: Boolean = false,
 ) {
+    val ink = if (LocalImmersiveSheetLight.current) Color(0xFF111114) else Color.White
     Row(
         modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -299,9 +337,9 @@ fun ImmersiveSheetHeader(
         ImmersiveCover(coverUrl, Modifier.size(52.dp), if (round) CircleShape else RoundedCornerShape(8.dp))
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            ImmersiveSongTitle(title, explicit, Immersive.BodyStrong, Immersive.Text)
+            ImmersiveSongTitle(title, explicit, Immersive.BodyStrong, ink)
             if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, style = Immersive.Subhead, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = Immersive.Subhead.copy(color = ink.copy(alpha = 0.60f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -311,7 +349,10 @@ fun ImmersiveSheetHeader(
 @Composable
 fun ImmersiveSheetDivider(modifier: Modifier = Modifier) {
     if (LocalInPopover.current) ImmersivePopoverSeparator()
-    else HorizontalDivider(modifier, thickness = 0.5.dp, color = Immersive.Separator)
+    else {
+        val sep = if (LocalImmersiveSheetLight.current) Color.Black.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.10f)
+        HorizontalDivider(modifier, thickness = 0.5.dp, color = sep)
+    }
 }
 
 /**
@@ -338,18 +379,7 @@ fun ImmersiveSheetRow(
     }
     val menu = LocalImmersiveRowStyle.current == ImmersiveRowStyle.Menu
     val alpha = if (enabled) 1f else 0.4f
-    val glyph: @Composable () -> Unit = {
-        Box(Modifier.size(if (menu) 20.dp else 24.dp), contentAlignment = Alignment.Center) {
-            when {
-                leading != null -> leading()
-                icon != null -> Icon(
-                    icon, contentDescription = null,
-                    tint = (tint ?: Immersive.Text).copy(alpha = alpha),
-                    modifier = Modifier.size(if (menu) 20.dp else 22.dp),
-                )
-            }
-        }
-    }
+    val ink = if (LocalImmersiveSheetLight.current) Color(0xFF111114) else Color.White
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -361,12 +391,12 @@ fun ImmersiveSheetRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (!menu) {
-            glyph()
+            SheetRowGlyph(icon = icon, leading = leading, menu = false, tint = tint, ink = ink, alpha = alpha)
             Spacer(Modifier.width(18.dp))
         }
         Text(
             text = label,
-            style = Immersive.Body.copy(color = Immersive.Text.copy(alpha = alpha)),
+            style = Immersive.Body.copy(color = ink.copy(alpha = alpha)),
             maxLines = if (menu) 2 else Int.MAX_VALUE,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -377,7 +407,28 @@ fun ImmersiveSheetRow(
         }
         if (menu) {
             Spacer(Modifier.width(14.dp))
-            glyph()
+            SheetRowGlyph(icon = icon, leading = leading, menu = true, tint = tint, ink = ink, alpha = alpha)
+        }
+    }
+}
+
+@Composable
+private fun SheetRowGlyph(
+    icon: ImageVector?,
+    leading: (@Composable () -> Unit)?,
+    menu: Boolean,
+    tint: Color?,
+    ink: Color,
+    alpha: Float,
+) {
+    Box(Modifier.size(if (menu) 20.dp else 24.dp), contentAlignment = Alignment.Center) {
+        when {
+            leading != null -> leading()
+            icon != null -> Icon(
+                icon, contentDescription = null,
+                tint = (tint ?: ink).copy(alpha = alpha),
+                modifier = Modifier.size(if (menu) 20.dp else 22.dp),
+            )
         }
     }
 }
@@ -396,6 +447,7 @@ fun ImmersiveSheetOption(
     onClick: () -> Unit,
 ) {
     val accent = LocalImmersiveSheetTint.current.accent
+    val ink = if (LocalImmersiveSheetLight.current) Color(0xFF111114) else Color.White
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -404,8 +456,8 @@ fun ImmersiveSheetOption(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, style = Immersive.Body.copy(color = if (danger) Immersive.Accent else Immersive.Text))
-            if (!detail.isNullOrBlank()) Text(detail, style = Immersive.Subhead)
+            Text(label, style = Immersive.Body.copy(color = if (danger) Immersive.Accent else ink))
+            if (!detail.isNullOrBlank()) Text(detail, style = Immersive.Subhead.copy(color = ink.copy(alpha = 0.60f)))
         }
         if (selected) {
             Spacer(Modifier.width(12.dp))
@@ -417,5 +469,6 @@ fun ImmersiveSheetOption(
 /** A grey line of explanation or an empty state inside a sheet. */
 @Composable
 fun ImmersiveSheetNote(text: String, modifier: Modifier = Modifier, style: TextStyle = Immersive.Subhead) {
-    Text(text, style = style, modifier = modifier.padding(horizontal = 22.dp, vertical = 14.dp))
+    val ink = if (LocalImmersiveSheetLight.current) Color(0xFF111114) else Color.White
+    Text(text, style = style.copy(color = ink.copy(alpha = 0.60f)), modifier = modifier.padding(horizontal = 22.dp, vertical = 14.dp))
 }

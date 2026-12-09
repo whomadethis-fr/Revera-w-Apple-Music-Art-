@@ -77,6 +77,9 @@ import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.ui.components.spotifyImageUrl
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.components.immersiveClickable
+import com.music.spotui.ui.immersive.shell.LocalImmersiveBackdrop
+import com.music.spotui.ui.immersive.shell.LocalImmersiveHaze
+import com.music.spotui.ui.immersive.shell.immersiveGlassSurface
 import com.music.spotui.ui.look.rememberReduceMotion
 import kotlinx.coroutines.launch
 
@@ -130,7 +133,7 @@ fun ImmersivePopoverMenu(
         scope.launch {
             progress.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
             )
             after()
         }
@@ -144,8 +147,8 @@ fun ImmersivePopoverMenu(
             progress.animateTo(
                 1f,
                 spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = 520f,
+                    dampingRatio = 0.88f,
+                    stiffness = 360f,
                 ),
             )
         }
@@ -191,22 +194,12 @@ fun ImmersivePopoverMenu(
                     .padding(end = 14.dp, top = 12.dp, bottom = 14.dp),
                 contentAlignment = if (anchorTop) Alignment.TopEnd else Alignment.BottomEnd,
             ) {
-                Box(
-                    modifier = Modifier
-                        .width(PopoverWidth)
-                        .heightIn(max = maxHeight)
-                        .graphicsLayer {
-                            val p = progress.value.coerceIn(0f, 1f)
-                            alpha = (p * 1.65f).coerceIn(0f, 1f)
-                            if (!reduceMotion) {
-                                transformOrigin = TransformOrigin(1f, if (anchorTop) 0.04f else 0.88f)
-                                val scale = 0.28f + 0.72f * p
-                                scaleX = scale
-                                scaleY = scale
-                            }
-                            // Not an offscreen layer: that cut the shadow off in a hard rectangle.
-                            compositingStrategy = CompositingStrategy.ModulateAlpha
-                        }
+                val liquidActive = !overPlayer &&
+                    (LocalImmersiveBackdrop.current != null || LocalImmersiveHaze.current != null)
+                val surfaceMod = if (liquidActive) {
+                    Modifier.immersiveGlassSurface(PopoverShape)
+                } else {
+                    Modifier
                         .shadow(
                             elevation = if (lightSurface) 18.dp else 24.dp,
                             shape = PopoverShape,
@@ -219,6 +212,26 @@ fun ImmersivePopoverMenu(
                             if (lightSurface) Color(0xFFF7F7FA).copy(alpha = 0.97f)
                             else tint.background.copy(alpha = 0.96f),
                         )
+                }
+                Box(
+                    modifier = Modifier
+                        .width(PopoverWidth)
+                        .heightIn(max = maxHeight)
+                        .graphicsLayer {
+                            val p = progress.value.coerceIn(0f, 1f)
+                            val smooth = p * p * (3f - 2f * p)
+                            alpha = smooth
+                            if (!reduceMotion) {
+                                transformOrigin = TransformOrigin(0.92f, if (anchorTop) 0.04f else 0.92f)
+                                val scale = 0.78f + 0.22f * p
+                                scaleX = scale
+                                scaleY = scale
+                                translationY = (if (anchorTop) -8.dp else 8.dp).toPx() * (1f - p)
+                            }
+                            // Not an offscreen layer: that cut the shadow off in a hard rectangle.
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                        }
+                        .then(surfaceMod)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -237,7 +250,7 @@ fun ImmersivePopoverMenu(
                                     .graphicsLayer {
                                         scaleX = 1.35f
                                         scaleY = 1.35f
-                                        alpha = 0.44f
+                                        alpha = if (liquidActive) 0.28f else 0.44f
                                     }
                                     .blur(48.dp, BlurredEdgeTreatment.Rectangle),
                             )
@@ -248,15 +261,15 @@ fun ImmersivePopoverMenu(
                                 .background(
                                     if (lightSurface) {
                                         Brush.verticalGradient(
-                                            0f to Color.White.copy(alpha = 0.72f),
-                                            0.5f to Color(0xFFF6F6FA).copy(alpha = 0.82f),
-                                            1f to Color(0xFFEEEEF4).copy(alpha = 0.90f),
+                                            0f to Color.White.copy(alpha = if (liquidActive) 0.42f else 0.72f),
+                                            0.5f to Color(0xFFF6F6FA).copy(alpha = if (liquidActive) 0.52f else 0.82f),
+                                            1f to Color(0xFFEEEEF4).copy(alpha = if (liquidActive) 0.60f else 0.90f),
                                         )
                                     } else {
                                         Brush.verticalGradient(
-                                            0f to Color(0xFF1C1C22).copy(alpha = 0.50f),
-                                            0.5f to Color(0xFF16161B).copy(alpha = 0.66f),
-                                            1f to Color(0xFF121216).copy(alpha = 0.78f),
+                                            0f to Color(0xFF1C1C22).copy(alpha = if (liquidActive) 0.34f else 0.50f),
+                                            0.5f to Color(0xFF16161B).copy(alpha = if (liquidActive) 0.46f else 0.66f),
+                                            1f to Color(0xFF121216).copy(alpha = if (liquidActive) 0.58f else 0.78f),
                                         )
                                     },
                                 ),
@@ -405,6 +418,7 @@ fun ImmersivePopoverRow(
             }
         }
         Spacer(Modifier.width(13.dp))
+        val stackValue = !value.isNullOrBlank() && value.length > 12
         Column(Modifier.weight(1f)) {
             Text(
                 text = label,
@@ -428,9 +442,21 @@ fun ImmersivePopoverRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            } else if (stackValue) {
+                Text(
+                    text = value!!,
+                    style = Immersive.Caption.copy(
+                        color = accent.copy(alpha = alpha),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
-        if (!value.isNullOrBlank()) {
+        if (!value.isNullOrBlank() && !stackValue) {
             Spacer(Modifier.width(8.dp))
             Text(
                 text = value,
@@ -440,6 +466,7 @@ fun ImmersivePopoverRow(
                     fontWeight = FontWeight.SemiBold,
                 ),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

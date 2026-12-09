@@ -165,9 +165,8 @@ fun SumUpSearchScreen(
         com.music.spotui.data.preferences.addRecentItem(context, item)
         recents = com.music.spotui.data.preferences.getRecentItems(context).filter { com.music.spotui.data.api.Features.PODCASTS || it.type != "show" }
     }
-    // One relevance-mixed list (songs, artists, albums interleaved) instead of
-    // separate type sections — matches how most music apps present search.
-    val mixed = remember(results, filter) { filterSearchResults(results, filter) }
+    // Intent-ranked & personalized list (prioritizing albums when an album is searched).
+    val mixed = remember(results, filter, text) { filterSearchResults(text, results, filter) }
     // Profiles are searched only when their chip is on (Spotify keeps them out of Top).
     val profiles by androidx.compose.runtime.produceState(emptyList<app.myspoti.api.MediaCard>(), text, filter) {
         value = emptyList()
@@ -301,7 +300,7 @@ fun SumUpSearchScreen(
             }
             item { SearchFilterChips(filter) { searchViewModel.filter = it } }
             // Loading, nothing found and a failure each say what they are (never an empty page).
-            if (filter != SearchFilter.Profiles && mixed.isEmpty() && results.shows.isEmpty() && results.episodes.isEmpty()) item {
+            if (filter != SearchFilter.Profiles && mixed.isEmpty() && results.shows.isEmpty() && results.episodes.isEmpty() && results.lyricMatches.isEmpty()) item {
                 SearchStatus(text, loading, failed) { searchViewModel.retry() }
             }
             if (filter == SearchFilter.Profiles) {
@@ -316,9 +315,13 @@ fun SumUpSearchScreen(
             items(mixed.size) { i ->
                 when (val row = mixed[i]) {
                     is SearchRow.Song -> com.music.spotui.ui.components.SwipeToQueue(row.song) {
-                        SearchSongRow(row.song, searchViewModel, onPlayed = {
-                            recordRecent(row.song.toRecentItem())
-                        }, onLongClick = { menuSong = row.song })
+                        SearchSongRow(
+                            song = row.song,
+                            searchViewModel = searchViewModel,
+                            searchResults = results,
+                            onPlayed = { recordRecent(row.song.toRecentItem()) },
+                            onLongClick = { menuSong = row.song },
+                        )
                     }
                     is SearchRow.Artist -> SearchArtistRow(row.artist) {
                         recordRecent(com.music.spotui.data.preferences.RecentItem(
@@ -349,6 +352,20 @@ fun SumUpSearchScreen(
                         ))
                         navController.navigate(playlistRoute(row.playlist.spotifyId, row.playlist.name))
                     }
+                }
+            }
+            if ((filter == SearchFilter.Top || filter == SearchFilter.Songs) && results.lyricMatches.isNotEmpty()) {
+                item { SearchSectionHeader("Matched by lyrics") }
+                items(results.lyricMatches.size) { i ->
+                    val hit = results.lyricMatches[i]
+                    SearchSongRow(
+                        song = hit.song,
+                        searchViewModel = searchViewModel,
+                        searchResults = results,
+                        lyricSnippet = hit.snippet,
+                        onPlayed = { recordRecent(hit.song.toRecentItem()) },
+                        onLongClick = { menuSong = hit.song },
+                    )
                 }
             }
             // ── Podcasts: shows (→ detail) then individual episodes (→ play) ──
@@ -424,13 +441,16 @@ enum class SearchFilter(@androidx.annotation.StringRes val label: Int) {
     Profiles(R.string.search_filter_profiles),
 }
 
-private fun filterSearchResults(results: SearchResults, filter: SearchFilter): List<SearchRow> = when (filter) {
-    SearchFilter.Top -> mixSearchResults(results)
-    SearchFilter.Songs -> results.songs.map { SearchRow.Song(it) }
-    SearchFilter.Artists -> results.artists.map { SearchRow.Artist(it) }
-    SearchFilter.Albums -> results.albums.map { SearchRow.Album(it) }
-    SearchFilter.Playlists -> results.playlists.map { SearchRow.Playlist(it) }
-    SearchFilter.Podcasts, SearchFilter.Profiles -> emptyList()
+private fun filterSearchResults(query: String, results: SearchResults, filter: SearchFilter): List<SearchRow> {
+    val ranked = SearchRanker.rank(query, results)
+    return when (filter) {
+        SearchFilter.Top -> mixSearchResults(ranked)
+        SearchFilter.Songs -> ranked.songs.map { SearchRow.Song(it) }
+        SearchFilter.Artists -> ranked.artists.map { SearchRow.Artist(it) }
+        SearchFilter.Albums -> ranked.albums.map { SearchRow.Album(it) }
+        SearchFilter.Playlists -> ranked.playlists.map { SearchRow.Playlist(it) }
+        SearchFilter.Podcasts, SearchFilter.Profiles -> emptyList()
+    }
 }
 
 @Composable
@@ -458,17 +478,18 @@ private fun SearchFilterChips(selected: SearchFilter, onSelect: (SearchFilter) -
 }
 
 /**
- * Interleaves the three result types into one list, weighted toward songs
- * (2 songs per artist+album cycle) so the list reads as mixed rather than
- * grouped, while songs — the most common search intent — stay prominent.
+ * Interleaves intent-ranked results into one list; when an album search is detected,
+ * albums appear first before songs so album queries always surface the album cleanly.
  */
-private fun mixSearchResults(results: SearchResults): List<SearchRow> {
-    val songs = results.songs.iterator()
-    val artists = results.artists.iterator()
-    val albums = results.albums.iterator()
-    // A few playlists in the mix; the Playlists chip lists them all.
-    val playlists = results.playlists.take(5).iterator()
+private fun mixSearchResults(ranked: RankedSearchResults): List<SearchRow> {
+    val songs = ranked.songs.iterator()
+    val artists = ranked.artists.iterator()
+    val albums = ranked.albums.iterator()
+    val playlists = ranked.playlists.take(5).iterator()
     val out = ArrayList<SearchRow>()
+    if (ranked.promoteAlbumsFirst) {
+        repeat(2) { if (albums.hasNext()) out += SearchRow.Album(albums.next()) }
+    }
     while (songs.hasNext() || artists.hasNext() || albums.hasNext() || playlists.hasNext()) {
         repeat(2) { if (songs.hasNext()) out += SearchRow.Song(songs.next()) }
         if (artists.hasNext()) out += SearchRow.Artist(artists.next())
@@ -535,6 +556,8 @@ fun RecentItemRow(
 fun SearchSongRow(
     song: SongsModel,
     searchViewModel: SearchViewModel,
+    searchResults: SearchResults = SearchResults(),
+    lyricSnippet: String? = null,
     onPlayed: () -> Unit = {},
     onLongClick: (() -> Unit)? = null,
 ) {
@@ -557,10 +580,7 @@ fun SearchSongRow(
                 onLongClick = onLongClick,
                 onClick = {
                     onPlayed()
-                    // Start a radio from the tapped track (queue = this song + Spotify
-                    // recommendations) rather than queuing the whole search list.
-                    searchViewModel.startRadioFromSong(song)
-                    SongPlayer.playSong(song.url, context, songs = listOf(song), alone = true)
+                    searchViewModel.playFromSearch(song, searchViewModel.query, searchResults, context)
                 },
             ),
     ) {
@@ -586,6 +606,17 @@ fun SearchSongRow(
                     com.music.spotui.ui.components.LyricsBadge(song, size = 13.dp)
                     if (song.explicit) { com.music.spotui.ui.screens.ExplicitBadge(); androidx.compose.foundation.layout.Spacer(Modifier.width(6.dp)) }
                     Text(text = stringResource(R.string.assisted_curation_search_song) + " • ${song.singer}", color = AppMuted, fontSize = 13.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+                if (!lyricSnippet.isNullOrBlank()) {
+                    Text(
+                        text = "“$lyricSnippet”",
+                        color = AppMuted.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 1.dp),
+                    )
                 }
             }
         }

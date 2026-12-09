@@ -138,7 +138,7 @@ fun rememberImmersiveBackdrop(): LayerBackdrop = rememberLayerBackdrop()
 
 internal val LocalGlassExport = compositionLocalOf<LayerBackdrop?> { null }
 
-private const val GLASS_RESOLUTION_SCALE = 0.33f
+private const val GLASS_RESOLUTION_SCALE = 0.26f
 private const val THIN_DP = 56f
 private const val LARGE_DP = 200f
 
@@ -148,13 +148,25 @@ private const val PRESS_BULGE = 0.35f
 
 private fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
 
-private fun resolveGlassTintBase(mode: GlassTintMode, fallback: Color): Color = when (mode) {
-    GlassTintMode.NEUTRAL -> Color(0xFF1E1E22)
-    GlassTintMode.CHARCOAL -> Color(0xFF16161C)
-    GlassTintMode.ADAPTIVE -> androidx.compose.ui.graphics.lerp(Color(0xFF16161C), Immersive.Accent, 0.24f)
-    GlassTintMode.COOL -> Color(0xFF16202C)
-    GlassTintMode.WARM -> Color(0xFF261C18)
-}.takeIf { fallback == GlassTint } ?: fallback
+private fun resolveGlassTintBase(mode: GlassTintMode, fallback: Color, isLight: Boolean): Color = (
+    if (isLight) {
+        when (mode) {
+            GlassTintMode.NEUTRAL -> Color(0xFFF6F6F9)
+            GlassTintMode.CHARCOAL -> Color(0xFFECECF2)
+            GlassTintMode.ADAPTIVE -> androidx.compose.ui.graphics.lerp(Color(0xFFF6F6F9), Immersive.Accent, 0.14f)
+            GlassTintMode.COOL -> Color(0xFFEDF3FA)
+            GlassTintMode.WARM -> Color(0xFFFAF2EC)
+        }
+    } else {
+        when (mode) {
+            GlassTintMode.NEUTRAL -> Color(0xFF1E1E22)
+            GlassTintMode.CHARCOAL -> Color(0xFF16161C)
+            GlassTintMode.ADAPTIVE -> androidx.compose.ui.graphics.lerp(Color(0xFF16161C), Immersive.Accent, 0.24f)
+            GlassTintMode.COOL -> Color(0xFF16202C)
+            GlassTintMode.WARM -> Color(0xFF261C18)
+        }
+    }
+    ).takeIf { fallback == GlassTint } ?: fallback
 
 /**
  * Square-inspired customizable Liquid Glass over [page]:
@@ -175,6 +187,7 @@ internal fun Modifier.immersiveLiquidGlass(
     val backdrop = remember(page) { PageBackdrop(page) }
     val lowPerf = remember(ctx) { LiquidGlassPref.isLowPerformanceDevice(ctx) }
     val powerSave = isBatterySaverActive()
+    val isLight = Immersive.isLight
 
     val blurAmt = if (powerSave) LiquidGlassPref.blurIntensity.coerceAtMost(0.45f) else LiquidGlassPref.blurIntensity
     val transparency = LiquidGlassPref.transparency
@@ -187,8 +200,8 @@ internal fun Modifier.immersiveLiquidGlass(
     val rimInt = LiquidGlassPref.rimIntensity
 
     val scale = when {
-        lowPerf || powerSave || LiquidGlassPref.preset == LiquidGlassPreset.LIGHTWEIGHT -> 0.25f
-        LiquidGlassPref.preset == LiquidGlassPreset.FULL -> 0.38f
+        lowPerf || powerSave || LiquidGlassPref.preset == LiquidGlassPreset.LIGHTWEIGHT -> 0.22f
+        LiquidGlassPref.preset == LiquidGlassPreset.FULL -> 0.30f
         else -> GLASS_RESOLUTION_SCALE
     }
 
@@ -199,15 +212,15 @@ internal fun Modifier.immersiveLiquidGlass(
         refStrength > 0.02f
 
     val adaptive = tint == GlassTint
-    val resolvedTintBase = resolveGlassTintBase(tintMode, tint)
+    val resolvedTintBase = resolveGlassTintBase(tintMode, tint, isLight)
 
-    val effects = remember(bend, press, blurAmt, refStrength, refStyle, highlightInt, scale) {
+    val effects = remember(bend, press, blurAmt, refStrength, refStyle, highlightInt, scale, isLight) {
         val block: com.music.spotui.ui.immersive.shell.backdrop.BackdropEffectScope.() -> Unit = {
             val k = scale
             val minDp = size.minDimension / k / density
             val depth = ((minDp - THIN_DP) / (LARGE_DP - THIN_DP)).coerceIn(0f, 1f)
-            val sat = 1.0f + 0.72f * highlightInt
-            val bright = -0.04f + 0.04f * highlightInt
+            val sat = if (isLight) 1.0f + 0.35f * highlightInt else 1.0f + 0.72f * highlightInt
+            val bright = if (isLight) 0.03f + 0.04f * highlightInt else -0.04f + 0.04f * highlightInt
             colorControls(brightness = bright, saturation = sat)
             val blurDp = mix(2.5f, 18f, depth) * (0.15f + 1.35f * blurAmt)
             if (blurDp > 0.5f) {
@@ -235,28 +248,38 @@ internal fun Modifier.immersiveLiquidGlass(
         block
     }
 
-    val surface = remember(resolvedTintBase, adaptive, transparency, tintStrength, reflectionInt, highlightInt) {
+    val sheenBrush = remember(reflectionInt, highlightInt, isLight) {
+        val sheenAlpha = (0.14f * reflectionInt + 0.06f * highlightInt).coerceIn(0f, if (isLight) 0.32f else 0.24f)
+        if (sheenAlpha > 0.01f) {
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = sheenAlpha),
+                0.38f to Color.White.copy(alpha = sheenAlpha * 0.18f),
+                1f to Color.Transparent,
+            )
+        } else {
+            null
+        }
+    }
+
+    val surface = remember(resolvedTintBase, adaptive, transparency, tintStrength, sheenBrush, isLight) {
         val block: DrawScope.() -> Unit = {
             val depth = ((size.minDimension / density - THIN_DP) / (LARGE_DP - THIN_DP)).coerceIn(0f, 1f)
             val baseAlpha = if (adaptive) {
-                val thinAlpha = (0.72f - 0.50f * transparency).coerceIn(0.14f, 0.78f)
-                val largeAlpha = (thinAlpha + 0.18f).coerceAtMost(0.86f)
-                mix(thinAlpha, largeAlpha, depth) * (0.55f + 0.65f * tintStrength)
+                if (isLight) {
+                    val thinAlpha = (0.86f - 0.36f * transparency).coerceIn(0.42f, 0.88f)
+                    val largeAlpha = (thinAlpha + 0.08f).coerceAtMost(0.92f)
+                    mix(thinAlpha, largeAlpha, depth) * (0.72f + 0.32f * tintStrength)
+                } else {
+                    val thinAlpha = (0.72f - 0.50f * transparency).coerceIn(0.14f, 0.78f)
+                    val largeAlpha = (thinAlpha + 0.18f).coerceAtMost(0.86f)
+                    mix(thinAlpha, largeAlpha, depth) * (0.55f + 0.65f * tintStrength)
+                }
             } else {
                 tint.alpha
             }
-            drawRect(color = resolvedTintBase.copy(alpha = baseAlpha.coerceIn(0.08f, 0.88f)), size = size)
-            // Soft specular top reflection sheen controlled by reflectionIntensity & highlightIntensity.
-            val sheenAlpha = (0.14f * reflectionInt + 0.06f * highlightInt).coerceIn(0f, 0.24f)
-            if (sheenAlpha > 0.01f) {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = sheenAlpha),
-                        0.38f to Color.White.copy(alpha = sheenAlpha * 0.18f),
-                        1f to Color.Transparent,
-                    ),
-                    size = size,
-                )
+            drawRect(color = resolvedTintBase.copy(alpha = baseAlpha.coerceIn(0.08f, 0.92f)), size = size)
+            if (sheenBrush != null) {
+                drawRect(brush = sheenBrush, size = size)
             }
         }
         block
@@ -273,13 +296,16 @@ internal fun Modifier.immersiveLiquidGlass(
         }
     }
 
-    val customHighlight = remember(rimInt, highlightInt) {
-        val alpha = (0.15f + 0.85f * rimInt * (0.6f + 0.4f * highlightInt)).coerceIn(0f, 1f)
+    val customHighlight = remember(rimInt, highlightInt, isLight) {
+        val alpha = (0.15f + 0.85f * rimInt * (0.6f + 0.4f * highlightInt)).coerceIn(0f, if (isLight) 0.72f else 1f)
         val width = (0.45f + 0.55f * rimInt).dp
         Highlight(width = width, alpha = alpha)
     }
-    val customShadow = remember(rimInt) {
-        Shadow(radius = (12f + 10f * rimInt).dp, color = Color.Black.copy(alpha = 0.14f + 0.14f * rimInt))
+    val customShadow = remember(rimInt, isLight) {
+        Shadow(
+            radius = (12f + 10f * rimInt).dp,
+            color = Color.Black.copy(alpha = if (isLight) 0.06f + 0.07f * rimInt else 0.14f + 0.14f * rimInt),
+        )
     }
 
     return drawBackdrop(

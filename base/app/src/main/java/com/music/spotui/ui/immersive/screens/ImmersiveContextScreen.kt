@@ -384,6 +384,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
         // An album's songs share their album and were never "added".
         options = if (p.type == "album") TrackSort.entries - TrackSort.ALBUM - TrackSort.ADDED else TrackSort.entries,
         sort = sort,
+        coverUrl = p.coverUri,
         onDismiss = { sortMenu = false },
         onSort = {
             sort = it
@@ -441,8 +442,8 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
         if (p.type == "liked") com.music.spotui.data.api.LikedGenres.filter(all, selectedGenre, genreState.byArtist) else all
     }
     val playPage = if (selectedGenre != null) p.copy(tracks = playTracks, complete = true) else p
-    fun playGenreSong(song: SongsModel) {
-        vm.play(playPage, song, sort, forceOrder = selectedGenre != null)
+    fun playGenreSong(song: SongsModel, explicitShuffle: Boolean = false) {
+        vm.play(playPage, song, sort, forceOrder = selectedGenre != null, explicitShuffle = explicitShuffle)
         playedGenre = selectedGenre
     }
     // An own playlist in its own order: its songs can be moved by hand, a handle on each while
@@ -452,10 +453,6 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
         PlaylistReorder.allowed(p.type, vm.editableContext.value, p.isBlend, sort.isCustom, p.complete, find, p.tracks.map { it.rowUid })
     }
     val reordering = moving && canMove
-    // The rows and their keys in one derived state: the list re-reads its rows outside composition
-    // (a search letter, the "×" of the search), and keys remembered apart from them were one list
-    // behind (a list that grows on the "×" ran out of keys: a crash). Rows that move are keyed by
-    // their own id, which goes with them wherever they are put.
     val shown by remember(p, find, sort, reordering, playTracks) {
         derivedStateOf {
             val found = if (findable) playTracks.filter { matchesFind(find, it.title, it.singer, it.album) } else playTracks
@@ -464,13 +461,20 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
     }
     val rows = shown.first
 
-    // What the Play pill does: pause / resume this list, else start it (smart shuffle if it is on).
+    // What the Play pill does: pause / resume this list, else start it. Albums always play in track order by default.
     fun onPlay() = when {
-        selectedGenre != null && playedGenre != selectedGenre && playTracks.isNotEmpty() -> playGenreSong(if (shuffle) playTracks.random() else sort.apply(playTracks).first())
+        selectedGenre != null && playedGenre != selectedGenre && playTracks.isNotEmpty() -> playGenreSong(if (shuffle && p.type != "album") playTracks.random() else sort.apply(playTracks).first())
         isThisContext && playing -> SongPlayer.pause()
         isThisContext -> SongPlayer.play()
         playTracks.isNotEmpty() && SmartShuffle.on.value == p.uri -> vm.playSmart(p, null)
-        playTracks.isNotEmpty() -> playGenreSong(if (shuffle) playTracks.random() else sort.apply(playTracks).first())
+        playTracks.isNotEmpty() -> {
+            if (p.type == "album") {
+                if (shuffle) playerVm.updateShuffleState(false)
+                playGenreSong(sort.apply(playTracks).first(), explicitShuffle = false)
+            } else {
+                playGenreSong(if (shuffle) playTracks.random() else sort.apply(playTracks).first())
+            }
+        }
         else -> Unit
     }
     fun toggleSmart() {
@@ -495,7 +499,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
         }
         if (smart) return vm.playSmart(p, null)
         playerVm.updateShuffleState(true)
-        playGenreSong(playTracks.random())
+        playGenreSong(playTracks.random(), explicitShuffle = true)
     }
 
     // What the page can do beyond Play: offered in its ⋯ menu.
@@ -504,44 +508,28 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
     val canDownload = p.tracks.isNotEmpty() && (onSpotify || p.uri.startsWith("ytmusic:"))
     val listKept = OfflineCollections.isDownloaded(p.uri)
     LaunchedEffect(listKept, p.complete, p.tracks.size) { if (listKept && p.complete) OfflineCollections.sync(p) }
-    val pageEntries: @Composable ColumnScope.() -> Unit = {
-        fun close() { albumMenu = false; playlistMenu = false }
-        if (canDownload) {
-            if (listKept) OptionRow(Icons.Rounded.DeleteOutline, stringResource(R.string.context_menu_undownload)) {
-                close()
-                askRemoveDownloads = true
-            } else OptionRow(Icons.Rounded.ArrowCircleDown, stringResource(R.string.detail_download_all)) {
-                close()
-                DownloadAsk.start(context) { q ->
-                    com.music.spotui.di.Haptics.confirm()
-                    OfflineCollections.download(p, q)
-                    Toast.makeText(context, context.getString(R.string.download_notification_downloading), Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-        if (onSpotify && p.tracks.isNotEmpty() && selectedGenre == null && SmartShuffle.canPlay(p.uri)) {
-            OptionRow(if (smart) Icons.Rounded.Check else Icons.Rounded.AutoAwesome, stringResource(R.string.smart_shuffle_title)) {
-                close()
-                toggleSmart()
-            }
-        }
-        if (onSpotify && canMove) {
-            OptionRow(Icons.Rounded.DragHandle, stringResource(if (moving) R.string.done else R.string.edit_playlist_items_move_chip)) {
-                close()
-                moving = !moving
-            }
-        }
-        // A catalogue album has no Spotify menu rows of its own to share it with.
-        if (p.type == "album" && catalogPage && p.uri.isNotBlank() && !p.uri.startsWith("ytmusic:")) {
-            OptionRow(Icons.Rounded.Share, stringResource(R.string.context_menu_share)) {
-                close()
-                com.music.spotui.ui.components.SpotifyCode.show(
-                    com.music.spotui.ui.components.ShareTarget(p.uri, p.name, p.ownerName, p.coverUri),
-                )
-            }
-        }
-    }
-    if (albumMenu) com.music.spotui.ui.components.AlbumOptionsSheet(p.uri, p.name, known = p, extra = pageEntries) { albumMenu = false }
+    if (albumMenu) com.music.spotui.ui.components.AlbumOptionsSheet(
+        albumUri = p.uri,
+        name = p.name,
+        known = p,
+        extra = {
+            ContextExtraMenuEntries(
+                p = p,
+                catalogPage = catalogPage,
+                onSpotify = onSpotify,
+                canDownload = canDownload,
+                listKept = listKept,
+                canSmartShuffle = selectedGenre == null && SmartShuffle.canPlay(p.uri),
+                smart = smart,
+                canMove = canMove,
+                moving = moving,
+                onClose = { albumMenu = false; playlistMenu = false },
+                onAskRemoveDownloads = { askRemoveDownloads = true },
+                onToggleSmart = ::toggleSmart,
+                onToggleMoving = { moving = !moving },
+            )
+        },
+    ) { albumMenu = false }
     if (playlistMenu) com.music.spotui.ui.components.PlaylistOptionsSheet(
         page = p,
         onAddSongs = if (p.type == "playlist" && vm.editableContext.value && !p.isBlend) ({ addingSongs = true }) else null,
@@ -550,7 +538,23 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
         onEdited = { name, description -> vm.showDetails(name, description) },
         onDeleted = { navController.navigateUp() },
         onProfile = { navController.navigate(profileRoute(it, p.ownerName)) },
-        extra = pageEntries,
+        extra = {
+            ContextExtraMenuEntries(
+                p = p,
+                catalogPage = catalogPage,
+                onSpotify = onSpotify,
+                canDownload = canDownload,
+                listKept = listKept,
+                canSmartShuffle = selectedGenre == null && SmartShuffle.canPlay(p.uri),
+                smart = smart,
+                canMove = canMove,
+                moving = moving,
+                onClose = { albumMenu = false; playlistMenu = false },
+                onAskRemoveDownloads = { askRemoveDownloads = true },
+                onToggleSmart = ::toggleSmart,
+                onToggleMoving = { moving = !moving },
+            )
+        },
     )
 
     val listState = rememberLazyListState()
@@ -712,16 +716,13 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                             offline = OfflineStore.statusOf(com.music.spotui.data.offline.OfflineSongKey.of(song)),
                             // Collaborative: the small face of who added the song. Being moved: its handle.
                             trailing = vm.adders.value.let { a -> a["row:" + song.rowUid] ?: a["song:" + song.spotifyTrackId] }.let { m ->
-                                val face: @Composable () -> Unit = {
-                                    if (m != null) com.music.spotui.ui.components.ProfileAvatar(m.imageUrl, m.name, 22.dp)
-                                    if (reordering) Icon(
-                                        Icons.Rounded.DragHandle,
-                                        contentDescription = stringResource(R.string.edit_playlist_items_move_chip),
-                                        tint = Immersive.TextSecondary,
-                                        modifier = Modifier.padding(start = if (m != null) 8.dp else 0.dp).then(drag.handle(song.rowUid)).size(28.dp),
+                                if (m == null && !reordering) null else ({
+                                    PlaylistAdderTrailing(
+                                        member = m,
+                                        reordering = reordering,
+                                        handleModifier = drag.handle(song.rowUid),
                                     )
-                                }
-                                if (m == null && !reordering) null else face
+                                })
                             },
                         )
                     }
@@ -769,6 +770,9 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                         Text(line, style = Immersive.Caption.copy(color = if (i == 0) Immersive.TextSecondary else Immersive.TextTertiary), modifier = Modifier.padding(vertical = 1.dp))
                     }
                 }
+            }
+            if (p.type == "album" && find.isBlank()) item(key = "album-editions") {
+                AlbumEditionsShelf(navController, p.uri, p.name, p.ownerName)
             }
             if (p.type == "album") item(key = "similar") {
                 SimilarAlbums(navController, p.tracks.firstOrNull()?.spotifyTrackId.orEmpty(), p.uri)
@@ -830,6 +834,73 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
     }
 }
 
+@Composable
+private fun ContextExtraMenuEntries(
+    p: ContextPageModel,
+    catalogPage: Boolean,
+    onSpotify: Boolean,
+    canDownload: Boolean,
+    listKept: Boolean,
+    canSmartShuffle: Boolean,
+    smart: Boolean,
+    canMove: Boolean,
+    moving: Boolean,
+    onClose: () -> Unit,
+    onAskRemoveDownloads: () -> Unit,
+    onToggleSmart: () -> Unit,
+    onToggleMoving: () -> Unit,
+) {
+    val context = LocalContext.current
+    if (canDownload) {
+        if (listKept) OptionRow(Icons.Rounded.DeleteOutline, stringResource(R.string.context_menu_undownload)) {
+            onClose()
+            onAskRemoveDownloads()
+        } else OptionRow(Icons.Rounded.ArrowCircleDown, stringResource(R.string.detail_download_all)) {
+            onClose()
+            DownloadAsk.start(context) { q ->
+                com.music.spotui.di.Haptics.confirm()
+                OfflineCollections.download(p, q)
+                Toast.makeText(context, context.getString(R.string.download_notification_downloading), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    if (onSpotify && p.tracks.isNotEmpty() && canSmartShuffle) {
+        OptionRow(if (smart) Icons.Rounded.Check else Icons.Rounded.AutoAwesome, stringResource(R.string.smart_shuffle_title)) {
+            onClose()
+            onToggleSmart()
+        }
+    }
+    if (onSpotify && canMove) {
+        OptionRow(Icons.Rounded.DragHandle, stringResource(if (moving) R.string.done else R.string.edit_playlist_items_move_chip)) {
+            onClose()
+            onToggleMoving()
+        }
+    }
+    if (p.type == "album" && catalogPage && p.uri.isNotBlank() && !p.uri.startsWith("ytmusic:")) {
+        OptionRow(Icons.Rounded.Share, stringResource(R.string.context_menu_share)) {
+            onClose()
+            com.music.spotui.ui.components.SpotifyCode.show(
+                com.music.spotui.ui.components.ShareTarget(p.uri, p.name, p.ownerName, p.coverUri),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistAdderTrailing(
+    member: app.myspoti.api.PlaylistMember?,
+    reordering: Boolean,
+    handleModifier: Modifier,
+) {
+    if (member != null) com.music.spotui.ui.components.ProfileAvatar(member.imageUrl, member.name, 22.dp)
+    if (reordering) Icon(
+        Icons.Rounded.DragHandle,
+        contentDescription = stringResource(R.string.edit_playlist_items_move_chip),
+        tint = Immersive.TextSecondary,
+        modifier = Modifier.padding(start = if (member != null) 8.dp else 0.dp).then(handleModifier).size(28.dp),
+    )
+}
+
 /** The colours of Liked Songs' page, from its purple-to-blue sleeve. */
 private val LikedTint = Color(0xFF4A3FA8)
 private val LikedAccent = Color(0xFFA9A2FF)
@@ -874,7 +945,11 @@ private fun ContextHeader(
     val motion = if (isAlbum && !window.large && !window.shortAndWide)
         com.music.spotui.ui.components.rememberAlbumMotion(p.name, p.ownerName) else null
     val squareMotion = if (isAlbum && motion == null)
-        com.music.spotui.ui.components.rememberSquareAlbumMotion(p.name, p.ownerName) else null
+        com.music.spotui.ui.components.rememberSquareAlbumMotion(
+            album = p.name,
+            artist = p.ownerName,
+            allowWhenFullscreen = window.large || window.shortAndWide,
+        ) else null
     val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
     // Coordinated artwork-into-album-page expansion so opening an album feels visually connected.
     val artExpand = remember(p.uri) { androidx.compose.animation.core.Animatable(if (reduceMotion) 1f else 0.91f) }
@@ -1171,8 +1246,8 @@ private fun LikedSleeve(modifier: Modifier) {
 
 /** Picking the current sort again reverses its direction. */
 @Composable
-private fun TrackSortSheet(options: List<TrackSort>, sort: TrackOrder, onDismiss: () -> Unit, onSort: (TrackOrder) -> Unit) {
-    com.music.spotui.ui.immersive.sheets.ImmersivePopoverMenu(onDismiss = onDismiss, anchorTop = true) {
+private fun TrackSortSheet(options: List<TrackSort>, sort: TrackOrder, coverUrl: String? = null, onDismiss: () -> Unit, onSort: (TrackOrder) -> Unit) {
+    com.music.spotui.ui.immersive.sheets.ImmersivePopoverMenu(onDismiss = onDismiss, coverUrl = coverUrl, anchorTop = true) {
         val closePopover = com.music.spotui.ui.immersive.sheets.LocalPopoverDismiss.current
         val headerColor = if (com.music.spotui.ui.immersive.sheets.LocalImmersivePopoverLight.current) {
             Color(0xFF111114).copy(alpha = 0.56f)
@@ -1194,6 +1269,35 @@ private fun TrackSortSheet(options: List<TrackSort>, sort: TrackOrder, onDismiss
                 onSort(if (selected) sort.copy(reversed = !sort.reversed) else TrackOrder(option))
                 closePopover(onDismiss)
             }
+        }
+    }
+}
+
+/** Other available editions of the same album (Deluxe, Explicit, Clean, Remastered, etc.). */
+@Composable
+private fun AlbumEditionsShelf(
+    navController: NavController,
+    albumUri: String,
+    albumName: String,
+    artistName: String,
+) {
+    val editions by produceState(emptyList<com.music.spotui.data.api.AlbumEdition>(), albumUri, albumName, artistName) {
+        value = com.music.spotui.data.api.AlbumEditions.findFor(albumUri, albumName, artistName)
+    }
+    if (editions.isEmpty()) return
+    ImmersiveShelf(title = "Other Editions", modifier = Modifier.padding(top = 20.dp)) {
+        items(editions.size, key = { editions[it].uri }) { i ->
+            val ed = editions[i]
+            val meta = listOf(ed.badge, ed.year).filter { it.isNotBlank() }.joinToString(" · ")
+            ImmersiveShelfCard(
+                title = ed.name,
+                subtitle = meta.ifBlank { ed.artists },
+                imageUrl = ed.coverUrl.ifBlank { null },
+                onClick = {
+                    com.music.spotui.di.Haptics.light()
+                    navController.navigate(albumRoute(ed.name, ed.artists, ed.id))
+                },
+            )
         }
     }
 }

@@ -49,6 +49,7 @@ object SoloistEngine {
     private const val KEY_NORMALISE = "normalise"
     private const val KEY_ACCOUNT = "account"
     private const val KEY_LYRICS_OFFSET_MS = "lyrics_offset_ms"
+    private const val KEY_LYRICS_OFFSET_CUSTOM = "lyrics_offset_custom_v2"
     private const val LIST_CONTEXT = "spotify:internal:revera"
     private const val REGISTER_GRACE_MS = 30_000L
     private const val AUDIO_TRACK_BUFFER_MS = 180L
@@ -57,6 +58,10 @@ object SoloistEngine {
 
     const val LYRICS_OFFSET_MIN_MS = -5_000L
     const val LYRICS_OFFSET_MAX_MS = 5_000L
+    /** Hardware-locked lyrics sync needs zero manual offset by default. */
+    const val DEFAULT_LYRICS_OFFSET_MS = 0L
+    /** Soloist preload compatibility baseline version. */
+    const val SOLOIST_PRELOAD_VERSION = "1.9"
 
     /** Soloist stream quality enum values (5 = Lossless FLAC). */
     const val QUALITY_LOSSLESS = 5
@@ -95,8 +100,8 @@ object SoloistEngine {
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    private val _lyricsOffsetMs = MutableStateFlow(0L)
-    /** User-tuned lyrics sync offset in ms while Soloist is connected (negative = later, positive = earlier). */
+    private val _lyricsOffsetMs = MutableStateFlow(DEFAULT_LYRICS_OFFSET_MS)
+    /** User-tuned lyrics sync offset in ms while Soloist is connected (negative = later/delayed, positive = earlier). */
     val lyricsOffsetMs: StateFlow<Long> = _lyricsOffsetMs.asStateFlow()
 
     @Volatile private var app: Context? = null
@@ -111,6 +116,20 @@ object SoloistEngine {
     @Volatile private var wsReconnects = 0
     @Volatile private var activeKeyForRedact = ""
     @Volatile private var qualityAppliedRestart = false
+    /** When true, user explicitly switched away from Soloist to Native/Web playback for this session. */
+    @Volatile var bypassedForAlternateSource: Boolean = false
+        private set
+
+    // ── Hardware-locked audible position clock (locks lyrics & scrubber to AudioTrack DAC frames) ──
+    private val clockLock = Any()
+    private var anchorAudibleMs = 0L
+    private var anchorHeadFrames = 0L
+    private var anchorWallMs = 0L
+    private var anchorRateHz = 0
+    private var anchorTrackUri: String? = null
+    private var anchorDurationMs = 0L
+    private var hasClockAnchor = false
+    @Volatile private var stateHeartbeatJob: kotlinx.coroutines.Job? = null
 
     private val colour = Regex("\u001B\\[[0-9;]*m")
     private val zeroconfLine = Regex("""ZeroConf service on port (\d+) path (\S+)""")
@@ -195,16 +214,59 @@ object SoloistEngine {
     /** True when Soloist is enabled, ready, and should receive Spotify playback on this phone. */
     val shouldRouteSpotify: Boolean
         get() {
+            if (bypassedForAlternateSource) return false
             val ctx = app ?: return false
             return isEnabled(ctx) && isReady
         }
 
+    /**
+     * True whenever Soloist is enabled and configured as the user's primary player and has not
+     * been explicitly bypassed via Playback Source switching. Prevents audio extensions or
+     * transient reconnects from automatically switching playback away from Soloist.
+     */
+    val isPrimaryPreferred: Boolean
+        get() {
+            if (bypassedForAlternateSource) return false
+            val ctx = app ?: return false
+            return isEnabled(ctx) && (isConnected || isSetupComplete(ctx))
+        }
+
+    /** True when Soloist is currently running and signed in (even if temporarily bypassed). */
+    val isConnected: Boolean
+        get() = _state.value.let { it.running && it.loggedIn }
+
+    /**
+     * Soloist 1.9 preload compatibility: default preload count is "1" while connected to Soloist,
+     * and "0" otherwise. Updates dynamically across engine changes.
+     */
+    fun effectivePreloadCount(): Int = if (isConnected) 1 else 0
+
+    fun preloadSettingValue(): String = effectivePreloadCount().toString()
+
     /** True when Soloist is currently the active Spotify playback device inside this app. */
     val isHandlingPlayback: Boolean
         get() {
+            if (bypassedForAlternateSource) return false
             val s = _state.value
             return isReady && (s.active || s.playing || SoloistAudio.isOutputPlaying)
         }
+
+    /**
+     * Pauses Soloist, silences AudioTrack immediately, and marks Soloist bypassed so another
+     * playback source (Native player / Web fallback) can play without duplicate audio.
+     */
+    fun pauseAndReleaseForSourceSwitch() {
+        bypassedForAlternateSource = true
+        pause()
+        SoloistAudio.stopAndSilence()
+        resetClockAnchor()
+        _state.update { it.copy(active = false, status = "paused") }
+    }
+
+    /** Re-enables Soloist routing when the user switches playback source back to Soloist. */
+    fun resumeRoutingFromSourceSwitch() {
+        bypassedForAlternateSource = false
+    }
 
     /** Matches a Spotify Connect device id or display name belonging to this phone's Soloist. */
     fun isOwnDevice(id: String?, name: String?): Boolean {
@@ -289,43 +351,191 @@ object SoloistEngine {
         return if (parts.isNotEmpty()) parts.joinToString(" · ") else compactQualityLabel(context)
     }
 
-    /** Loads the persisted Soloist lyrics sync offset from preferences. */
+    /** Loads the persisted Soloist lyrics sync offset (defaults to 0ms with automatic hardware sync). */
     fun loadLyricsOffset(context: Context): Long {
-        val saved = prefs(context).getLong(KEY_LYRICS_OFFSET_MS, 0L)
-            .coerceIn(LYRICS_OFFSET_MIN_MS, LYRICS_OFFSET_MAX_MS)
-        if (_lyricsOffsetMs.value != saved) _lyricsOffsetMs.value = saved
-        return saved
+        val p = prefs(context)
+        val saved = p.getLong(KEY_LYRICS_OFFSET_MS, DEFAULT_LYRICS_OFFSET_MS)
+        // Migrate users off the legacy -1900ms hardcoded offset now that hardware-locked sync handles lag automatically.
+        val resolved = if (saved == -1_900L) {
+            p.edit().putLong(KEY_LYRICS_OFFSET_MS, 0L).apply()
+            0L
+        } else {
+            saved.coerceIn(LYRICS_OFFSET_MIN_MS, LYRICS_OFFSET_MAX_MS)
+        }
+        if (_lyricsOffsetMs.value != resolved) _lyricsOffsetMs.value = resolved
+        return resolved
     }
 
-    /** Saves and applies the user's live Soloist lyrics sync offset (negative = later, positive = earlier). */
+    /** Saves a fine-tune offset if changed programmatically. */
     fun setLyricsOffsetMs(context: Context, offsetMs: Long) {
         val snapped = ((offsetMs / 50L) * 50L).coerceIn(LYRICS_OFFSET_MIN_MS, LYRICS_OFFSET_MAX_MS)
         _lyricsOffsetMs.value = snapped
-        prefs(context).edit().putLong(KEY_LYRICS_OFFSET_MS, snapped).apply()
+        prefs(context).edit()
+            .putLong(KEY_LYRICS_OFFSET_MS, snapped)
+            .putBoolean(KEY_LYRICS_OFFSET_CUSTOM, true)
+            .apply()
     }
 
-    /** Estimated audio pipeline latency in ms (Soloist PulseAudio buffer + AudioTrack + Bluetooth). */
+    /** Live audio pipeline latency in ms (Soloist PulseAudio buffer + AudioTrack hardware latency + Bluetooth). */
     fun autoBufferLagMs(): Long {
         val outLag = com.music.spotui.di.OutputLag.ms()
         if (!isHandlingPlayback) return outLag
-        val pulseAhead = SoloistAudio.aheadMs.toLong().coerceIn(0L, 1_200L)
-        return pulseAhead + AUDIO_TRACK_BUFFER_MS + outLag
+        val pulseAhead = SoloistAudio.aheadMs.toLong().coerceIn(0L, 1_500L)
+        val hwLag = SoloistAudio.hardwareLatencyMs()
+        return pulseAhead + hwLag + outLag
+    }
+
+    private fun resetClockAnchor() = synchronized(clockLock) {
+        hasClockAnchor = false
+        anchorAudibleMs = 0L
+        anchorHeadFrames = 0L
+        anchorWallMs = 0L
+        anchorRateHz = 0
+        anchorTrackUri = null
+        anchorDurationMs = 0L
+    }
+
+    private fun predictAudibleMsLocked(nowWallMs: Long = android.os.SystemClock.elapsedRealtime()): Long {
+        if (!hasClockAnchor) return 0L
+        val playingNow = _state.value.playing && SoloistAudio.isOutputPlaying
+        val raw = if (!playingNow) {
+            anchorAudibleMs
+        } else {
+            val rate = anchorRateHz
+            val currentRate = SoloistAudio.sampleRateHz
+            val deltaMs = if (rate > 0 && currentRate == rate) {
+                val headNow = SoloistAudio.playbackHeadFrames()
+                val deltaFrames = headNow - anchorHeadFrames
+                if (deltaFrames >= 0L) {
+                    (deltaFrames * 1000L) / rate
+                } else {
+                    val spd = com.music.spotui.data.preferences.EqualizerPref.speed.coerceIn(0.5f, 2f)
+                    ((nowWallMs - anchorWallMs).coerceAtLeast(0L) * spd).toLong()
+                }
+            } else {
+                val spd = com.music.spotui.data.preferences.EqualizerPref.speed.coerceIn(0.5f, 2f)
+                ((nowWallMs - anchorWallMs).coerceAtLeast(0L) * spd).toLong()
+            }
+            (anchorAudibleMs + deltaMs).coerceAtLeast(0L)
+        }
+        return if (anchorDurationMs > 0L) raw.coerceAtMost(anchorDurationMs) else raw
+    }
+
+    private fun anchorFromDecoder(
+        decoderPosMs: Long,
+        durationMs: Long? = null,
+        trackUri: String? = null,
+        forceSnap: Boolean = false,
+    ) {
+        val nowWall = android.os.SystemClock.elapsedRealtime()
+        val lag = autoBufferLagMs()
+        val targetAudible = (decoderPosMs - lag).coerceAtLeast(0L)
+        synchronized(clockLock) {
+            if (durationMs != null && durationMs > 0L) anchorDurationMs = durationMs
+            val uri = trackUri ?: _state.value.trackUri
+            val sameTrack = uri != null && uri == anchorTrackUri
+            val nextAudible = if (!forceSnap && hasClockAnchor && sameTrack && _state.value.playing && SoloistAudio.isOutputPlaying) {
+                val predicted = predictAudibleMsLocked(nowWall)
+                val drift = targetAudible - predicted
+                val absDrift = kotlin.math.abs(drift)
+                when {
+                    absDrift < 55L -> predicted
+                    absDrift <= 420L -> (predicted + (drift * 0.35).toLong()).coerceAtLeast(0L)
+                    else -> targetAudible
+                }
+            } else {
+                targetAudible
+            }
+            anchorAudibleMs = if (anchorDurationMs > 0L) nextAudible.coerceAtMost(anchorDurationMs) else nextAudible
+            anchorHeadFrames = SoloistAudio.playbackHeadFrames()
+            anchorWallMs = nowWall
+            anchorRateHz = SoloistAudio.sampleRateHz
+            anchorTrackUri = uri
+            hasClockAnchor = true
+        }
+    }
+
+    /** Called by [SoloistAudio] when AudioTrack is flushed on seek or track change. */
+    internal fun onAudioFlushed() {
+        synchronized(clockLock) {
+            if (hasClockAnchor) {
+                anchorAudibleMs = predictAudibleMsLocked()
+                anchorHeadFrames = 0L
+                anchorWallMs = android.os.SystemClock.elapsedRealtime()
+                anchorRateHz = SoloistAudio.sampleRateHz
+            }
+        }
+        requestStateSync()
+    }
+
+    /** Called by [SoloistAudio] when playback speed/pitch changes live on AudioTrack. */
+    internal fun onAudioSpeedChanged() {
+        synchronized(clockLock) {
+            if (hasClockAnchor) {
+                anchorAudibleMs = predictAudibleMsLocked()
+                anchorHeadFrames = SoloistAudio.playbackHeadFrames()
+                anchorWallMs = android.os.SystemClock.elapsedRealtime()
+                anchorRateHz = SoloistAudio.sampleRateHz
+            }
+        }
+        requestStateSync()
+    }
+
+    /** Requests an immediate localhost WebSocket state snapshot from Soloist. */
+    fun requestStateSync() {
+        socket?.send(JSONObject().put("type", "command").put("command", "get_state").toString())
+    }
+
+    private fun startStateHeartbeat() {
+        stateHeartbeatJob?.cancel()
+        stateHeartbeatJob = scope.launch {
+            while (socket != null && process?.isAlive == true) {
+                delay(2_500L)
+                if (_state.value.playing || SoloistAudio.isOutputPlaying) {
+                    requestStateSync()
+                }
+            }
+        }
     }
 
     /**
-     * Adjusts a raw track playback position into the exact audible lyrics timestamp:
-     * subtracts Soloist's audio buffer lag + Bluetooth output lag, then applies the user's
-     * fine-tune slider offset when Soloist is handling playback.
+     * Returns the hardware-locked audible playback position in milliseconds while Soloist is
+     * handling playback, advancing smoothly with AudioTrack's real consumed PCM frames (which
+     * naturally tracks speed changes and output buffering).
      */
-    fun adjustLyricsPosition(rawMs: Long): Long {
-        val lag = autoBufferLagMs()
-        val userOffset = if (isHandlingPlayback) _lyricsOffsetMs.value else 0L
-        return (rawMs - lag + userOffset).coerceAtLeast(0L)
+    fun audiblePositionMs(fallbackRawMs: Long): Long {
+        if (!isHandlingPlayback) return fallbackRawMs
+        synchronized(clockLock) {
+            val currentUri = _state.value.trackUri
+            if (!hasClockAnchor || (currentUri != null && anchorTrackUri != null && currentUri != anchorTrackUri)) {
+                val lag = autoBufferLagMs()
+                anchorAudibleMs = (fallbackRawMs - lag).coerceAtLeast(0L)
+                anchorHeadFrames = SoloistAudio.playbackHeadFrames()
+                anchorWallMs = android.os.SystemClock.elapsedRealtime()
+                anchorRateHz = SoloistAudio.sampleRateHz
+                anchorTrackUri = currentUri
+                hasClockAnchor = true
+            }
+            return predictAudibleMsLocked()
+        }
     }
 
-    /** Compact label for the Lyrics Sync row and slider pill (e.g. "Auto", "-0.35s", "+0.20s"). */
-    fun formatLyricsOffset(ms: Long = _lyricsOffsetMs.value): String =
-        if (ms == 0L) "Auto" else "%+.2fs".format(java.util.Locale.US, ms / 1000.0)
+    /**
+     * Adjusts a raw playback position into the exact audible lyrics timestamp.
+     * When Soloist is active, returns the hardware-locked AudioTrack audible clock directly.
+     */
+    fun adjustLyricsPosition(rawMs: Long): Long {
+        if (isHandlingPlayback) {
+            return (audiblePositionMs(rawMs) + _lyricsOffsetMs.value).coerceAtLeast(0L)
+        }
+        return (rawMs - com.music.spotui.di.OutputLag.ms() + _lyricsOffsetMs.value).coerceAtLeast(0L)
+    }
+
+    /** Compact label for diagnostics (e.g. "0.00s"). */
+    fun formatLyricsOffset(ms: Long = _lyricsOffsetMs.value): String = when (ms) {
+        0L -> "0.00s"
+        else -> "%+.2fs".format(java.util.Locale.US, ms / 1000.0)
+    }
 
     /**
      * Called from [com.music.spotui.di.Graph.init] when Revera opens.
@@ -422,7 +632,12 @@ object SoloistEngine {
     }
 
     internal fun onAudioBegan() {
+        if (bypassedForAlternateSource) {
+            SoloistAudio.stopAndSilence()
+            return
+        }
         _state.update { it.copy(active = true) }
+        requestStateSync()
     }
 
     // ------------------------------------------------------------- Direct Connect playback routing
@@ -502,29 +717,42 @@ object SoloistEngine {
             val cleanedOrder = order
                 ?.mapNotNull { it.substringBefore('|').trim().takeIf { u -> u.startsWith("spotify:") } }
                 ?.takeIf { it.isNotEmpty() }
-            val contextObj = buildContextJson(contextUri, cleanedTrack, cleanedOrder)
+            val windowOrder = if (cleanedOrder != null && cleanedOrder.size > 150) {
+                val pos = cleanedTrack?.let { cleanedOrder.indexOf(it) }?.takeIf { it >= 0 } ?: 0
+                val tail = cleanedOrder.subList(pos, minOf(cleanedOrder.size, pos + 150))
+                if (tail.size < 150) tail + cleanedOrder.subList(0, minOf(pos, 150 - tail.size)) else tail
+            } else cleanedOrder
+            val contextObj = buildContextJson(contextUri, cleanedTrack, windowOrder)
             if (contextObj != null) {
                 val skipTo = JSONObject().apply {
-                    if (cleanedOrder != null && cleanedTrack != null) {
-                        val at = cleanedOrder.indexOf(cleanedTrack).takeIf { it >= 0 } ?: index
+                    if (windowOrder != null && cleanedTrack != null) {
+                        val at = windowOrder.indexOf(cleanedTrack).takeIf { it >= 0 } ?: index
                         if (at != null && at >= 0) put("track_index", at)
                         put("track_uri", cleanedTrack)
-                    } else {
-                        if (index != null && index >= 0) put("track_index", index)
-                        if (cleanedTrack != null && contextUri != null && contextUri != cleanedTrack) {
-                            put("track_uri", cleanedTrack)
-                        }
+                    } else if (cleanedTrack != null && contextUri != null && contextUri != cleanedTrack) {
+                        // Send only track_uri for out-of-order track taps inside a context so a
+                        // sorted/filtered UI index never conflicts with Spotify Connect's server index.
+                        put("track_uri", cleanedTrack)
+                    } else if (index != null && index >= 0) {
+                        put("track_index", index)
                     }
+                }
+                // Never let Spotify Connect override our explicit track order with its own shuffle
+                // or jump to a different random track when the user clicked a specific song.
+                val commandShuffle = when {
+                    windowOrder != null -> false
+                    cleanedTrack != null && shuffle == true -> false
+                    else -> shuffle
                 }
                 val options = JSONObject()
                     .put("skip_to", skipTo)
                     .put("seek_to", seekMs)
                     .put("initially_paused", false)
-                if (shuffle != null) {
+                if (commandShuffle != null) {
                     options.put(
                         "player_options_override",
                         JSONObject()
-                            .put("shuffling_context", shuffle)
+                            .put("shuffling_context", commandShuffle)
                             .put("repeating_context", false)
                             .put("repeating_track", false),
                     )
@@ -557,7 +785,8 @@ object SoloistEngine {
                     if (code in 200..299) {
                         com.music.spotui.di.NativeAudio.leaveForRemoteDevice(SoloistNames.connectName(ctx))
                         _state.update { it.copy(active = true) }
-                        if (shuffle != null) setShuffle(shuffle)
+                        if (windowOrder != null) setShuffle(false)
+                        else if (shuffle != null) setShuffle(shuffle)
                         Log.i(TAG, "Connect play accepted ($code): ${trackUri ?: contextUri}")
                         return true
                     }
@@ -592,9 +821,11 @@ object SoloistEngine {
             if (cleaned.isNotEmpty()) {
                 val tracks = JSONArray().apply { cleaned.forEach { put(JSONObject().put("uri", it)) } }
                 val name = contextUri?.takeIf { it.isNotBlank() } ?: LIST_CONTEXT
+                // Omit "url" when explicit "pages" are provided (matches NativeEngine Requests.playFields)
+                // so Spotify Connect / Soloist plays the exact shuffled track order instead of re-fetching
+                // the server's original playlist order.
                 return JSONObject()
                     .put("uri", name)
-                    .put("url", "context://$name")
                     .put("metadata", JSONObject())
                     .put("pages", JSONArray().put(JSONObject().put("tracks", tracks)))
             }
@@ -616,12 +847,61 @@ object SoloistEngine {
         return sent
     }
 
-    fun resume(): Boolean = sendCommand("play")
-    fun pause(): Boolean = sendCommand("pause")
-    fun next(): Boolean = sendCommand("skip_next")
-    fun previous(): Boolean = sendCommand("skip_prev")
-    fun seek(positionMs: Long): Boolean = sendCommand("seek", "position_ms" to positionMs.coerceAtLeast(0L))
-    fun setShuffle(enabled: Boolean): Boolean = sendCommand("set_shuffle", "enabled" to enabled)
+    fun resume(): Boolean {
+        val sent = sendCommand("play")
+        if (sent) requestStateSync()
+        return sent
+    }
+    fun pause(): Boolean {
+        synchronized(clockLock) {
+            if (hasClockAnchor) {
+                anchorAudibleMs = predictAudibleMsLocked()
+                anchorHeadFrames = SoloistAudio.playbackHeadFrames()
+                anchorWallMs = android.os.SystemClock.elapsedRealtime()
+            }
+        }
+        return sendCommand("pause")
+    }
+    fun next(): Boolean {
+        resetClockAnchor()
+        return sendCommand("skip_next")
+    }
+    fun previous(): Boolean {
+        resetClockAnchor()
+        return sendCommand("skip_prev")
+    }
+    fun seek(positionMs: Long): Boolean {
+        val target = positionMs.coerceAtLeast(0L)
+        synchronized(clockLock) {
+            anchorAudibleMs = target
+            anchorHeadFrames = SoloistAudio.playbackHeadFrames()
+            anchorWallMs = android.os.SystemClock.elapsedRealtime()
+            anchorRateHz = SoloistAudio.sampleRateHz
+            hasClockAnchor = true
+        }
+        val sent = sendCommand("seek", "position_ms" to target)
+        if (sent) scope.launch { delay(180L); requestStateSync() }
+        return sent
+    }
+    fun setShuffle(enabled: Boolean): Boolean {
+        val sent = sendCommand("set_shuffle", "enabled" to enabled)
+        _state.update { it.copy(shuffle = enabled) }
+        val soloistId = _state.value.deviceId?.takeIf { it.isNotBlank() }
+        if (soloistId != null && MyspotiRuntime.isStarted) {
+            scope.launch {
+                val from = resolveFromDeviceId(soloistId)
+                val url = "https://spclient.wg.spotify.com/connect-state/v1/player/command/from/$from/to/$soloistId"
+                val body = JSONObject().put(
+                    "command",
+                    JSONObject()
+                        .put("endpoint", "set_shuffling_context")
+                        .put("value", enabled),
+                ).toString()
+                runCatching { MyspotiRuntime.spotify.http.send("POST", url, body) }
+            }
+        }
+        return sent || soloistId != null
+    }
     fun setRepeat(mode: String): Boolean = when (mode) {
         "track" -> sendCommand("set_repeat_context", "enabled" to false) && sendCommand("set_repeat_track", "enabled" to true)
         "context" -> sendCommand("set_repeat_track", "enabled" to false) && sendCommand("set_repeat_context", "enabled" to true)
@@ -977,6 +1257,7 @@ object SoloistEngine {
                 webSocket.send(JSONObject().put("type", "command").put("command", "get_auth_state").toString())
                 webSocket.send(JSONObject().put("type", "command").put("command", "get_state").toString())
                 webSocket.send(JSONObject().put("type", "command").put("command", "get_queue").put("limit", 0).toString())
+                startStateHeartbeat()
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -987,6 +1268,7 @@ object SoloistEngine {
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (socket === webSocket) {
                     socket = null
+                    stateHeartbeatJob?.cancel()
                     scheduleSocketReconnect(ctx, port)
                 }
             }
@@ -1032,6 +1314,13 @@ object SoloistEngine {
                 val status = event.optString("status", _state.value.status)
                 val active = event.optBoolean("is_active", _state.value.active)
                 val options = event.optJSONObject("options")
+                val posMs = listOf("position_ms", "position", "progress_ms")
+                    .firstNotNullOfOrNull { k -> if (event.has(k) && !event.isNull(k)) event.optLong(k, -1L).takeIf { it >= 0L } else null }
+                val durMs = listOf("duration_ms", "duration")
+                    .firstNotNullOfOrNull { k ->
+                        (if (event.has(k) && !event.isNull(k)) event.optLong(k, -1L).takeIf { it > 0L } else null)
+                            ?: item?.let { itObj -> if (itObj.has(k) && !itObj.isNull(k)) itObj.optLong(k, -1L).takeIf { it > 0L } else null }
+                    }
                 if (!_state.value.loggedIn) {
                     onSignedIn(ctx, signedInAccount(ctx) ?: "Spotify")
                 }
@@ -1045,20 +1334,44 @@ object SoloistEngine {
                         repeat = options?.optString("repeat", it.repeat) ?: it.repeat,
                     )
                 }
-                if (active) com.music.spotui.di.NativeAudio.leaveForRemoteDevice(SoloistNames.connectName(ctx))
+                if (posMs != null) {
+                    anchorFromDecoder(posMs, durationMs = durMs, trackUri = uri, forceSnap = false)
+                }
+                if (active && !bypassedForAlternateSource) com.music.spotui.di.NativeAudio.leaveForRemoteDevice(SoloistNames.connectName(ctx))
             }
             "track_changed" -> {
-                val uri = event.optJSONObject("item")?.optString("uri")?.takeIf(String::isNotEmpty)
+                val prevUri = _state.value.trackUri
+                val item = event.optJSONObject("item")
+                val uri = item?.optString("uri")?.takeIf(String::isNotEmpty)
+                val posMs = if (event.has("position_ms") && !event.isNull("position_ms")) event.optLong("position_ms", 0L).coerceAtLeast(0L) else 0L
+                val durMs = item?.optLong("duration_ms", 0L)?.takeIf { it > 0L }
                 _state.update { it.copy(trackUri = uri ?: it.trackUri) }
+                anchorFromDecoder(posMs, durationMs = durMs, trackUri = uri, forceSnap = true)
+                if (!prevUri.isNullOrBlank() && !uri.isNullOrBlank() && prevUri != uri && !bypassedForAlternateSource) {
+                    com.music.spotui.di.SongPlayer.onSoloistTrackChanged(prevUri, uri)
+                }
+                scope.launch { delay(220L); requestStateSync() }
             }
             "playback_changed" -> {
                 val status = event.optString("status", _state.value.status)
+                val posMs = listOf("position_ms", "position", "progress_ms")
+                    .firstNotNullOfOrNull { k -> if (event.has(k) && !event.isNull(k)) event.optLong(k, -1L).takeIf { it >= 0L } else null }
                 _state.update { it.copy(status = status) }
+                if (posMs != null) {
+                    anchorFromDecoder(posMs, forceSnap = false)
+                } else {
+                    requestStateSync()
+                }
+            }
+            "position_changed", "seeked" -> {
+                val posMs = listOf("position_ms", "position", "progress_ms")
+                    .firstNotNullOfOrNull { k -> if (event.has(k) && !event.isNull(k)) event.optLong(k, -1L).takeIf { it >= 0L } else null }
+                if (posMs != null) anchorFromDecoder(posMs, forceSnap = true)
             }
             "device_changed" -> {
                 val active = event.optBoolean("is_active", _state.value.active)
                 _state.update { it.copy(active = active) }
-                if (active) com.music.spotui.di.NativeAudio.leaveForRemoteDevice(SoloistNames.connectName(ctx))
+                if (active && !bypassedForAlternateSource) com.music.spotui.di.NativeAudio.leaveForRemoteDevice(SoloistNames.connectName(ctx))
             }
             "options_changed" -> event.optJSONObject("options")?.let { options ->
                 _state.update {

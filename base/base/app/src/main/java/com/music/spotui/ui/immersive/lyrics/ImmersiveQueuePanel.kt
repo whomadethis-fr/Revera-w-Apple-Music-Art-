@@ -349,6 +349,7 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
     val startPad = Immersive.Gutter + contentPadding.calculateStartPadding(direction)
     LazyColumn(
         state = listState,
+        flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
         modifier = modifier
             .onSizeChanged { gate.height = it.height.toFloat() }
             .pointerInput(gate) {
@@ -443,10 +444,11 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
                     title = stringResource(R.string.next_in_queue),
                     modifier = Modifier.padding(top = 16.dp, bottom = 6.dp).then(queueMotion()),
                 ) {
+                    val queueSecondary = com.music.spotui.ui.immersive.player.LocalPlayerTint.current.copy(alpha = 0.68f)
                     Text(
                         text = stringResource(R.string.clear_queue),
                         style = Immersive.Subhead,
-                        color = Immersive.TextSecondary,
+                        color = queueSecondary,
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable { SongPlayer.clearQueue() }
@@ -502,7 +504,7 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
                 Text(
                     text = stringResource(R.string.immersive_queue_empty),
                     style = Immersive.Body,
-                    color = Immersive.TextSecondary,
+                    color = com.music.spotui.ui.immersive.player.LocalPlayerTint.current.copy(alpha = 0.68f),
                     modifier = Modifier.padding(top = 32.dp),
                 )
             }
@@ -620,7 +622,7 @@ private fun QueueEntry(row: QRow, removed: SnapshotStateList<String>, dragging: 
                     Icon(
                         Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.immersive_queue_remove),
-                        tint = Immersive.TextSecondary,
+                        tint = com.music.spotui.ui.immersive.player.LocalPlayerTint.current.copy(alpha = 0.72f),
                         modifier = Modifier.size(22.dp),
                     )
                 }
@@ -638,7 +640,7 @@ private fun QueueEntry(row: QRow, removed: SnapshotStateList<String>, dragging: 
                 Icon(
                     Icons.Rounded.DragHandle,
                     contentDescription = stringResource(R.string.immersive_queue_reorder),
-                    tint = Immersive.TextSecondary,
+                    tint = com.music.spotui.ui.immersive.player.LocalPlayerTint.current.copy(alpha = 0.64f),
                     modifier = handle.size(40.dp).padding(8.dp),
                 )
             },
@@ -655,6 +657,7 @@ private fun QueueHeader(
         Text(
             text = stringResource(R.string.immersive_queue_title),
             style = Immersive.Title,
+            color = com.music.spotui.ui.immersive.player.LocalPlayerTint.current,
             modifier = Modifier.weight(1f),
         )
         if (onSurpriseMe != null) {
@@ -734,11 +737,13 @@ private fun QueueRow(
                 .background(Color.White.copy(alpha = 0.08f)),
         )
         Spacer(Modifier.width(12.dp))
+        val primaryTint = com.music.spotui.ui.immersive.player.LocalPlayerTint.current
+        val secondaryTint = primaryTint.copy(alpha = 0.68f)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
             Text(
                 text = title,
                 style = Immersive.Body,
-                color = if (isCurrent) Immersive.Accent else Immersive.Text,
+                color = if (isCurrent) Immersive.Accent else primaryTint,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -750,6 +755,7 @@ private fun QueueRow(
                 Text(
                     text = artist,
                     style = Immersive.Subhead,
+                    color = secondaryTint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

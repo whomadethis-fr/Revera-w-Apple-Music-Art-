@@ -1,6 +1,7 @@
 package com.music.spotui.ui.screens
 
 import com.music.spotui.ui.components.animatedRow
+import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 
 import androidx.compose.ui.res.stringResource
@@ -281,7 +282,7 @@ private fun SwipeRemove(item: SongPlayer.QueueItem, content: @Composable () -> U
                     .background(Color(0xFF7A1F1F))
                     .padding(horizontal = 24.dp),
             ) {
-                Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.aligned_curation_first_save_default_row_remove_action_description), tint = AppText)
+                Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.aligned_curation_first_save_default_row_remove_action_description), tint = Color.White)
             }
         },
         content = { content() }
@@ -306,7 +307,7 @@ private fun QueueRow(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer { translationY = dragOffsetY }
-            .background(if (isDragging) com.music.spotui.ui.theme.headerTint(Color(0xFF1E1E24), 0f) else com.music.spotui.ui.theme.AppBackground)
+            .background(if (isDragging) com.music.spotui.ui.theme.tone(0xFF1E1E24) else com.music.spotui.ui.theme.AppBackground)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -335,7 +336,7 @@ private fun QueueRow(
             )
             Text(
                 text = song.singer,
-                color = Color.Gray,
+                color = AppMuted,
                 fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

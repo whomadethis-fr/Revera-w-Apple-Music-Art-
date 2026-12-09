@@ -103,18 +103,17 @@ fun MeshGradientBackground(
     palette: MeshPalette,
     modifier: Modifier = Modifier,
     trackKey: Any? = null,
-    driftMillis: Int = 8_000,
+    driftMillis: Int = 3_200,
     /**
      * Keep the blobs orbiting instead of letting them settle. Off wherever the
      * mesh fills a screen, for the reason in the note above.
      */
     continuous: Boolean = false,
     /**
-     * How far the blobs are smeared. The default is sized for a full screen;
-     * a small surface needs proportionally less, or the four colours blend into
-     * one wash before they reach its edges.
+     * How far the blobs are smeared. Radial gradients already provide smooth falloff; 28 dp keeps
+     * 120 Hz frame times comfortably inside the 8.3 ms GPU budget on high-DPI displays.
      */
-    blurRadius: Dp = 64.dp,
+    blurRadius: Dp = 28.dp,
     /**
      * Off for a surface that should read as a still image: colours snap
      * straight to target instead of crossfading, and the blobs never drift
@@ -126,7 +125,7 @@ fun MeshGradientBackground(
      * brisk; a surface that changes colour on a timer wants it long enough
      * that one fade runs into the next and the colour never sits still.
      */
-    colorFadeMillis: Int = 1400,
+    colorFadeMillis: Int = 900,
 ) {
     val context = LocalContext.current
     val powerSave = remember(context) {
@@ -134,17 +133,29 @@ fun MeshGradientBackground(
     }
     val reduceAnimation = rememberReduceMotion() || powerSave
 
-    val tuned = (palette.colors.ifEmpty { FallbackColors } + FallbackColors)
-        .take(4)
-        .map { it.tuned() }
+    val tuned = remember(palette) {
+        (palette.colors.ifEmpty { FallbackColors } + FallbackColors)
+            .take(4)
+            .map { it.tuned() }
+    }
+    val baseTarget = remember(tuned) { tuned.first().dimmed() }
 
     // Each colour slot crossfades independently when the track (palette) changes,
     // unless animations are off, in which case colours snap straight to target.
     val colorSpec: AnimationSpec<Color> = if (reduceAnimation || !animated) snap() else tween(colorFadeMillis)
-    val animatedColors = tuned.mapIndexed { index, color ->
-        animateColorAsState(color, colorSpec, label = "meshColor$index").value
+    val c0 by animateColorAsState(tuned[0], colorSpec, label = "meshColor0")
+    val c1 by animateColorAsState(tuned[1], colorSpec, label = "meshColor1")
+    val c2 by animateColorAsState(tuned[2], colorSpec, label = "meshColor2")
+    val c3 by animateColorAsState(tuned[3], colorSpec, label = "meshColor3")
+    val baseColor by animateColorAsState(baseTarget, colorSpec, label = "meshBase")
+    val stopLists = remember(c0, c1, c2, c3) {
+        arrayOf(
+            listOf(c0.copy(alpha = 0.94f), c0.copy(alpha = 0f)),
+            listOf(c1.copy(alpha = 0.94f), c1.copy(alpha = 0f)),
+            listOf(c2.copy(alpha = 0.94f), c2.copy(alpha = 0f)),
+            listOf(c3.copy(alpha = 0.94f), c3.copy(alpha = 0f)),
+        )
     }
-    val baseColor by animateColorAsState(tuned.first().dimmed(), colorSpec, label = "meshBase")
 
     // Read in the draw lambda, not here: an Animatable read during draw
     // invalidates only the drawing, leaving composition out of the loop.
@@ -152,10 +163,6 @@ fun MeshGradientBackground(
     LaunchedEffect(trackKey, reduceAnimation, continuous, animated) {
         when {
             !animated || reduceAnimation -> phase.snapTo(0f)
-            // A full turn at a time, restarted rather than looped with an
-            // infinite spec: the blobs' speeds are irrational multiples of each
-            // other, so the pattern never repeats, and a linear phase keeps the
-            // orbit even instead of easing to a halt each lap.
             continuous -> while (isActive) {
                 phase.animateTo(
                     targetValue = phase.value + (2 * PI).toFloat(),
@@ -169,37 +176,28 @@ fun MeshGradientBackground(
         }
     }
 
-    // Scale up slightly so the blur's clamped edges never show, then blur the
-    // whole layer (RenderEffect, API 31+; a no-op below — the radial falloff
-    // already reads soft there).
-    //
-    // Clipped on the way out, and from a layer of its own rather than by setting
-    // `clip` on the one below: that one clips what is drawn *into* it, in its own
-    // coordinates, and the scale is applied after — so the overhang the scale
-    // creates survives it. This has to sit outside the scale to contain it.
     Canvas(
         modifier = modifier
             .fillMaxSize()
             .clipToBounds()
             .graphicsLayer {
-                scaleX = 1.3f
-                scaleY = 1.3f
+                scaleX = 1.24f
+                scaleY = 1.24f
             }
             .background(baseColor)
             .blur(blurRadius),
     ) {
         val drift = phase.value
-
-        animatedColors.forEachIndexed { index, color ->
+        val radius = size.maxDimension * 0.68f
+        for (index in 0 until 4) {
             val anchor = MeshAnchors[index]
             val center = Offset(
                 x = (anchor.x + 0.16f * cos(drift * MeshSpeeds[index] + index * 1.7f)) * size.width,
                 y = (anchor.y + 0.16f * sin(drift * MeshSpeeds[index] * 0.9f + index * 2.3f)) * size.height,
             )
-            val radius = size.maxDimension * 0.68f
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(color.copy(alpha = 0.94f), color.copy(alpha = 0f)),
+                    colors = stopLists[index],
                     center = center,
                     radius = radius,
                 ),

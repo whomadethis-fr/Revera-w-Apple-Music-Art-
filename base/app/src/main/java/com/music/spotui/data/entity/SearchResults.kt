@@ -8,4 +8,5 @@ data class SearchResults(
     val shows: List<PodcastModel> = emptyList(),
     val episodes: List<SongsModel> = emptyList(),
     val playlists: List<LibraryEntry> = emptyList(),
+    val lyricMatches: List<com.music.spotui.data.api.LyricSearchHit> = emptyList(),
 )

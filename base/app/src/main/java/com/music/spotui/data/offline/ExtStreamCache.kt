@@ -23,7 +23,18 @@ import com.music.spotui.extensions.ExtensionAudio
  */
 @OptIn(UnstableApi::class)
 object ExtStreamCache {
-    private fun key(uri: Uri) = key(uri.lastPathSegment.orEmpty())
+    private fun key(uri: Uri): String =
+        if (uri.scheme == ExtensionAudio.SCHEME) key(uri.lastPathSegment.orEmpty())
+        else "trk:$uri"
+
+    private fun shouldCache(uri: Uri): Boolean {
+        if (!com.music.spotui.data.AppStorage.cacheTracks) return false
+        return when (uri.scheme) {
+            ExtensionAudio.SCHEME -> true
+            "http", "https" -> !com.music.spotui.radio.RadioPlayer.isActive()
+            else -> false
+        }
+    }
 
     private fun cached(context: Context): CacheDataSource.Factory = CacheDataSource.Factory()
         .setCache(SongPlayer.mediaCache(context.applicationContext))
@@ -52,7 +63,7 @@ object ExtStreamCache {
         }
 
         override fun open(dataSpec: DataSpec): Long {
-            active = if (dataSpec.uri.scheme == ExtensionAudio.SCHEME)
+            active = if (shouldCache(dataSpec.uri))
                 (cache ?: cachedSource().also { c -> listeners.forEach(c::addTransferListener); cache = c })
             else plain
             val length = active.open(dataSpec)
@@ -114,7 +125,7 @@ object ExtStreamCache {
      * stops it. Off a metered network only (the caller checks).
      */
     fun cacheAhead(context: Context, uri: Uri, keepGoing: () -> Boolean) {
-        if (uri.scheme != ExtensionAudio.SCHEME) return
+        if (!shouldCache(uri)) return
         val cap = com.music.spotui.data.AppStorage.mediaCacheLimit() / 2
         val spec = DataSpec.Builder().setUri(uri).setLength(cap).build()
         val writer = CacheWriter(cached(context).createDataSource(), spec, null) { _, _, _ -> }
@@ -123,5 +134,118 @@ object ExtStreamCache {
             writer.cancel()
         }.apply { isDaemon = true; name = "ext-cache-watch"; start() }
         try { writer.cache() } finally { watch.interrupt() }
+    }
+
+    /**
+     * Returns true only if this track actually has cached stream bytes, identity metadata, or
+     * cached analysis/Soloist files on disk. Permanent offline downloads are not counted.
+     */
+    fun isTrackCached(context: Context, trackId: String, uri: String? = null): Boolean {
+        val appCtx = context.applicationContext
+        val cleanId = trackId.trim()
+        val cleanUri = uri?.trim().orEmpty()
+        if (cleanId.isBlank() && cleanUri.isBlank()) return false
+
+        val inMediaCache = runCatching {
+            val cache = SongPlayer.mediaCache(appCtx)
+            val candidateKeys = linkedSetOf<String>()
+            if (cleanId.isNotBlank()) candidateKeys += key(cleanId)
+            if (cleanUri.isNotBlank()) {
+                runCatching { Uri.parse(cleanUri) }.getOrNull()?.let { candidateKeys += key(it) }
+                candidateKeys += "trk:$cleanUri"
+            }
+            if (cleanId.isNotBlank()) {
+                for (existing in cache.keys.toList()) {
+                    if (existing == key(cleanId) || existing.contains(cleanId)) {
+                        candidateKeys += existing
+                    }
+                }
+            }
+            candidateKeys.any { k ->
+                runCatching { cache.getCachedSpans(k).isNotEmpty() }.getOrDefault(false)
+            }
+        }.getOrDefault(false)
+        if (inMediaCache) return true
+
+        if (cleanId.isNotBlank()) {
+            val prefs = appCtx.getSharedPreferences(IDENTITIES, Context.MODE_PRIVATE)
+            if (prefs.contains(cleanId)) return true
+            val inAutomix = runCatching {
+                val automixDir = java.io.File(appCtx.filesDir, "automix4")
+                automixDir.listFiles()?.any { it.isFile && it.name.contains(cleanId) } == true
+            }.getOrDefault(false)
+            if (inAutomix) return true
+            val inSoloist = runCatching {
+                val soloistCacheDir = java.io.File(appCtx.filesDir, "soloist/cache")
+                soloistCacheDir.isDirectory &&
+                    soloistCacheDir.walkTopDown().any { it.isFile && it.name.contains(cleanId) }
+            }.getOrDefault(false)
+            if (inSoloist) return true
+        }
+        return false
+    }
+
+    /**
+     * Removes a single track's cached audio and metadata entries from the local stream cache
+     * without touching permanent offline downloads. Returns true if any cached data was removed.
+     */
+    fun removeTrackFromCache(context: Context, trackId: String, uri: String? = null): Boolean {
+        val appCtx = context.applicationContext
+        val cleanId = trackId.trim()
+        val cleanUri = uri?.trim().orEmpty()
+        var removed = false
+
+        runCatching {
+            val cache = SongPlayer.mediaCache(appCtx)
+            val candidateKeys = linkedSetOf<String>()
+            if (cleanId.isNotBlank()) {
+                candidateKeys += key(cleanId)
+            }
+            if (cleanUri.isNotBlank()) {
+                runCatching { Uri.parse(cleanUri) }.getOrNull()?.let { candidateKeys += key(it) }
+                candidateKeys += "trk:$cleanUri"
+            }
+            if (cleanId.isNotBlank()) {
+                for (existing in cache.keys.toList()) {
+                    if (existing == key(cleanId) || existing.contains(cleanId)) {
+                        candidateKeys += existing
+                    }
+                }
+            }
+            for (k in candidateKeys) {
+                val hadData = runCatching { cache.getCachedSpans(k).isNotEmpty() }.getOrDefault(false)
+                if (hadData) {
+                    runCatching { cache.removeResource(k) }
+                    removed = true
+                }
+            }
+        }
+
+        if (cleanId.isNotBlank()) {
+            val prefs = appCtx.getSharedPreferences(IDENTITIES, Context.MODE_PRIVATE)
+            if (prefs.contains(cleanId)) {
+                prefs.edit().remove(cleanId).apply()
+                removed = true
+            }
+            // Clear any cached AutoMix analysis file for this track.
+            runCatching {
+                val automixDir = java.io.File(appCtx.filesDir, "automix4")
+                automixDir.listFiles()?.forEach { f ->
+                    if (f.name.contains(cleanId) && f.delete()) removed = true
+                }
+            }
+            // Clear any matching track-named file in Soloist's disk cache if present.
+            runCatching {
+                val soloistCacheDir = java.io.File(appCtx.filesDir, "soloist/cache")
+                if (soloistCacheDir.isDirectory) {
+                    soloistCacheDir.walkTopDown().filter { it.isFile && it.name.contains(cleanId) }.forEach { f ->
+                        if (f.delete()) removed = true
+                    }
+                }
+            }
+        }
+
+        if (removed) AppLog.d("cache: removed cached track $cleanId")
+        return removed
     }
 }

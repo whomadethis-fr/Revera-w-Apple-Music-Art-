@@ -45,6 +45,7 @@ import com.music.spotui.ui.immersive.shell.backdrop.backdrops.layerBackdrop
 import com.music.spotui.ui.immersive.shell.backdrop.backdrops.rememberLayerBackdrop
 import com.music.spotui.ui.navigation.LocalPageSettled
 import com.music.spotui.ui.navigation.PlayerSheet
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -60,7 +61,7 @@ private const val FLING_VELOCITY = 1_000f
 private fun flightSpec(reduce: Boolean) = if (reduce) {
     snap<Float>()
 } else {
-    spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 220f, visibilityThreshold = 4f)
+    spring<Float>(dampingRatio = 0.90f, stiffness = 240f, visibilityThreshold = 1.5f)
 }
 
 /**
@@ -151,7 +152,7 @@ fun ImmersivePlayerOverlay(navController: NavController) {
             PlayerSheet.dismissProgress = 1f
             return@LaunchedEffect
         }
-        snapshotFlow { dismissProgressProvider() }.collect { p ->
+        snapshotFlow { dismissProgressProvider() }.distinctUntilChanged().collect { p ->
             PlayerSheet.dismissProgress = p
         }
     }
@@ -232,22 +233,21 @@ fun ImmersivePlayerOverlay(navController: NavController) {
             }
             .then(touchBlocker),
     ) {
-        // The glass sheets opened from the player (sound quality, devices…) sample the player, not
-        // the page under it: the player records itself and stands in for the page recording.
-        // Nothing recorded while neither Liquid Glass nor the recorded frost reads it.
-        val outerGlass = LocalImmersiveBackdrop.current
-        val outerFrost = LocalImmersiveFrostPage.current
-        val playerPage = if (outerGlass != null || outerFrost != null) rememberLayerBackdrop() else null
+        // Do not live-record the Now Playing player or Canvas video into a backdrop layer:
+        // hardware video surfaces and bright transport buttons produce smearing and white blotches
+        // behind modal sheets opened over the player. Sheets over the player use a clean, stable
+        // frosted dark surface instead.
         CompositionLocalProvider(
             LocalPageSettled provides settled,
             LocalPlayerSheetDrag provides sheetDrag,
             com.music.spotui.ui.navigation.LocalPlayerDismissProgress provides dismissProgressProvider,
-            LocalImmersiveBackdrop provides outerGlass?.let { playerPage },
-            LocalImmersiveFrostPage provides outerFrost?.let { playerPage },
+            LocalImmersiveBackdrop provides null,
+            LocalImmersiveFrostPage provides null,
+            com.music.spotui.ui.immersive.shell.LocalImmersiveHaze provides null,
             // Hidden until primed and fades with the backdrop during dismiss.
             LocalBackdropSourceAlpha provides { if (primed) (1f - dismissProgressProvider() * 1.45f).coerceIn(0f, 1f) else 0f },
         ) {
-            Box(Modifier.fillMaxSize().then(if (playerPage != null) Modifier.layerBackdrop(playerPage) else Modifier)) {
+            Box(Modifier.fillMaxSize()) {
                 // A podcast episode gets the podcast player (15 s skips, speed); everything else the music one.
                 if (SongPlayer.isEpisode) {
                     Box(

@@ -95,7 +95,7 @@ internal fun Modifier.immersiveFrost(
 
 @OptIn(ExperimentalHazeApi::class)
 private fun Modifier.hazeFrost(state: HazeState, tint: Color, blur: Float): Modifier = hazeEffect(state) {
-    inputScale = HazeInputScale.Fixed(0.33f)
+    inputScale = HazeInputScale.Fixed(0.25f)
     backgroundColor = Immersive.Page
     tints = listOf(HazeTint(tint))
     blurRadius = blur.dp

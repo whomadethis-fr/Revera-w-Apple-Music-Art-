@@ -194,15 +194,15 @@ fun ImmersiveSheet(
                         launch {
                             fadeIn.animateTo(
                                 1f,
-                                tween(185, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                                tween(210, easing = androidx.compose.animation.core.FastOutSlowInEasing),
                             )
                         }
                         launch {
                             entrance.animateTo(
                                 1f,
                                 androidx.compose.animation.core.spring(
-                                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-                                    stiffness = 460f,
+                                    dampingRatio = 0.90f,
+                                    stiffness = 380f,
                                 ),
                             )
                         }
@@ -380,18 +380,6 @@ fun ImmersiveSheetRow(
     val menu = LocalImmersiveRowStyle.current == ImmersiveRowStyle.Menu
     val alpha = if (enabled) 1f else 0.4f
     val ink = if (LocalImmersiveSheetLight.current) Color(0xFF111114) else Color.White
-    val glyph: @Composable () -> Unit = {
-        Box(Modifier.size(if (menu) 20.dp else 24.dp), contentAlignment = Alignment.Center) {
-            when {
-                leading != null -> leading()
-                icon != null -> Icon(
-                    icon, contentDescription = null,
-                    tint = (tint ?: ink).copy(alpha = alpha),
-                    modifier = Modifier.size(if (menu) 20.dp else 22.dp),
-                )
-            }
-        }
-    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -403,7 +391,7 @@ fun ImmersiveSheetRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (!menu) {
-            glyph()
+            SheetRowGlyph(icon = icon, leading = leading, menu = false, tint = tint, ink = ink, alpha = alpha)
             Spacer(Modifier.width(18.dp))
         }
         Text(
@@ -419,7 +407,28 @@ fun ImmersiveSheetRow(
         }
         if (menu) {
             Spacer(Modifier.width(14.dp))
-            glyph()
+            SheetRowGlyph(icon = icon, leading = leading, menu = true, tint = tint, ink = ink, alpha = alpha)
+        }
+    }
+}
+
+@Composable
+private fun SheetRowGlyph(
+    icon: ImageVector?,
+    leading: (@Composable () -> Unit)?,
+    menu: Boolean,
+    tint: Color?,
+    ink: Color,
+    alpha: Float,
+) {
+    Box(Modifier.size(if (menu) 20.dp else 24.dp), contentAlignment = Alignment.Center) {
+        when {
+            leading != null -> leading()
+            icon != null -> Icon(
+                icon, contentDescription = null,
+                tint = (tint ?: ink).copy(alpha = alpha),
+                modifier = Modifier.size(if (menu) 20.dp else 22.dp),
+            )
         }
     }
 }

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BluetoothAudio
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -190,6 +191,7 @@ fun MiniPlayer() {
         AudioRoute.Kind.BLUETOOTH -> route.name.ifBlank { stringResource(R.string.label_bluetooth) }
         AudioRoute.Kind.WIRED -> stringResource(R.string.headphones)
         AudioRoute.Kind.USB_DAC -> route.name.ifBlank { stringResource(R.string.nerd_output_usb) }
+        AudioRoute.Kind.CAR -> route.name.ifBlank { "Car Audio" }
     }
 
     // Card tint from the cover — extracted once per cover, not on every recomposition.
@@ -339,7 +341,11 @@ fun MiniPlayer() {
                                 }
                                 if (routeLabel != null) {
                                     Icon(
-                                        imageVector = if (route.kind == AudioRoute.Kind.BLUETOOTH) Icons.Filled.BluetoothAudio else Icons.Filled.Headphones,
+                                        imageVector = when (route.kind) {
+                                            AudioRoute.Kind.CAR -> Icons.Filled.DirectionsCar
+                                            AudioRoute.Kind.BLUETOOTH -> Icons.Filled.BluetoothAudio
+                                            else -> Icons.Filled.Headphones
+                                        },
                                         contentDescription = stringResource(R.string.playing_on),
                                         tint = Color.White.copy(alpha = 0.55f),
                                         modifier = Modifier.padding(start = 6.dp).size(12.dp),

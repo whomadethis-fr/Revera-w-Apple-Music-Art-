@@ -28,6 +28,7 @@ object LocalPlayer {
     private val tracks = mutableListOf<LocalTrack>()
     /** The order before shuffle, to go back to. */
     private var unshuffled: List<LocalTrack>? = null
+    private var lastShuffledIds: List<String>? = null
     /**
      * The songs the user queued ("Play next", "Add to queue"), kept right after the current one
      * as Spotify's queue is (see [LocalQueueOrder]); a song leaves it when it starts.
@@ -103,7 +104,7 @@ object LocalPlayer {
                 .setAudioTrackBufferSizeProvider(PCM_BUFFER)
             val stage = com.music.spotui.automix.SegueProcessor()
             lastSegueStage = stage
-            return com.music.spotui.automix.SegueSink(builder.setAudioProcessors(arrayOf(stage, EqualizerProcessor(), SpatialProcessor(), MusicHapticsProcessor())).build(), stage)
+            return com.music.spotui.automix.SegueSink(builder.setAudioProcessors(arrayOf(stage, EqualizerProcessor(), SpatialProcessor())).build(), stage)
         }
     }
     /**
@@ -381,7 +382,7 @@ object LocalPlayer {
                 // The whole next song (or its start, a long one) into the cache: it plays on if
                 // the network drops meanwhile, airplane mode included (reported: the song after
                 // skipped a few seconds into a flight).
-                if (cheap && isActive && !com.music.spotui.data.DataSaver.active)
+                if (cheap && isActive && !com.music.spotui.data.DataSaver.active && com.music.spotui.data.AppStorage.cacheTracks)
                     com.music.spotui.data.offline.ExtStreamCache.cacheAhead(Graph.app, uri) { isActive }
             }
         }
@@ -533,7 +534,7 @@ object LocalPlayer {
         radioRetries = 0; handler.removeCallbacks(radioSteady)
         // Spotify's queued songs (the account's: maybe queued on another device or install) play first.
         val (all, fromSpotify) = if (isStation) list to emptyList<LocalTrack>() else AccountSync.withRemoteQueue(list, index.coerceIn(0, list.lastIndex))
-        tracks.clear(); tracks.addAll(all); unshuffled = null
+        tracks.clear(); tracks.addAll(all); unshuffled = null; lastShuffledIds = null
         // An index kept from fading belonged to the list before: this one fades from its first song.
         noFadeFor = -1
         queued.clear(); playingQueued = null; radioSongs.clear()
@@ -583,7 +584,7 @@ object LocalPlayer {
         forgetRadio(); continues = false; deletedDownloads.clear()
         handler.removeCallbacks(radioSteady)
         exo?.let { it.stop(); it.clearMediaItems() }
-        tracks.clear(); unshuffled = null
+        tracks.clear(); unshuffled = null; lastShuffledIds = null
         queued.clear(); playingQueued = null; radioSongs.clear()
         SongPlayer.restoreEngineQueue()
     }
@@ -1775,7 +1776,13 @@ object LocalPlayer {
         val cur = p.currentMediaItemIndex.coerceIn(0, tracks.lastIndex)
         if (on) {
             unshuffled = tracks.filterNot(isQueued)
-            arrange(LocalQueueOrder.shuffled(tracks.toList(), cur, isQueued) { it.shuffled() })
+            arrange(
+                LocalQueueOrder.shuffled(tracks.toList(), cur, isQueued) { upcoming ->
+                    ShuffleOrder.shuffleFresh(upcoming, lastShuffledIds) { it.id.toString() }.also { dealt ->
+                        lastShuffledIds = dealt.map { it.id.toString() }
+                    }
+                },
+            )
         } else {
             val before = unshuffled.orEmpty()
             unshuffled = null

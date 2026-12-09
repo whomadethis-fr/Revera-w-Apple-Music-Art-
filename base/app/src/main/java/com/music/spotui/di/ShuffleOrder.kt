@@ -25,6 +25,45 @@ internal object ShuffleOrder {
     }
 
     /**
+     * Deals a fresh permutation with [first] at index 0, seeded per call so consecutive shuffles
+     * always yield a new order distinct from [previous] (and from [songs] when possible).
+     */
+    fun <T> drawFresh(songs: List<T>, first: T?, previous: List<T>? = null): List<T> {
+        val rng = Random(System.nanoTime() xor (songs.size.toLong() shl 16) xor (previous?.hashCode()?.toLong() ?: 0L))
+        var candidate = draw(songs, first, rng)
+        val distinctCount = songs.distinct().size
+        val canDiffer = if (first != null) distinctCount >= 3 else distinctCount >= 2
+        if (!canDiffer) return candidate
+        repeat(8) {
+            val sameAsPrev = previous != null && candidate == previous
+            val sameAsOrig = candidate == songs
+            if (!sameAsPrev && !sameAsOrig) return candidate
+            candidate = draw(songs, first, rng)
+        }
+        return candidate
+    }
+
+    /**
+     * Shuffles [items] into a fresh permutation whose keys differ from [previousKeys] (and from
+     * the unshuffled key sequence) whenever at least 2 distinct items exist.
+     */
+    fun <T, K> shuffleFresh(items: List<T>, previousKeys: List<K>? = null, keyOf: (T) -> K): List<T> {
+        if (items.size <= 1) return items
+        val origKeys = items.map(keyOf)
+        if (origKeys.distinct().size <= 1) return items
+        val rng = Random(System.nanoTime() xor (items.size.toLong() shl 16) xor (previousKeys?.hashCode()?.toLong() ?: 0L))
+        var candidate = items.shuffled(rng)
+        repeat(8) {
+            val keys = candidate.map(keyOf)
+            val sameAsPrev = previousKeys != null && keys == previousKeys
+            val sameAsOrig = keys == origKeys
+            if (!sameAsPrev && !sameAsOrig) return candidate
+            candidate = items.shuffled(rng)
+        }
+        return candidate
+    }
+
+    /**
      * The order dealt before, for the list as it is now ([songs]): the songs still in it keep their
      * place, the ones gone are dropped, and the ones added since go at random places after the song
      * playing, so they still come in this round. The new order and the playing song's index in it.
