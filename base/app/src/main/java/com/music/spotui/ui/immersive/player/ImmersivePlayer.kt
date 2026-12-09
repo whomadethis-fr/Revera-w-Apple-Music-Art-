@@ -1850,7 +1850,7 @@ private fun rememberImmersiveVisuals(
     val show = allowed && trackId.isNotBlank() && !state.adPlaying
     val appleEnabled = com.music.spotui.data.preferences.AppleArtworkPref.on && albumName.isNotBlank()
     val artworkMode = com.music.spotui.data.preferences.ArtworkDisplayPref.mode
-    val tallAllowed = show && appleEnabled && artworkMode.tallMotionEnabled && artworkMode.fullCoverArtwork
+    val tallAllowed = show && appleEnabled && com.music.spotui.data.preferences.ArtworkDisplayPref.tallMotionLookup
     val tallApple = com.music.spotui.ui.components.rememberMotionCover(albumName, state.artist, tallAllowed)
     val squareAllowed = show && appleEnabled && artworkMode.squareMotionEnabled && (!tallAllowed || allowSquareWhenFullscreen)
     val squareApple = com.music.spotui.ui.components.rememberSquareMotionCover(albumName, state.artist, squareAllowed)

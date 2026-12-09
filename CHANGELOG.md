@@ -4,6 +4,8 @@ Each release on GitHub shows its section below. The app shows it too when it off
 
 ## Unreleased
 
+- **Square + Full-Screen Motion artwork style**: a new choice in Artwork & motion style (both looks). Regular albums keep the square framed sleeve, and albums with an Apple Music motion cover open full-screen on Now Playing and album pages.
+
 - **Translations**: filled missing Russian interface and Wear OS strings, and translated labels for themes, wallpapers, account selection, full-screen lyrics and radio in other supported languages.
 
 - **Korean**: expanded the Korean translation across the Android app, playback notifications and Wear OS companion.

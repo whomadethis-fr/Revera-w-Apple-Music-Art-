@@ -305,6 +305,11 @@ enum class ArtworkDisplayMode(
     val fullCoverArtwork: Boolean,
     val squareMotionEnabled: Boolean,
     val tallMotionEnabled: Boolean,
+    /**
+     * Square sleeve by default, full-screen only where the album has a tall Apple Music motion
+     * cover: regular albums stay still and square, motion albums open edge-to-edge.
+     */
+    val adaptiveFullscreenMotion: Boolean = false,
 ) {
     SQUARE_MOTION(
         id = "square_motion",
@@ -321,6 +326,15 @@ enum class ArtworkDisplayMode(
         fullCoverArtwork = true,
         squareMotionEnabled = true,
         tallMotionEnabled = true,
+    ),
+    SQUARE_WITH_FULLSCREEN_MOTION(
+        id = "square_with_fullscreen_motion",
+        title = "Square + Full-Screen Motion",
+        summary = "Regular albums keep the square framed sleeve; albums with an Apple Music motion cover open full-screen",
+        fullCoverArtwork = false,
+        squareMotionEnabled = false,
+        tallMotionEnabled = true,
+        adaptiveFullscreenMotion = true,
     ),
     FULL_COVER_STILL(
         id = "full_cover_still",
@@ -373,6 +387,12 @@ object ArtworkDisplayPref {
     /** Whether tall full-bleed motion artwork is allowed in full-cover modes. */
     val tallMotionEnabled: Boolean get() = mode.tallMotionEnabled
 
+    /** Square sleeve for regular albums, full-screen only for albums that have tall motion. */
+    val adaptiveFullscreenMotion: Boolean get() = mode.adaptiveFullscreenMotion
+
+    /** Whether the tall Apple Music motion cover is looked up at all (full-cover or adaptive modes). */
+    val tallMotionLookup: Boolean get() = mode.tallMotionEnabled && (mode.fullCoverArtwork || mode.adaptiveFullscreenMotion)
+
     fun set(c: Context, value: ArtworkDisplayMode) {
         mode = value
         prefs(c).edit().putString(KEY, value.id).apply()
@@ -389,7 +409,7 @@ object FullscreenMotionCoverPref {
 
     val effectiveFullscreen: Boolean
         get() = ArtworkDisplayPref.tallMotionEnabled &&
-            (LookPref.look != Look.IMMERSIVE || ArtworkDisplayPref.fullCoverArtwork)
+            (LookPref.look != Look.IMMERSIVE || ArtworkDisplayPref.fullCoverArtwork || ArtworkDisplayPref.adaptiveFullscreenMotion)
 
     fun set(c: Context, value: Boolean) {
         val next = when {
