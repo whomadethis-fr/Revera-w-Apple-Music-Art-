@@ -144,6 +144,40 @@ object ReveraMusicVideoController {
         }
     }
 
+    init {
+        // Another Spotify Connect device took playback: the picture here must go, not play over it.
+        scope.launch {
+            androidx.compose.runtime.snapshotFlow { SongPlayer.activeDevice.value != null }.collect { remote ->
+                if (remote) stopForRemoteDevice()
+            }
+        }
+    }
+
+    /**
+     * Ends video mode when a Connect device plays: the video and its player stop and the picture
+     * is removed. The device carries on from the video's position, playing if the video was.
+     */
+    private fun stopForRemoteDevice() {
+        resolveJob?.cancel()
+        streamJob?.cancel()
+        streamResolving.value = false
+        if (!active.value) return
+        val posMs = currentPositionMs().coerceAtLeast(0L)
+        val wasPlaying = videoPlaying.value
+        commandSink?.pause()
+        synchronized(clockLock) {
+            anchorPlaying = false
+            anchorPosMs = posMs
+        }
+        active.value = false
+        fullscreen.value = false
+        videoReady.value = false
+        videoPlaying.value = false
+        clearStreams()
+        useMobileWebFallback.value = false
+        SongPlayer.resumeFromMusicVideo(posMs, resume = wasPlaying)
+    }
+
     fun attachCommandSink(sink: PlayerCommandSink) {
         commandSink = sink
     }
@@ -251,6 +285,8 @@ object ReveraMusicVideoController {
     fun switchToVideo() {
         val match = currentMatch.value ?: return
         if (active.value) return
+        // The video plays on this phone only: never while a Connect device has playback.
+        if (SongPlayer.activeDevice.value != null) return
         val posMs = SongPlayer.getCurrentPosition().coerceAtLeast(0L)
         val durMs = SongPlayer.getDuration().coerceAtLeast(match.durationSec * 1000L)
         SongPlayer.pauseForMusicVideo()

@@ -186,7 +186,7 @@ fun ImmersiveSongOptionsSheet(
             ImmersivePopoverSeparator()
             val mvMatch = com.music.spotui.video.ReveraMusicVideoController.currentMatch.value
             val mvActive = com.music.spotui.video.ReveraMusicVideoController.active.value
-            if (!isRadio && !isEpisode && mvMatch != null && (com.music.spotui.data.preferences.MusicVideoPref.on || mvActive)) {
+            if (!isRadio && !isEpisode && mvMatch != null && com.music.spotui.di.SongPlayer.activeDevice.value == null && (com.music.spotui.data.preferences.MusicVideoPref.on || mvActive)) {
                 ImmersivePopoverRow(
                     icon = if (mvActive) Icons.Rounded.MusicNote else Icons.Rounded.PlayCircleOutline,
                     label = stringResource(if (mvActive) R.string.music_video_switch_to_audio else R.string.music_video_switch_to_video),
