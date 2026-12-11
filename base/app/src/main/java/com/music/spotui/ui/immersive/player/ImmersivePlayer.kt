@@ -1942,7 +1942,7 @@ private fun rememberImmersiveVisuals(
     val show = allowed && trackId.isNotBlank() && !state.adPlaying
     val appleEnabled = com.music.spotui.data.preferences.AppleArtworkPref.on && albumName.isNotBlank()
     val artworkMode = com.music.spotui.data.preferences.ArtworkDisplayPref.mode
-    val tallAllowed = show && appleEnabled && artworkMode.tallMotionEnabled && artworkMode.fullCoverArtwork
+    val tallAllowed = show && appleEnabled && com.music.spotui.data.preferences.ArtworkDisplayPref.tallMotionLookup
     val tallApple = if (tallAllowed && offlineTall != null) {
         com.music.spotui.ui.components.AppleLookup(true, offlineTall)
     } else {

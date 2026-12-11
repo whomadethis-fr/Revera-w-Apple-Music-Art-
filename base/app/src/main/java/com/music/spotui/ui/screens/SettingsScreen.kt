@@ -535,12 +535,6 @@ fun SettingsScreen(navController: NavController) {
                 checked = canvasWifiOnly,
                 onChecked = { canvasWifiOnly = it; com.music.spotui.data.preferences.setCanvasWifiOnly(ctx, it) },
             )
-            OptionRow(
-                label = "Apple Music artwork",
-                detail = "Artist logos and photos, moving portraits and animated album covers. Moving ones also follow your Canvas data and battery settings.",
-                checked = com.music.spotui.data.preferences.AppleArtworkPref.on,
-                onChecked = { com.music.spotui.data.preferences.AppleArtworkPref.set(ctx, it) },
-            )
             run {
                 var styleMenuOpen by remember { mutableStateOf(false) }
                 val activeMode = com.music.spotui.data.preferences.ArtworkDisplayPref.mode
@@ -606,96 +600,6 @@ fun SettingsScreen(navController: NavController) {
                 detail = stringResource(R.string.settings_music_video_detail),
                 checked = com.music.spotui.data.preferences.MusicVideoPref.on,
                 onChecked = { com.music.spotui.data.preferences.MusicVideoPref.set(ctx, it) },
-            )
-            OptionRow(
-                label = stringResource(R.string.settings_video_queue_only_title),
-                detail = stringResource(R.string.settings_video_queue_only_detail),
-                checked = com.music.spotui.data.preferences.VideoQueuePref.enabled,
-                onChecked = { com.music.spotui.data.preferences.VideoQueuePref.setEnabled(ctx, it) },
-            )
-            if (com.music.spotui.data.preferences.VideoQueuePref.enabled) {
-                var fallbackMenuOpen by remember { mutableStateOf(false) }
-                val fallbackMode = com.music.spotui.data.preferences.VideoQueuePref.fallbackMode
-                val fallbackValueText = stringResource(
-                    if (fallbackMode == com.music.spotui.video.MusicVideoFallbackMode.AUDIO_FALLBACK) {
-                        R.string.settings_video_queue_fallback_audio
-                    } else {
-                        R.string.settings_video_queue_fallback_skip
-                    },
-                )
-                androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 64.dp)
-                            .clickable {
-                                com.music.spotui.di.Haptics.menuOpen()
-                                fallbackMenuOpen = true
-                            }
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
-                    ) {
-                        androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
-                            Text(stringResource(R.string.settings_video_queue_fallback_title), color = AppText, fontSize = 16.sp)
-                            Text(stringResource(R.string.settings_video_queue_fallback_detail), color = AppMuted, fontSize = 12.sp)
-                        }
-                        Text(
-                            text = fallbackValueText,
-                            color = com.music.spotui.ui.theme.AppAccent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(start = 12.dp),
-                        )
-                    }
-                    androidx.compose.material3.DropdownMenu(
-                        expanded = fallbackMenuOpen,
-                        onDismissRequest = { fallbackMenuOpen = false },
-                        containerColor = tone(0xFF282828),
-                    ) {
-                        listOf(
-                            Triple(
-                                com.music.spotui.video.MusicVideoFallbackMode.SKIP_TO_NEXT,
-                                R.string.settings_video_queue_fallback_skip,
-                                R.string.settings_video_queue_fallback_skip_detail,
-                            ),
-                            Triple(
-                                com.music.spotui.video.MusicVideoFallbackMode.AUDIO_FALLBACK,
-                                R.string.settings_video_queue_fallback_audio,
-                                R.string.settings_video_queue_fallback_audio_detail,
-                            ),
-                        ).forEach { (option, titleRes, detailRes) ->
-                            val isSelected = option == fallbackMode
-                            androidx.compose.material3.DropdownMenuItem(
-                                text = {
-                                    androidx.compose.foundation.layout.Column {
-                                        Text(
-                                            text = stringResource(titleRes),
-                                            color = if (isSelected) com.music.spotui.ui.theme.AppAccent else AppText,
-                                            fontSize = 15.sp,
-                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                        )
-                                        Text(
-                                            text = stringResource(detailRes),
-                                            color = AppMuted,
-                                            fontSize = 12.sp,
-                                        )
-                                    }
-                                },
-                                onClick = {
-                                    com.music.spotui.di.Haptics.toggle(true)
-                                    com.music.spotui.data.preferences.VideoQueuePref.setFallbackMode(ctx, option)
-                                    fallbackMenuOpen = false
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-            OptionRow(
-                label = stringResource(R.string.settings_video_wifi_only_title),
-                detail = stringResource(R.string.settings_video_wifi_only_detail),
-                checked = com.music.spotui.data.preferences.VideoQueuePref.wifiOnly,
-                onChecked = { com.music.spotui.data.preferences.VideoQueuePref.setWifiOnly(ctx, it) },
             )
             OptionRow(
                 label = stringResource(R.string.settings_player_lyrics_card_title),
