@@ -282,15 +282,12 @@ object TransitionPref {
     }
 }
 
+/**
+ * Apple Music artwork (artist logos/photos, motion covers) is always on now that the settings
+ * toggle is gone; this stays so a previously saved "off" cannot leave it stuck disabled.
+ */
 object AppleArtworkPref {
-    private const val KEY = "apple_artwork_enabled"
-    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
-        private set
-
-    fun set(c: Context, value: Boolean) {
-        on = value
-        prefs(c).edit().putBoolean(KEY, value).apply()
-    }
+    val on: Boolean get() = true
 }
 
 /**
@@ -305,6 +302,11 @@ enum class ArtworkDisplayMode(
     val fullCoverArtwork: Boolean,
     val squareMotionEnabled: Boolean,
     val tallMotionEnabled: Boolean,
+    /**
+     * Square sleeve by default, full-screen only where the album has a tall Apple Music motion
+     * cover: regular albums stay still and square, motion albums open edge-to-edge.
+     */
+    val adaptiveFullscreenMotion: Boolean = false,
 ) {
     SQUARE_MOTION(
         id = "square_motion",
@@ -321,6 +323,15 @@ enum class ArtworkDisplayMode(
         fullCoverArtwork = true,
         squareMotionEnabled = true,
         tallMotionEnabled = true,
+    ),
+    SQUARE_WITH_FULLSCREEN_MOTION(
+        id = "square_with_fullscreen_motion",
+        title = "Square + Full-Screen Motion",
+        summary = "Regular albums keep the square framed sleeve; albums with an Apple Music motion cover open full-screen",
+        fullCoverArtwork = false,
+        squareMotionEnabled = false,
+        tallMotionEnabled = true,
+        adaptiveFullscreenMotion = true,
     ),
     FULL_COVER_STILL(
         id = "full_cover_still",
@@ -373,11 +384,50 @@ object ArtworkDisplayPref {
     /** Whether tall full-bleed motion artwork is allowed in full-cover modes. */
     val tallMotionEnabled: Boolean get() = mode.tallMotionEnabled
 
+    /** Square sleeve for regular albums, full-screen only for albums that have tall motion. */
+    val adaptiveFullscreenMotion: Boolean get() = mode.adaptiveFullscreenMotion
+
+    /** Whether the tall Apple Music motion cover is looked up at all (full-cover or adaptive modes). */
+    val tallMotionLookup: Boolean get() = mode.tallMotionEnabled && (mode.fullCoverArtwork || mode.adaptiveFullscreenMotion)
+
     fun set(c: Context, value: ArtworkDisplayMode) {
         mode = value
         prefs(c).edit().putString(KEY, value.id).apply()
         ImmersivePlayerCoverPref.syncFromMode(c, value.fullCoverArtwork)
     }
+
+    /** The layout half of [mode]: how the cover is framed. */
+    val layout: CoverLayout
+        get() = when {
+            mode.adaptiveFullscreenMotion -> CoverLayout.AUTO
+            mode.fullCoverArtwork -> CoverLayout.FULL_SCREEN
+            else -> CoverLayout.SQUARE
+        }
+
+    /** The motion half of [mode]: whether Apple Music's animated covers play. */
+    val appleMotion: Boolean get() = mode.squareMotionEnabled || mode.tallMotionEnabled
+
+    /** Picks the layout, keeping the animated-covers choice. Auto needs animated covers, so it turns them on. */
+    fun setLayout(c: Context, value: CoverLayout) = set(c, modeOf(value, appleMotion || value == CoverLayout.AUTO))
+
+    /** Turns Apple Music's animated covers on or off, keeping the layout (Auto becomes Square when off). */
+    fun setAppleMotion(c: Context, on: Boolean) = set(c, modeOf(layout, on))
+
+    private fun modeOf(layout: CoverLayout, motion: Boolean): ArtworkDisplayMode = when (layout) {
+        CoverLayout.SQUARE -> if (motion) ArtworkDisplayMode.SQUARE_MOTION else ArtworkDisplayMode.FRAMED_CLASSIC
+        CoverLayout.FULL_SCREEN -> if (motion) ArtworkDisplayMode.FULL_COVER_MOTION else ArtworkDisplayMode.FULL_COVER_STILL
+        CoverLayout.AUTO -> if (motion) ArtworkDisplayMode.SQUARE_WITH_FULLSCREEN_MOTION else ArtworkDisplayMode.FRAMED_CLASSIC
+    }
+}
+
+/**
+ * How Now Playing frames the cover, the layout half of the Artwork setting (the other half is whether
+ * Apple Music's animated covers play). The five stored [ArtworkDisplayMode]s are the combinations.
+ */
+enum class CoverLayout(val label: Int, val detail: Int) {
+    AUTO(app.myspoti.engine.R.string.cover_layout_auto, app.myspoti.engine.R.string.cover_layout_auto_detail),
+    SQUARE(app.myspoti.engine.R.string.cover_layout_square, app.myspoti.engine.R.string.cover_layout_square_detail),
+    FULL_SCREEN(app.myspoti.engine.R.string.cover_layout_full, app.myspoti.engine.R.string.cover_layout_full_detail),
 }
 
 /**
@@ -389,7 +439,7 @@ object FullscreenMotionCoverPref {
 
     val effectiveFullscreen: Boolean
         get() = ArtworkDisplayPref.tallMotionEnabled &&
-            (LookPref.look != Look.IMMERSIVE || ArtworkDisplayPref.fullCoverArtwork)
+            (LookPref.look != Look.IMMERSIVE || ArtworkDisplayPref.fullCoverArtwork || ArtworkDisplayPref.adaptiveFullscreenMotion)
 
     fun set(c: Context, value: Boolean) {
         val next = when {

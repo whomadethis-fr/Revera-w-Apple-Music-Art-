@@ -88,9 +88,6 @@ import com.music.spotui.di.SongPlayer
 import com.music.spotui.video.ReveraMusicVideoController
 import kotlinx.coroutines.delay
 
-private const val YOUTUBE_STREAM_UA =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
-
 /**
  * Compact segmented glass pill ("Song | Video") shown inside the fullscreen video dialog
  * so listeners can toggle back to Song mode at any time without leaving the video experience.
@@ -279,116 +276,9 @@ private fun NativeExoVideoSurface(
     startMs: Long,
 ) {
     val context = LocalContext.current
-    val exo = remember(streams) {
-        val appCtx = context.applicationContext
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(YOUTUBE_STREAM_UA)
-            .setAllowCrossProtocolRedirects(true)
-        val mediaSource = when {
-            !streams.audioUrl.isNullOrBlank() -> {
-                val prog = ProgressiveMediaSource.Factory(httpFactory)
-                MergingMediaSource(
-                    true,
-                    prog.createMediaSource(MediaItem.fromUri(streams.videoUrl)),
-                    prog.createMediaSource(MediaItem.fromUri(streams.audioUrl)),
-                )
-            }
-            streams.videoUrl == streams.hlsUrl || streams.videoUrl.contains(".m3u8", ignoreCase = true) -> {
-                DefaultMediaSourceFactory(httpFactory)
-                    .createMediaSource(MediaItem.fromUri(streams.videoUrl))
-            }
-            else -> {
-                ProgressiveMediaSource.Factory(httpFactory)
-                    .createMediaSource(MediaItem.fromUri(streams.videoUrl))
-            }
-        }
-        ExoPlayer.Builder(appCtx)
-            .build()
-            .apply {
-                setMediaSource(mediaSource)
-                if (startMs > 0L) seekTo(startMs)
-                playWhenReady = ReveraMusicVideoController.videoPlaying.value
-                prepare()
-            }
-    }
-
-    DisposableEffect(exo) {
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                val posMs = exo.currentPosition.coerceAtLeast(0L)
-                when (playbackState) {
-                    Player.STATE_READY -> {
-                        val durSec = if (exo.duration > 0L) exo.duration / 1000.0 else 0.0
-                        ReveraMusicVideoController.onPlayerReady(durSec)
-                        ReveraMusicVideoController.onPlayerStateChanged(if (exo.isPlaying) 1 else 2, posMs)
-                    }
-                    Player.STATE_ENDED -> {
-                        ReveraMusicVideoController.onPlayerStateChanged(0, posMs)
-                    }
-                    Player.STATE_BUFFERING -> {
-                        ReveraMusicVideoController.onPlayerStateChanged(3, posMs)
-                    }
-                }
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (exo.playbackState == Player.STATE_READY) {
-                    ReveraMusicVideoController.onPlayerStateChanged(
-                        if (isPlaying) 1 else 2,
-                        exo.currentPosition.coerceAtLeast(0L),
-                    )
-                }
-            }
-
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int,
-            ) {
-                val posMs = newPosition.positionMs.coerceAtLeast(0L)
-                val durMs = exo.duration.takeIf { it > 0L } ?: 0L
-                ReveraMusicVideoController.onPlayerTimeUpdate(posMs / 1000.0, durMs / 1000.0)
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                ReveraMusicVideoController.onNativePlaybackError()
-            }
-        }
-        exo.addListener(listener)
-
-        val sink = object : ReveraMusicVideoController.PlayerCommandSink {
-            override fun play() {
-                exo.playWhenReady = true
-                exo.play()
-            }
-
-            override fun pause() {
-                exo.playWhenReady = false
-                exo.pause()
-            }
-
-            override fun seekTo(ms: Long) {
-                exo.seekTo(ms.coerceAtLeast(0L))
-            }
-        }
-        ReveraMusicVideoController.attachCommandSink(sink)
-
-        onDispose {
-            ReveraMusicVideoController.detachCommandSink(sink)
-            exo.removeListener(listener)
-            exo.release()
-        }
-    }
-
-    LaunchedEffect(exo) {
-        while (true) {
-            val posMs = exo.currentPosition.coerceAtLeast(0L)
-            val durMs = exo.duration.takeIf { it > 0L } ?: 0L
-            ReveraMusicVideoController.onPlayerTimeUpdate(posMs / 1000.0, durMs / 1000.0)
-            delay(250L)
-        }
-    }
-
+    // The ExoPlayer belongs to ReveraVideoExo, not to this composable: turning the phone, going
+    // fullscreen or opening the lyrics only moves or removes the picture, and playback goes on.
+    val exo = remember(streams) { com.music.spotui.video.ReveraVideoExo.obtain(context, streams, startMs) }
     key(exo) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
@@ -397,12 +287,16 @@ private fun NativeExoVideoSurface(
                     setBackgroundColor(AndroidColor.BLACK)
                     setShutterBackgroundColor(AndroidColor.BLACK)
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    // A watched video keeps the screen on (this view's window, fullscreen dialog included).
+                    keepScreenOn = true
                     player = exo
                 }
             },
             update = { pv ->
                 if (pv.player !== exo) pv.player = exo
             },
+            // Detach only: the player carries on, the next host attaches its own view to it.
+            onRelease = { pv -> pv.player = null },
         )
     }
 }
@@ -552,6 +446,12 @@ fun MusicVideoFullscreenDialog(
             decorFitsSystemWindows = false,
         ),
     ) {
+        // The dialog is a window of its own that hides the player's: it holds the screen on itself.
+        val dialogView = androidx.compose.ui.platform.LocalView.current
+        DisposableEffect(dialogView) {
+            dialogView.keepScreenOn = true
+            onDispose { dialogView.keepScreenOn = false }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -734,4 +634,40 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+
+/**
+ * A small live picture of the playing music video, for the mini player and the queue. It attaches
+ * a second view to the shared [com.music.spotui.video.ReveraVideoExo] player, so only one host at
+ * a time (the stage, or this) should be composed. Draws nothing for the web fallback.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+fun MusicVideoThumb(modifier: Modifier = Modifier) {
+    val streams = ReveraMusicVideoController.resolvedStreams.value
+    if (!ReveraMusicVideoController.active.value || ReveraMusicVideoController.fullscreen.value ||
+        ReveraMusicVideoController.useMobileWebFallback.value || streams == null
+    ) return
+    val context = LocalContext.current
+    val exo = remember(streams) {
+        com.music.spotui.video.ReveraVideoExo.obtain(context, streams, ReveraMusicVideoController.currentPositionMs())
+    }
+    key(exo) {
+        AndroidView(
+            modifier = modifier.clip(RoundedCornerShape(8.dp)).background(Color.Black),
+            factory = { ctx ->
+                (LayoutInflater.from(ctx).inflate(R.layout.canvas_player_view, null) as PlayerView).apply {
+                    setBackgroundColor(AndroidColor.BLACK)
+                    setShutterBackgroundColor(AndroidColor.BLACK)
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    useController = false
+                    keepScreenOn = true
+                    player = exo
+                }
+            },
+            update = { pv -> if (pv.player !== exo) pv.player = exo },
+            onRelease = { pv -> pv.player = null },
+        )
+    }
 }

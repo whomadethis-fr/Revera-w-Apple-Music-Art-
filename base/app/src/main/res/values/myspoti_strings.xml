@@ -272,6 +272,8 @@
     <string name="setup_ext_where">Find them in Settings, Extensions, from GitHub, GitLab and Codeberg. They are written by their authors, not by Revera.</string>
     <string name="setup_ext_browse">See the extensions</string>
     <string name="local_folders_button">Folders</string>
+    <string name="local_files_sort_folder">Folder</string>
+    <string name="local_files_sort_label">Sort: %1$s</string>
     <string name="local_folders_title">Folders</string>
     <string name="local_folders_detail">Choose the folders shown in Local Files. Messaging apps and recordings start hidden.</string>
     <string name="smart_shuffle_title">Smart shuffle</string>
@@ -609,8 +611,7 @@
     <string name="player_badge_lossless">Lossless</string>
     <string name="player_badge_hi_res_lossless">Hi-Res Lossless</string>
     <string name="player_badge_high_quality">High Quality</string>
-    <string name="player_badge_upgrading">Upgrading quality…</string>
-    <string name="player_badge_mixing">Mixing</string>
+    <string name="player_badge_upgrading">Upgrading quality…</string>    <string name="player_badge_mixing">Mixing</string>
     <string name="settings_player_modes_title">Shuffle and repeat in the player</string>
     <string name="settings_player_modes_detail">Off, the player\'s capsule holds only the devices button, as in 2.1.0</string>
     <string name="settings_player_lyrics_card_title">Lyrics preview in the player</string>

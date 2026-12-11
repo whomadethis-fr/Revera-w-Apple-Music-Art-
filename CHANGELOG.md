@@ -4,6 +4,13 @@ Each release on GitHub shows its section below. The app shows it too when it off
 
 ## Unreleased
 
+- **Square + Full-Screen Motion artwork style**: a new choice in Artwork & motion style (both looks). Regular albums keep the square framed sleeve, and albums with an Apple Music motion cover open full-screen on Now Playing and album pages.
+- **Cleaner Now Playing visuals settings (Immersive)**: the Artwork & motion style menu is now a plain **Cover layout** choice (Auto, Square or Full-screen), and the related switches sit together: Moving visuals (Canvas and Apple Music animated covers), Moving visuals on Wi-Fi only, a new **Apple Music animated covers** switch, Music videos and Slow zoom on cover. Saved choices carry over.
+- **Music videos**: turning the phone or opening/closing full screen no longer rebuffers the video, it keeps playing when you open the lyrics (Back closes the lyrics first), and the screen stays on while a video plays.
+- **Music videos keep playing while you browse**: closing the player or opening the queue no longer switches back to audio. A small video thumbnail shows in the mini player and the queue. The lyric preview under the video is hidden while a video plays.
+- **Local Files sorting**: sort by Title, Artist, Album, Duration or Folder from a "Sort" menu in both looks. The choice is remembered and the play queue follows it.
+- **Removed the "Apple Music artwork" switch** from Settings; Apple Music artist art and motion covers are always on.
+
 - **Translations**: filled missing Russian interface and Wear OS strings, and translated labels for themes, wallpapers, account selection, full-screen lyrics and radio in other supported languages.
 
 - **Korean**: expanded the Korean translation across the Android app, playback notifications and Wear OS companion.

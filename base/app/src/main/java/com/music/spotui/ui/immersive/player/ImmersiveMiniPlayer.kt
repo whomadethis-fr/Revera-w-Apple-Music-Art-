@@ -182,6 +182,9 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
                     modifier = Modifier.size(40.dp),
                 )
                 com.music.spotui.ui.components.SongBlendCover(blend, Modifier.size(40.dp))
+                if (com.music.spotui.video.ReveraMusicVideoController.active.value) {
+                    MusicVideoThumb(Modifier.size(40.dp))
+                }
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f).graphicsLayer { alpha = blend?.wordsAlpha() ?: 1f }) {

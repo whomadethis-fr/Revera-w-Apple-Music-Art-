@@ -126,6 +126,12 @@ object ReveraMusicVideoController {
             return ids[activeVideoIndex.intValue.coerceIn(0, ids.lastIndex)]
         }
 
+    /** Forgets the resolved streams and frees the video player that was playing them. */
+    private fun clearStreams() {
+        resolvedStreams.value = null
+        ReveraVideoExo.release()
+    }
+
     fun attachCommandSink(sink: PlayerCommandSink) {
         commandSink = sink
     }
@@ -140,7 +146,7 @@ object ReveraMusicVideoController {
         if (active.value) switchToAudio(resumePlayback = true)
         currentTrackKey = ""
         currentMatch.value = null
-        resolvedStreams.value = null
+        clearStreams()
         resolving.value = false
         streamResolving.value = false
         useMobileWebFallback.value = false
@@ -184,7 +190,7 @@ object ReveraMusicVideoController {
         }
 
         currentMatch.value = null
-        resolvedStreams.value = null
+        clearStreams()
         resolving.value = true
         resolveJob?.cancel()
         streamJob?.cancel()
@@ -209,7 +215,7 @@ object ReveraMusicVideoController {
                     active.value = false
                     fullscreen.value = false
                     videoReady.value = false
-                    resolvedStreams.value = null
+                    clearStreams()
                     SongPlayer.resumeFromMusicVideo(0L, resume = true)
                 }
             }
@@ -220,7 +226,7 @@ object ReveraMusicVideoController {
         SongPlayer.pauseForMusicVideo()
         activeVideoIndex.intValue = 0
         useMobileWebFallback.value = false
-        resolvedStreams.value = null
+        clearStreams()
         videoReady.value = false
         startPositionMs.longValue = 0L
         videoDurationMs.longValue = fallbackDurationMs.coerceAtLeast(0L)
@@ -238,7 +244,7 @@ object ReveraMusicVideoController {
         SongPlayer.pauseForMusicVideo()
         activeVideoIndex.intValue = 0
         useMobileWebFallback.value = false
-        resolvedStreams.value = null
+        clearStreams()
         videoReady.value = false
         startPositionMs.longValue = posMs
         videoDurationMs.longValue = durMs
@@ -264,7 +270,7 @@ object ReveraMusicVideoController {
         fullscreen.value = false
         videoReady.value = false
         videoPlaying.value = false
-        resolvedStreams.value = null
+        clearStreams()
         useMobileWebFallback.value = false
         SongPlayer.resumeFromMusicVideo(posMs, resume = shouldResume)
     }
@@ -274,10 +280,15 @@ object ReveraMusicVideoController {
             fullscreen.value = false
             return
         }
-        val nowMs = currentPositionMs()
-        synchronized(clockLock) { reanchorLocked(nowMs, false) }
-        startPositionMs.longValue = nowMs
-        videoReady.value = false
+        if (useMobileWebFallback.value) {
+            // The web page cannot be carried between hosts: the new one reopens it where we were.
+            val nowMs = currentPositionMs()
+            synchronized(clockLock) { reanchorLocked(nowMs, false) }
+            startPositionMs.longValue = nowMs
+            videoReady.value = false
+        }
+        // The native player lives in [ReveraVideoExo]: changing host only moves the picture, so
+        // playback carries on with no rebuffering.
         fullscreen.value = enabled
     }
 
@@ -322,7 +333,7 @@ object ReveraMusicVideoController {
             streamResolving.value = false
             return
         }
-        resolvedStreams.value = null
+        clearStreams()
         useMobileWebFallback.value = false
         streamResolving.value = true
         val targetKey = currentTrackKey
@@ -472,13 +483,13 @@ object ReveraMusicVideoController {
         if (nextIndex < match.allVideoIds.size) {
             startPositionMs.longValue = videoPositionMs.longValue
             videoReady.value = false
-            resolvedStreams.value = null
+            clearStreams()
             activeVideoIndex.intValue = nextIndex
             startStreamExtraction()
         } else if (!useMobileWebFallback.value) {
             startPositionMs.longValue = videoPositionMs.longValue
             activeVideoIndex.intValue = 0
-            resolvedStreams.value = null
+            clearStreams()
             videoReady.value = false
             useMobileWebFallback.value = true
         } else {

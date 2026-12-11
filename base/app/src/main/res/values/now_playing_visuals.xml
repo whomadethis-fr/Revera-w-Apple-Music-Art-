@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_visuals_layout_title">Cover layout</string>
+    <string name="settings_visuals_layout_sheet_detail">How the cover looks on Now Playing and album pages.</string>
+    <string name="cover_layout_auto">Auto (recommended)</string>
+    <string name="cover_layout_auto_detail">Square for normal albums, full-screen when the album has a moving cover.</string>
+    <string name="cover_layout_square">Square</string>
+    <string name="cover_layout_square_detail">The cover sits in a framed square over a blurred backdrop.</string>
+    <string name="cover_layout_full">Full-screen</string>
+    <string name="cover_layout_full_detail">The cover fills the whole player.</string>
+    <string name="settings_visuals_moving_title">Moving visuals</string>
+    <string name="settings_visuals_moving_detail">Spotify Canvas loops and Apple Music animated covers.</string>
+    <string name="settings_visuals_wifi_title">Moving visuals on Wi-Fi only</string>
+    <string name="settings_visuals_wifi_detail">Canvas loops and animated covers play on Wi-Fi, never on mobile data.</string>
+    <string name="settings_visuals_apple_title">Apple Music animated covers</string>
+    <string name="settings_visuals_apple_detail">Play an album\'s moving cover when Apple Music has one. Off: still cover art.</string>
+    <string name="settings_visuals_zoom_title">Slow zoom on cover</string>
+</resources>
