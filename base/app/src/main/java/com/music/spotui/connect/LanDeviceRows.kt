@@ -83,7 +83,7 @@ fun LanDeviceRows() {
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(d.info.name.ifBlank { d.service }, color = ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text(d.label, color = ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                     Text(stringResource(if (busy?.service == d.service) R.string.lan_logging_in else R.string.lan_device_detail), color = ink.copy(alpha = 0.58f), fontSize = 13.sp, maxLines = 1)
                 }
                 Icon(
@@ -102,7 +102,7 @@ fun LanDeviceRows() {
                 Icon(Icons.Default.Speaker, contentDescription = null, tint = AppText, modifier = Modifier.size(28.dp))
                 Spacer(Modifier.width(16.dp))
                 Column {
-                    Text(d.info.name.ifBlank { d.service }, color = AppText, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Text(d.label, color = AppText, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                     Text(stringResource(if (busy?.service == d.service) R.string.lan_logging_in else R.string.lan_device_detail), color = AppMuted, fontSize = 13.sp)
                 }
             }

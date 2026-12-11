@@ -19,7 +19,10 @@ import java.net.InetSocketAddress
 import java.net.Socket
 
 /** A Spotify Connect device found on the network, with what it said on its ZeroConf port. */
-data class LanDevice(val service: String, val host: InetAddress, val port: Int, val cpath: String, val info: ZeroconfInfo)
+data class LanDevice(val service: String, val host: InetAddress, val port: Int, val cpath: String, val info: ZeroconfInfo) {
+    /** What the picker calls it: its own name, else its make and model, else the mDNS name ("SpotifyConnect #2"). */
+    val label: String get() = info.name.ifBlank { listOf(info.brand, info.model).filter { it.isNotBlank() }.joinToString(" ").ifBlank { service } }
+}
 
 /**
  * Finds the Spotify Connect devices of the local network (mDNS `_spotify-connect._tcp` through
@@ -91,8 +94,15 @@ object LanDiscovery {
         val host = all.filter { Zeroconf.isLan(it) }.let { a -> a.firstOrNull { it is Inet4Address } ?: a.firstOrNull() } ?: return
         val cpath = s.attributes["CPath"]?.let { String(it, Charsets.UTF_8) }
         scope.launch {
-            val info = runCatching { getInfo(host, s.port, cpath) }.getOrNull()
-            if (info == null) { log("a device on the network did not answer getInfo"); return@launch }
+            val answered = runCatching { getInfo(host, s.port, cpath) }.getOrNull()
+            if (answered == null) { log("a device on the network did not answer getInfo"); return@launch }
+            // No remoteName: the mDNS name is only "SpotifyConnect", "SpotifyConnect #2"...; ask the speaker its own.
+            val info = if (answered.name.isNotBlank()) answered else {
+                val sonos = answered.brand.equals("Sonos", ignoreCase = true) || s.port == SonosLocal.PORT
+                val named = runCatching { DeviceNames.lookup(host, sonos) }.getOrNull()
+                log(if (named != null) "named a device from its own description" else "a device gave no name of its own")
+                if (named != null) answered.copy(name = named) else answered
+            }
             // Brand, model and the kind of login only: no name, id or account.
             log("found ${info.brand.ifBlank { "?" }} ${info.model.ifBlank { "" }} (login ${info.tokenType.ifBlank { "?" }}, zeroconf ${info.version.ifBlank { "?" }}, " +
                 "${if (info.activeUser.isBlank()) "no user" else "a user"} logged in, availability ${info.availability.ifBlank { "-" }}, " +
