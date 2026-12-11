@@ -1350,6 +1350,7 @@ object SoloistEngine {
         return sent
     }
     fun pause(): Boolean {
+        Log.d(TAG, "pause asked, ${SoloistAudio.aheadMs} ms buffered ahead")
         synchronized(clockLock) {
             if (hasClockAnchor) {
                 anchorAudibleMs = predictAudibleMsLocked()

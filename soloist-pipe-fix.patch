@@ -1,0 +1,91 @@
+diff --git a/base/app/src/main/java/com/music/spotui/soloist/SoloistAudio.kt b/base/app/src/main/java/com/music/spotui/soloist/SoloistAudio.kt
+index 429f3ed..51a22f0 100644
+--- a/base/app/src/main/java/com/music/spotui/soloist/SoloistAudio.kt
++++ b/base/app/src/main/java/com/music/spotui/soloist/SoloistAudio.kt
+@@ -46,6 +46,13 @@ import java.util.concurrent.atomic.AtomicLong
+ object SoloistAudio {
+     private const val TAG = "SoloistAudio"
+     private const val CHANGE_CORK_MS = 1_600L
++    private const val F_SETPIPE_SZ = 1031
++    private const val F_GETPIPE_SZ = 1032
++    /**
++     * The FIFO's size. Sound the engine got ahead waits in it, and the pause byte comes behind that
++     * sound: it only lands once the sound has played (1 MiB of float stereo is about 3 s).
++     */
++    private const val PIPE_BYTES = 128 * 1024
+     private const val FLUSH_AFTER_PAUSE_MS = 750L
+ 
+     private val gate = Any()
+@@ -60,6 +67,7 @@ object SoloistAudio {
+     @Volatile private var downmixFloatTo16 = false
+     @Volatile private var reader: Thread? = null
+     @Volatile private var activeFifo: File? = null
++    @Volatile private var pipeFd: java.io.FileDescriptor? = null
+     @Volatile private var closing = false
+ 
+     @Volatile private var stopped = true
+@@ -224,9 +232,12 @@ object SoloistAudio {
+         val t = Thread({
+             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+             try {
+-                DataInputStream(BufferedInputStream(FileInputStream(fifo), 1 shl 16)).use { input ->
+-                    if (openGen.get() == gen && !closing) {
+-                        pump(input, gen)
++                FileInputStream(fifo).use { stream ->
++                    pipeFd = stream.fd
++                    DataInputStream(BufferedInputStream(stream, 1 shl 16)).use { input ->
++                        if (openGen.get() == gen && !closing) {
++                            pump(input, gen)
++                        }
+                     }
+                 }
+             } catch (_: EOFException) {
+@@ -235,6 +246,7 @@ object SoloistAudio {
+                 if (openGen.get() == gen && !closing) Log.e(TAG, "PCM reader failed", e)
+             } finally {
+                 if (openGen.get() == gen) {
++                    pipeFd = null
+                     releaseTrack()
+                     abandonAudioFocus()
+                     unregisterNoisy()
+@@ -281,6 +293,20 @@ object SoloistAudio {
+         aheadMs = 0
+     }
+ 
++    /** Shrinks the FIFO to [PIPE_BYTES] (at the stream's start, while it holds little): a pause then waits a fraction of a second, not seconds. */
++    private fun shrinkPipe() {
++        val fd = pipeFd ?: return
++        runCatching {
++            val before = Os.fcntlInt(fd, F_GETPIPE_SZ, 0)
++            if (before > PIPE_BYTES) {
++                val after = Os.fcntlInt(fd, F_SETPIPE_SZ, PIPE_BYTES)
++                Log.i(TAG, "pipe $before -> $after bytes")
++            } else {
++                Log.i(TAG, "pipe already $before bytes")
++            }
++        }.onFailure { Log.w(TAG, "pipe resize failed: $it") }
++    }
++
+     private fun pump(input: DataInputStream, gen: Long) {
+         val head = ByteArray(12)
+         var bytes = ByteArray(1 shl 16)
+@@ -317,6 +343,7 @@ object SoloistAudio {
+                     channelCount = channels
+                     isFloatPcm = isFloat
+                     Log.i(TAG, "stream format: $rate Hz, $channels ch, ${if (isFloat) "32-bit float" else "16-bit PCM"}")
++                    shrinkPipe()
+                 }
+                 'A' -> {
+                     if (length == 0) continue
+diff --git a/base/app/src/main/java/com/music/spotui/soloist/SoloistEngine.kt b/base/app/src/main/java/com/music/spotui/soloist/SoloistEngine.kt
+index 3a86c61..50d1db4 100644
+--- a/base/app/src/main/java/com/music/spotui/soloist/SoloistEngine.kt
++++ b/base/app/src/main/java/com/music/spotui/soloist/SoloistEngine.kt
+@@ -1350,6 +1350,7 @@ object SoloistEngine {
+         return sent
+     }
+     fun pause(): Boolean {
++        Log.d(TAG, "pause asked, ${SoloistAudio.aheadMs} ms buffered ahead")
+         synchronized(clockLock) {
+             if (hasClockAnchor) {
+                 anchorAudibleMs = predictAudibleMsLocked()
