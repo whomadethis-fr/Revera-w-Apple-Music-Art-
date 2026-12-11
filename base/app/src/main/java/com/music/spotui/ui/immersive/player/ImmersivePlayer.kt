@@ -843,8 +843,24 @@ fun ImmersivePlayer(
             onCanvasFirstFrame = { canvasShown = true },
         )
 
+        // Over a Canvas the text has no fixed background: a soft translucent dark halo under every
+        // Text keeps it readable on harsh whites, blacks and any other colour.
+        val canvasText = androidx.compose.material3.LocalTextStyle.current.let { base ->
+            if (canvasOn) base.merge(
+                androidx.compose.ui.text.TextStyle(
+                    shadow = androidx.compose.ui.graphics.Shadow(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        offset = androidx.compose.ui.geometry.Offset(0f, 2f),
+                        blurRadius = 14f,
+                    ),
+                ),
+            ) else base
+        }
         Box(Modifier.fillMaxSize().mixSqueeze(mixMotion)) {
-            CompositionLocalProvider(LocalPlayerTint provides tint) {
+            CompositionLocalProvider(
+                LocalPlayerTint provides tint,
+                androidx.compose.material3.LocalTextStyle provides canvasText,
+            ) {
                 if (landscape) {
                     Box(
                         Modifier
@@ -1091,6 +1107,18 @@ private fun ImmersivePlayerBackdropAndCanvas(
                     }
                     .background(Color.Black),
             )
+            Box(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.26f)
+                        .graphicsLayer {
+                            alpha = if (canvasControlsOpen) canvasOpen.value * (1f - dismissProgress() * 1.55f).coerceIn(0f, 1f) else 0f
+                        }
+                        .background(SpotifyCanvasTopScrim),
+                )
+            }
         } else if (!isAppleCanvas) {
             Box(
                 Modifier
@@ -1772,8 +1800,16 @@ private val SpotifyCanvasDeckMask = Brush.verticalGradient(
 
 private val SpotifyCanvasDeckScrim = Brush.verticalGradient(
     0.00f to Color.Transparent,
-    0.36f to Color.Black.copy(alpha = 0.34f),
-    1.00f to Color.Black.copy(alpha = 0.62f),
+    0.22f to Color.Black.copy(alpha = 0.34f),
+    0.50f to Color.Black.copy(alpha = 0.54f),
+    1.00f to Color.Black.copy(alpha = 0.72f),
+)
+
+/** Soft dark fade under the header (down arrow, "Playing from", menu) over a bright Canvas. */
+private val SpotifyCanvasTopScrim = Brush.verticalGradient(
+    0.00f to Color.Black.copy(alpha = 0.55f),
+    0.55f to Color.Black.copy(alpha = 0.22f),
+    1.00f to Color.Transparent,
 )
 
 /**
