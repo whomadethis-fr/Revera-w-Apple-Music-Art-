@@ -47,3 +47,15 @@ index 8eb0b39..9066f30 100644
  
      /** Show (or book) page: header plus episodes / chapters in one flow. */
      suspend fun provideShowPage(showId: String) = api.getShowPage(showId)
+diff --git a/base/app/src/main/res/values/myspoti_strings.xml b/base/app/src/main/res/values/myspoti_strings.xml
+index ef3e013..3b497a0 100644
+--- a/base/app/src/main/res/values/myspoti_strings.xml
++++ b/base/app/src/main/res/values/myspoti_strings.xml
+@@ -230,6 +230,7 @@
+     <string name="track_sort_artist">Artist</string>
+     <string name="track_sort_album">Album</string>
+     <string name="track_sort_duration">Duration</string>
++    <string name="local_files_sort_folder">Folder</string>
+     <string name="setup_title">Set up Revera</string>
+     <string name="setup_subtitle">Allow what you want; you can change it later in the phone settings.</string>
+     <string name="setup_notifications_title">Notifications</string>
