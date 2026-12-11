@@ -32,12 +32,27 @@ class CurrentSongState constructor() {
     private val _queue: MutableState<List<SongsModel>> = mutableStateOf(emptyList())
     val queue: State<List<SongsModel>> get() = _queue
 
+    @Volatile private var indexBySongId: Map<Int, Int> = emptyMap()
+
     fun updateQueue(queue: List<SongsModel>) {
         // Playback finds the current track by id, and the queue screen keys rows by
         // id, so a track listed twice (e.g. in a playlist) is queued once.
-        val songs = queue.distinctBy { it.id }
+        val current = _queue.value
+        if (queue === current) return
+        val seen = HashSet<Int>(queue.size * 2 + 1)
+        val songs = ArrayList<SongsModel>(queue.size)
+        val idxs = HashMap<Int, Int>(queue.size * 2 + 1)
+        for (item in queue) {
+            if (seen.add(item.id)) {
+                idxs[item.id] = songs.size
+                songs.add(item)
+            }
+        }
+        indexBySongId = idxs
         _queue.value = songs
     }
+
+    fun indexOfSongId(songId: Int): Int = indexBySongId[songId] ?: 0
 
     val shuffle = mutableStateOf(false)
     val repeat = mutableStateOf(false)

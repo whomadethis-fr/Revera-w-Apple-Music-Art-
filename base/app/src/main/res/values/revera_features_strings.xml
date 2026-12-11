@@ -214,11 +214,24 @@
     <string name="settings_storage_clear_safe_note">Clearing cache frees space safely without touching your saved settings, account, or library.</string>
     <string name="settings_storage_clear_action">Clear</string>
 
-    <!-- Music Videos (Mode A: True Switch to Video via YouTube) -->
+    <!-- Music Videos (Mode A & Queue-Only Mode via YouTube) -->
     <string name="music_video_song">Song</string>
     <string name="music_video_video">Video</string>
     <string name="music_video_switch_to_video">Switch to video</string>
     <string name="music_video_switch_to_audio">Switch to audio</string>
     <string name="music_video_fullscreen">Full screen video</string>
     <string name="music_video_exit_fullscreen">Exit full screen</string>
+    <string name="settings_video_queue_only_title">Music-Video-Only Queue Mode</string>
+    <string name="settings_video_queue_only_detail">Automatically play verified official music videos instead of audio for your playlists and queue, including background audio and lock-screen controls.</string>
+    <string name="settings_video_queue_fallback_title">When a song has no music video</string>
+    <string name="settings_video_queue_fallback_detail">Choose whether tracks without an official music video are skipped or fall back to audio.</string>
+    <string name="settings_video_queue_fallback_skip">Skip to next music video</string>
+    <string name="settings_video_queue_fallback_skip_detail">Automatically advance to the next track in your queue with an official music video.</string>
+    <string name="settings_video_queue_fallback_audio">Fall back to song audio</string>
+    <string name="settings_video_queue_fallback_audio_detail">Play the regular song audio seamlessly when no official music video exists.</string>
+    <string name="settings_video_wifi_only_title">Music videos on Wi-Fi only</string>
+    <string name="settings_video_wifi_only_detail">Honor metered network limits by avoiding music video streaming on cellular data.</string>
+    <string name="music_video_wifi_only_blocked">Music videos are set to Wi-Fi only.</string>
+    <string name="music_video_no_mv_stopped">No verified official music videos found in the upcoming queue.</string>
+    <string name="music_video_skipping_no_mv">No official music video for %1$s — skipping</string>
 </resources>

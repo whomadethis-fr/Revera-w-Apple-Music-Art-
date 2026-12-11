@@ -716,7 +716,7 @@ class Api constructor(
     }
 
     /** The full artist page; [knownArtistId] avoids the fuzzy name lookup. */
-    suspend fun getArtistOverview(artistName: String, knownArtistId: String = "", warmOnly: Boolean = false): Flow<Response<ArtistOverviewModel>> = flow {
+    suspend fun getArtistOverview(artistName: String, knownArtistId: String = ""): Flow<Response<ArtistOverviewModel>> = flow {
         emit(Response.Loading())
         if (artistName.isBlank() && knownArtistId.isBlank()) { emit(Response.Success(ArtistOverviewModel(name = artistName))); return@flow }
         if (!catalogReady(knownArtistId)) { emit(Response.Error(notSignedIn())); return@flow }
@@ -733,8 +733,6 @@ class Api constructor(
         // Shown again within a few minutes (back, the releases page, another tap): from memory,
         // without asking Spotify for the page and the whole discography once more.
         ArtistCache.map[uri]?.let { (at, cached) ->
-            // A page from memory (or warmed ahead) must still make its popular tracks play in this artist's list.
-            SongPlayer.registerContext(cached.topTracks.map { it.song.url }, uri)
             emit(Response.Success(cached))
             if (System.currentTimeMillis() - at < ArtistCache.FRESH_MS) return@flow
         }
@@ -770,9 +768,7 @@ class Api constructor(
             relatedArtists = page.related.map(::artistOf),
         )
         emit(Response.Success(model))
-        ArtistCache.put(uri, model)
-        // Warming ahead of a tap: the page itself is enough, the whole discography waits for the real opening.
-        if (warmOnly) return@flow
+        ArtistCache.map[uri] = System.currentTimeMillis() to model
         // The overview carries only part of the discography: the whole list follows.
         // Every page of it (big artists have hundreds of singles), up to a sane cap.
         val all = runCatching {
@@ -791,7 +787,7 @@ class Api constructor(
         val merged = app.myspoti.api.Releases.newestFirst(page.popularReleases, all).map(::albumOf)
         if (merged != model.popularReleases) {
             val full = model.copy(popularReleases = merged)
-            ArtistCache.put(uri, full)
+            ArtistCache.map[uri] = System.currentTimeMillis() to full
             emit(Response.Success(full))
         }
     }
@@ -822,15 +818,6 @@ class Api constructor(
     private object ArtistCache {
         const val FRESH_MS = 5 * 60_000L
         val map = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, ArtistOverviewModel>>()
-        /** Pages kept in memory at most: the oldest goes first. */
-        private const val MAX_PAGES = 40
-
-        fun put(uri: String, model: ArtistOverviewModel) {
-            map[uri] = System.currentTimeMillis() to model
-            if (map.size > MAX_PAGES) {
-                map.entries.sortedBy { it.value.first }.take(map.size - MAX_PAGES).forEach { map.remove(it.key) }
-            }
-        }
     }
 
     // ── Albums and playlists ──

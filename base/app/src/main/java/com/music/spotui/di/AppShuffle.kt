@@ -52,9 +52,14 @@ object AppShuffle {
 
     /** The list played in Revera's persistent shuffled order (null: none). */
     @Volatile private var list: String? = null
+    /** Known equivalent URIs for the active track set (e.g. `collection:tracks` vs mirrored playlist URI). */
+    private var contextAliases: MutableSet<String> = linkedSetOf()
+    private var trackSetFp: TrackSetFingerprint = TrackSetFingerprint(0, 0L, 0L)
 
     /** Complete shuffled track URI sequence for the active cycle, [at]: index of playing song. */
     private var order: List<String> = emptyList()
+    private var orderIndex: Map<String, Int> = emptyMap()
+    private var orderedSongsCache: List<SongsModel> = emptyList()
     private var at = -1
 
     /** Track metadata lookup for every URI in [order] so queue UI and skips resolve cleanly. */
@@ -65,6 +70,7 @@ object AppShuffle {
 
     /** The order the list plays in without shuffle (a sorted list's; null: the list's own). */
     private var plain: List<String>? = null
+    private var plainSet: Set<String> = emptySet()
 
     /** True once [order] has been delivered to the active playback engine (Soloist / Native / Web). */
     private var orderLoadedInEngine = false
@@ -96,6 +102,7 @@ object AppShuffle {
         val contextUri: String,
         val fromUri: String,
         val plainUris: List<String>,
+        val plainIndex: Map<String, Int>,
         val backOrder: List<String>?,
         val songsByUri: Map<String, SongsModel>,
     )
@@ -118,11 +125,34 @@ object AppShuffle {
 
     @Volatile private var noted: Noted? = null
 
+    private fun indexMapOf(uris: List<String>): Map<String, Int> {
+        val map = HashMap<String, Int>(uris.size * 2 + 1)
+        for (i in uris.indices) {
+            map.putIfAbsent(uris[i], i)
+        }
+        return map
+    }
+
+    private fun matchesContextLocked(candidate: String?): Boolean {
+        val active = list ?: return false
+        if (candidate == null) return true
+        if (candidate == active || active == SYNTHETIC_CTX) return true
+        if (candidate in contextAliases) return true
+        val canon = canonicalContextUri(candidate)
+        return canon.isNotEmpty() && (canon == canonicalContextUri(active) || canon in contextAliases)
+    }
+
+    private fun installAliasesLocked(ctx: String, uris: Iterable<String>) {
+        contextAliases.clear()
+        contextAliases.add(ctx)
+        canonicalContextUri(ctx).takeIf { it.isNotEmpty() }?.let { contextAliases.add(it) }
+        trackSetFp = TrackSetFingerprint.of(uris)
+    }
+
     /** True when Revera's persistent shuffle owns [contextUri] (or any active list if null). */
     fun isActiveFor(contextUri: String? = null): Boolean = synchronized(this) {
-        val active = list ?: return false
-        if (order.isEmpty()) return false
-        contextUri == null || contextUri == active || active == SYNTHETIC_CTX
+        if (list == null || order.isEmpty()) return false
+        matchesContextLocked(contextUri)
     }
 
     /** True when shuffle is active and manages playback order for the current session. */
@@ -155,9 +185,10 @@ object AppShuffle {
         orderedUris: List<String>,
         byUri: Map<String, SongsModel>,
         currentUri: String,
+        indexMap: Map<String, Int>? = null,
     ): List<SongPlayer.QueueItem> {
         if (orderedUris.isEmpty()) return emptyList()
-        val idx = orderedUris.indexOf(currentUri)
+        val idx = indexMap?.get(currentUri) ?: orderedUris.indexOf(currentUri)
         val after = if (idx >= 0) {
             orderedUris.subList((idx + 1).coerceAtMost(orderedUris.size), orderedUris.size)
         } else {
@@ -173,11 +204,10 @@ object AppShuffle {
      * is active, so the Queue UI never reverts to unshuffled server rows.
      */
     fun upcomingForDisplay(currentUri: String): List<SongPlayer.QueueItem>? = synchronized(this) {
-        val active = list ?: return null
-        if (order.isEmpty() || songsByUri.isEmpty()) return null
+        if (list == null || order.isEmpty() || songsByUri.isEmpty()) return null
         val curCtx = SongPlayer.nowPlaying.value.contextUri
-        if (active != SYNTHETIC_CTX && curCtx.isNotBlank() && curCtx != active) return null
-        val idx = order.indexOf(currentUri).takeIf { it >= 0 } ?: at.coerceIn(0, order.lastIndex)
+        if (curCtx.isNotBlank() && !matchesContextLocked(curCtx)) return null
+        val idx = orderIndex[currentUri] ?: at.coerceIn(0, order.lastIndex)
         upcomingItemsAfterIndex(order, songsByUri, idx)
     }
 
@@ -191,7 +221,7 @@ object AppShuffle {
         plainOrder: List<String>? = null,
     ): Boolean {
         if (!AppShufflePref.on || SongPlayer.activeDevice.value != null) return false
-        val songs = LinkedHashMap<String, SongsModel>()
+        val songs = LinkedHashMap<String, SongsModel>(tracks.size * 2 + 1)
         for (t in tracks) {
             val uri = trackUriOf(t) ?: continue
             songs.putIfAbsent(uri, t)
@@ -202,15 +232,21 @@ object AppShuffle {
         if (ctx != SYNTHETIC_CTX && (ctx in imposed || SmartShuffle.on.value == ctx)) return false
 
         val dealt = ShuffleOrder.drawFresh(uris, first = null, previous = lastDealtOrder)
+        val idxMap = indexMapOf(dealt)
+        val fullSongs = dealt.mapNotNull(songs::get)
         synchronized(this) {
             gen.incrementAndGet()
             list = ctx
+            installAliasesLocked(ctx, uris)
             order = dealt
+            orderIndex = idxMap
+            orderedSongsCache = fullSongs
             at = 0
             songsByUri = songs
             history.clear()
             history.add(dealt.first())
             plain = plainOrder
+            plainSet = plainOrder?.toHashSet() ?: emptySet()
             orderLoadedInEngine = true
             pendingShuffleOn = false
             pendingUnshuffle = null
@@ -224,16 +260,17 @@ object AppShuffle {
             dispatchingUntilMs = SystemClock.elapsedRealtime() + DISPATCH_GUARD_MS
         }
         val firstSong = songs.getValue(dealt.first())
-        AppLog.d("shuffle: startShuffledList $ctx (${dealt.size} tracks), first=${firstSong.title}")
+        val window = dealt.take(SoloistQueueController.WINDOW_DEFAULT_SIZE)
+        AppLog.d("[SOLOIST] queue_build startShuffledList ctx=$ctx total=${dealt.size} window=${window.size} first=${firstSong.title}")
         val state = Graph.currentSongState
         SongPlayer.setPageShuffle(false)
         state.shuffle.value = true
-        state.updateQueue(dealt.mapNotNull(songs::get))
+        state.updateQueue(fullSongs)
         SongPlayer.previewQueueOrder(firstSong, emptyList(), upcomingItemsAfterIndex(dealt, songs, 0))
         SongPlayer.playSong(
             song = firstSong.url,
             contextUri = ctx.takeUnless { it == SYNTHETIC_CTX },
-            order = dealt,
+            order = window,
             positionMs = 0L,
             askExtensions = false,
         )
@@ -285,7 +322,7 @@ object AppShuffle {
         if (!AppShufflePref.on || SongPlayer.activeDevice.value != null || !clickedUri.startsWith(TRACK)) {
             return false to null
         }
-        val songs = LinkedHashMap<String, SongsModel>()
+        val songs = LinkedHashMap<String, SongsModel>(tracks.size * 2 + 1)
         for (t in tracks) {
             val u = trackUriOf(t) ?: continue
             songs.putIfAbsent(u, t)
@@ -294,19 +331,80 @@ object AppShuffle {
         val ctx = contextUri?.takeIf { it.isNotBlank() } ?: SYNTHETIC_CTX
         if (ctx != SYNTHETIC_CTX && (ctx in imposed || SmartShuffle.on.value == ctx)) return false to null
 
+        // If Revera's shuffle ALREADY owns this context (or an alias with the exact same track set),
+        // do NOT discard and rebuild the entire 4,092-song shuffle sequence when the user taps a track
+        // in the same session! Instead keep or rotate cleanly to the tapped track.
         val uris = songs.keys.toList()
-        val dealt = ShuffleOrder.drawFresh(uris, clickedUri, previous = lastDealtOrder)
+        val candidateFp = TrackSetFingerprint.of(uris)
         val alreadyPlayingThis = SongPlayer.nowPlaying.value.uri == clickedUri && SongPlayer.isPlaying()
         val nowMs = SystemClock.elapsedRealtime()
+        val preservedDecision: Pair<Boolean, List<String>?>? = synchronized(this) {
+            val active = list
+            val sameDeck = active != null && order.isNotEmpty() &&
+                (matchesContextLocked(ctx) || (trackSetFp.count > 0 && candidateFp == trackSetFp)) &&
+                clickedUri in orderIndex
+            if (!sameDeck) null
+            else {
+                if (ctx != SYNTHETIC_CTX) {
+                    contextAliases.add(ctx)
+                    canonicalContextUri(ctx).takeIf { it.isNotEmpty() }?.let { contextAliases.add(it) }
+                }
+                val existingIdx = orderIndex.getValue(clickedUri)
+                if (alreadyPlayingThis) {
+                    at = existingIdx
+                    true to null
+                } else {
+                    val curIdx = at.coerceIn(0, order.lastIndex)
+                    val (updated, newAt) = if (existingIdx > curIdx) {
+                        order to existingIdx
+                    } else {
+                        ShuffleOrder.pick(order, curIdx, clickedUri) ?: (order to existingIdx)
+                    }
+                    order = updated
+                    orderIndex = indexMapOf(updated)
+                    at = newAt
+                    orderedSongsCache = updated.mapNotNull(songs::get)
+                    songsByUri = songs
+                    if (history.lastOrNull() != clickedUri) history.add(clickedUri)
+                    dispatchingTargetUri = clickedUri
+                    dispatchingUntilMs = nowMs + DISPATCH_GUARD_MS
+                    val tailWindow = updated.subList(newAt, minOf(updated.size, newAt + SoloistQueueController.WINDOW_DEFAULT_SIZE))
+                    false to tailWindow
+                }
+            }
+        }
+        if (preservedDecision != null) {
+            val state = Graph.currentSongState
+            SongPlayer.setPageShuffle(false)
+            state.shuffle.value = true
+            val curAt = synchronized(this) { at.coerceIn(0, order.lastIndex) }
+            val liveQ = SongPlayer.engineQueue.value
+            val seq = synchronized(this) { order }
+            SongPlayer.previewQueueOrder(
+                songs[clickedUri] ?: liveQ.current,
+                if (alreadyPlayingThis) liveQ.queued else emptyList(),
+                upcomingItemsAfterIndex(seq, songs, curAt),
+            )
+            AppLog.d("[SOLOIST] queue_build preserved shuffle sequence across alias/re-tap ctx=$ctx ($clickedUri, inPlace=$alreadyPlayingThis)")
+            return preservedDecision
+        }
+
+        val dealt = ShuffleOrder.drawFresh(uris, clickedUri, previous = lastDealtOrder)
+        val idxMap = indexMapOf(dealt)
+        val fullSongs = dealt.mapNotNull(songs::get)
         synchronized(this) {
             gen.incrementAndGet()
             list = ctx
+            installAliasesLocked(ctx, uris)
             order = dealt
+            orderIndex = idxMap
+            orderedSongsCache = fullSongs
             at = 0
             songsByUri = songs
             history.clear()
             history.add(clickedUri)
             plain = plainOrder
+            plainSet = plainOrder?.toHashSet() ?: emptySet()
             orderLoadedInEngine = !alreadyPlayingThis
             pendingShuffleOn = alreadyPlayingThis
             pendingUnshuffle = null
@@ -322,15 +420,16 @@ object AppShuffle {
         val state = Graph.currentSongState
         SongPlayer.setPageShuffle(false)
         state.shuffle.value = true
-        state.updateQueue(dealt.mapNotNull(songs::get))
+        state.updateQueue(fullSongs)
         val liveQ = SongPlayer.engineQueue.value
+        val window = dealt.take(SoloistQueueController.WINDOW_DEFAULT_SIZE)
         SongPlayer.previewQueueOrder(
             songs[clickedUri] ?: liveQ.current,
             if (alreadyPlayingThis) liveQ.queued else emptyList(),
             upcomingItemsAfterIndex(dealt, songs, 0),
         )
-        AppLog.d("shuffle: armed from clicked track $clickedUri in $ctx (${dealt.size} tracks, inPlace=$alreadyPlayingThis)")
-        return alreadyPlayingThis to (if (alreadyPlayingThis) null else dealt)
+        AppLog.d("[SOLOIST] queue_build armed fresh shuffle from $clickedUri in $ctx total=${dealt.size} window=${window.size} inPlace=$alreadyPlayingThis")
+        return alreadyPlayingThis to (if (alreadyPlayingThis) null else window)
     }
 
     /**
@@ -343,23 +442,29 @@ object AppShuffle {
         mixed: List<SongsModel>,
         plainOrder: List<String>? = null,
     ) {
-        val songs = LinkedHashMap<String, SongsModel>()
+        val songs = LinkedHashMap<String, SongsModel>(mixed.size * 2 + 1)
         for (t in mixed) {
             val u = trackUriOf(t) ?: continue
             songs.putIfAbsent(u, t)
         }
         val uris = songs.keys.toList()
         if (uris.isEmpty()) return
-        val curIdx = uris.indexOf(anchorUri).coerceAtLeast(0)
+        val idxMap = indexMapOf(uris)
+        val curIdx = (idxMap[anchorUri] ?: 0).coerceAtLeast(0)
+        val fullSongs = uris.mapNotNull(songs::get)
         synchronized(this) {
             gen.incrementAndGet()
             list = contextUri
+            installAliasesLocked(contextUri, uris)
             order = uris
+            orderIndex = idxMap
+            orderedSongsCache = fullSongs
             at = curIdx
             songsByUri = songs
             history.clear()
             history.add(uris[curIdx])
             plain = plainOrder
+            plainSet = plainOrder?.toHashSet() ?: emptySet()
             orderLoadedInEngine = false
             pendingShuffleOn = false
             pendingUnshuffle = null
@@ -379,8 +484,7 @@ object AppShuffle {
         val target = synchronized(this) {
             val activeCtx = list ?: return false
             if (order.isEmpty()) return false
-            val existingIdx = order.indexOf(targetUri)
-            if (existingIdx < 0) return false
+            val existingIdx = orderIndex[targetUri] ?: return false
             // If already playing this exact song, keep it playing without restarting.
             if (SongPlayer.nowPlaying.value.uri == targetUri && SongPlayer.isPlaying()) {
                 at = existingIdx
@@ -394,7 +498,11 @@ object AppShuffle {
                 // Move an earlier track right after current so the remaining unplayed tracks still follow.
                 ShuffleOrder.pick(order, curIdx, targetUri) ?: (order to existingIdx)
             }
-            order = nextOrder
+            if (nextOrder !== order) {
+                order = nextOrder
+                orderIndex = indexMapOf(nextOrder)
+                orderedSongsCache = nextOrder.mapNotNull(songsByUri::get)
+            }
             Triple(activeCtx, nextOrder, nextIdx)
         }
         return playAtIndex(
@@ -409,7 +517,7 @@ object AppShuffle {
     /** Merges newly fetched playlist tracks into the tail after the currently playing song without interrupting playback. */
     private fun mergeAdditionalTracks(ctx: String, allTracks: List<SongsModel>) {
         val (upcoming, curSong, fullSongs) = synchronized(this) {
-            if (list != ctx || order.isEmpty()) return
+            if (!matchesContextLocked(ctx) || order.isEmpty()) return
             val songs = LinkedHashMap(songsByUri)
             for (t in allTracks) {
                 val u = trackUriOf(t) ?: continue
@@ -418,7 +526,11 @@ object AppShuffle {
             val uris = songs.keys.toList()
             val curIdx = at.coerceIn(0, order.lastIndex)
             val (refreshed, refreshedAt) = ShuffleOrder.refresh(order, curIdx, uris)
+            val full = refreshed.mapNotNull(songs::get)
             order = refreshed
+            orderIndex = indexMapOf(refreshed)
+            orderedSongsCache = full
+            trackSetFp = TrackSetFingerprint.of(uris)
             at = refreshedAt.coerceIn(0, (refreshed.size - 1).coerceAtLeast(0))
             songsByUri = songs
             savedUnshuffledCtx = ctx
@@ -427,7 +539,7 @@ object AppShuffle {
             Triple(
                 upcomingItemsAfterIndex(refreshed, songs, at),
                 songs[refreshed.getOrNull(at)],
-                refreshed.mapNotNull(songs::get),
+                full,
             )
         }
         val liveQ = SongPlayer.engineQueue.value
@@ -449,15 +561,16 @@ object AppShuffle {
         val curQueue = SongPlayer.engineQueue.value
         if (!on) {
             val was = list ?: return false
+            val matches = synchronized(this) { matchesContextLocked(ctx) || ctx.isBlank() }
             val back = plain
             val prevOrder = order
             val dealt = prevOrder.isNotEmpty()
-            val savedTracks = savedUnshuffledTracks ?: noted?.takeIf { it.uri == was }?.tracks
-            val savedNextUp = if (savedUnshuffledCtx == was) savedUnshuffledNextUp else emptyList()
+            val savedTracks = savedUnshuffledTracks ?: noted?.takeIf { matchesContextLocked(it.uri) }?.tracks
+            val savedNextUp = if (savedUnshuffledCtx == was || matchesContextLocked(savedUnshuffledCtx)) savedUnshuffledNextUp else emptyList()
             val knownSongs = songsByUri
             if (dealt) lastDealtOrder = prevOrder
             clear()
-            if (was != SYNTHETIC_CTX && ctx != was) return false
+            if (was != SYNTHETIC_CTX && !matches) return false
             if (SmartShuffle.on.value == was || !np.uri.startsWith(TRACK)) return false
             Graph.currentSongState.shuffle.value = false
 
@@ -471,8 +584,9 @@ object AppShuffle {
                 curQueue.current?.let { put(np.uri, it) }
                 savedNextUp.forEach { put(it.uri, it.song) }
             }
+            val plainIdxMap = plainUris?.let(::indexMapOf)
             val restoredNextUp = when {
-                !plainUris.isNullOrEmpty() && byUri.isNotEmpty() -> upcomingItemsFor(plainUris, byUri, np.uri)
+                !plainUris.isNullOrEmpty() && byUri.isNotEmpty() -> upcomingItemsFor(plainUris, byUri, np.uri, plainIdxMap)
                 savedNextUp.isNotEmpty() -> savedNextUp.filter { it.uri != np.uri }
                 else -> null
             }
@@ -493,11 +607,12 @@ object AppShuffle {
 
             if (!dealt) return true
             // Keep current song playing cleanly; restore normal playlist order on the next advance.
-            if (!plainUris.isNullOrEmpty()) {
+            if (!plainUris.isNullOrEmpty() && plainIdxMap != null) {
                 pendingUnshuffle = PendingUnshuffle(
                     contextUri = was,
                     fromUri = np.uri,
                     plainUris = plainUris,
+                    plainIndex = plainIdxMap,
                     backOrder = back,
                     songsByUri = byUri,
                 )
@@ -514,7 +629,7 @@ object AppShuffle {
         if (!usableNow || (!canDealContext && !hasLiveQueue) || !np.uri.startsWith(TRACK)) return false
 
         val g = gen.incrementAndGet()
-        val notedMatch = if (ctx.isNotBlank()) noted?.takeIf { it.uri == ctx } else null
+        val notedMatch = if (ctx.isNotBlank()) noted?.takeIf { it.uri == ctx || canonicalContextUri(it.uri) == canonicalContextUri(ctx) } else null
         val back = notedMatch?.plain
         val prevShuffle = lastDealtOrder
 
@@ -530,7 +645,7 @@ object AppShuffle {
         }
 
         fun installShuffledDeck(tracks: List<SongsModel>, mergeWithExisting: Boolean = false) {
-            val songs = LinkedHashMap<String, SongsModel>()
+            val songs = LinkedHashMap<String, SongsModel>(tracks.size * 2 + 1)
             for (t in tracks) {
                 val u = trackUriOf(t) ?: continue
                 songs.putIfAbsent(u, t)
@@ -546,7 +661,7 @@ object AppShuffle {
             val nextAt: Int
             synchronized(this) {
                 if (g != gen.get()) return
-                if (mergeWithExisting && list == effectiveCtx && order.isNotEmpty()) {
+                if (mergeWithExisting && matchesContextLocked(effectiveCtx) && order.isNotEmpty()) {
                     val (refreshed, refreshedAt) = ShuffleOrder.refresh(order, at.coerceAtLeast(0), uris)
                     dealt = refreshed
                     nextAt = refreshedAt.coerceIn(0, (refreshed.size - 1).coerceAtLeast(0))
@@ -556,11 +671,16 @@ object AppShuffle {
                     history.clear()
                     history.add(dealt.first())
                 }
+                val full = dealt.mapNotNull(songs::get)
                 list = effectiveCtx
+                installAliasesLocked(effectiveCtx, uris)
                 order = dealt
+                orderIndex = indexMapOf(dealt)
+                orderedSongsCache = full
                 at = nextAt
                 songsByUri = songs
                 plain = back
+                plainSet = back?.toHashSet() ?: emptySet()
                 orderLoadedInEngine = false
                 pendingShuffleOn = true
                 pendingUnshuffle = null
@@ -573,15 +693,16 @@ object AppShuffle {
             }
             val liveQ = SongPlayer.engineQueue.value
             val upcoming = upcomingItemsAfterIndex(dealt, songs, nextAt)
+            val fullList = synchronized(this) { orderedSongsCache }
             SongPlayer.previewQueueOrder(liveQ.current ?: songs[anchor], liveQ.queued, upcoming)
-            Graph.currentSongState.updateQueue(dealt.mapNotNull(songs::get))
+            Graph.currentSongState.updateQueue(fullList)
             if (SongPlayer.activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
                 val upcomingUris = upcoming.map { it.uri }
                 MyspotiRuntime.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(upcomingUris)
                 }
             }
-            AppLog.d("shuffle: armed persistent sequence for $effectiveCtx (${dealt.size} tracks, next=${dealt.getOrNull(nextAt + 1)})")
+            AppLog.d("[SOLOIST] queue_build shuffle armed ctx=$effectiveCtx total=${dealt.size} next=${dealt.getOrNull(nextAt + 1)}")
         }
 
         synchronized(this) {
@@ -686,7 +807,7 @@ object AppShuffle {
             pendingUnshuffle = null
             val now = SongPlayer.nowPlaying.value
             val curUri = now.uri.takeIf { it.startsWith(TRACK) } ?: unshuf.fromUri
-            val idx = unshuf.plainUris.indexOf(curUri)
+            val idx = unshuf.plainIndex[curUri] ?: -1
             val nextIdx = when {
                 idx >= 0 && idx + 1 < unshuf.plainUris.size -> idx + 1
                 idx >= 0 && repeatMode == LocalRepeat.ALL && unshuf.plainUris.isNotEmpty() -> 0
@@ -699,10 +820,14 @@ object AppShuffle {
                 val nextSong = unshuf.songsByUri[nextUri]
                 val upcoming = upcomingItemsAfterIndex(unshuf.plainUris, unshuf.songsByUri, nextIdx)
                 SongPlayer.previewQueueOrder(nextSong, emptyList(), upcoming)
+                val window = unshuf.backOrder?.let { b ->
+                    val atB = b.indexOf(nextUri).takeIf { it >= 0 } ?: nextIdx
+                    b.subList(atB, minOf(b.size, atB + SoloistQueueController.WINDOW_DEFAULT_SIZE))
+                }
                 SongPlayer.playSong(
                     song = nextSong?.url ?: nextUri,
                     contextUri = unshuf.contextUri.takeUnless { it == SYNTHETIC_CTX },
-                    order = unshuf.backOrder,
+                    order = window,
                     positionMs = 0L,
                     askExtensions = false,
                 )
@@ -716,21 +841,20 @@ object AppShuffle {
             return false
         }
 
-        // 4. Advance strictly along the persistent shuffled sequence [order].
+        // 4. Advance strictly along the persistent shuffled sequence [order] using O(1) index map.
         val step = synchronized(this) {
             val activeCtx = list ?: return false
             if (order.isEmpty()) return false
             val curUri = SongPlayer.nowPlaying.value.uri
-            val curIdx = if (at in order.indices) at else order.indexOf(curUri).coerceAtLeast(0)
+            val curIdx = if (at in order.indices && order[at] == curUri) at else (orderIndex[curUri] ?: at.coerceIn(0, order.lastIndex))
 
             if (!forward) {
                 val prevIdx = curIdx - 1
                 if (prevIdx >= 0) {
                     StepTarget(activeCtx, order, prevIdx, recordHistory = false)
                 } else {
-                    // Look back in history if available
                     val histPrev = if (history.size >= 2) history[history.size - 2] else null
-                    val hIdx = histPrev?.let { order.indexOf(it) }?.takeIf { it >= 0 }
+                    val hIdx = histPrev?.let { orderIndex[it] }
                     if (hIdx != null) StepTarget(activeCtx, order, hIdx, recordHistory = false)
                     else return false
                 }
@@ -739,8 +863,6 @@ object AppShuffle {
                 if (nextIdx < order.size) {
                     StepTarget(activeCtx, order, nextIdx, recordHistory = true)
                 } else if (repeatMode == LocalRepeat.ALL && order.size >= 2) {
-                    // End of full shuffle cycle with Repeat Context ON -> deal one fresh cycle,
-                    // ensuring we never immediately repeat the just-finished track.
                     val finishedUri = order[curIdx]
                     var fresh = ShuffleOrder.drawFresh(order, first = null, previous = order)
                     if (fresh.first() == finishedUri && fresh.size >= 2) {
@@ -749,10 +871,11 @@ object AppShuffle {
                         fresh = mutable
                     }
                     order = fresh
+                    orderIndex = indexMapOf(fresh)
+                    orderedSongsCache = fresh.mapNotNull(songsByUri::get)
                     lastDealtOrder = fresh
                     StepTarget(activeCtx, fresh, 0, recordHistory = true)
                 } else {
-                    // End of complete shuffle cycle with Repeat OFF: cycle finished cleanly.
                     AppLog.d("shuffle: completed full shuffled cycle (${order.size} tracks) for $activeCtx")
                     clearLocked()
                     return false
@@ -818,10 +941,9 @@ object AppShuffle {
         // Handle pending unshuffle restoration when the song playing during toggle-off ends naturally.
         val unshuf = pendingUnshuffle
         if (unshuf != null && fromUri == unshuf.fromUri) {
-            val idx = unshuf.plainUris.indexOf(fromUri)
+            val idx = unshuf.plainIndex[fromUri] ?: -1
             val expectedPlain = if (idx >= 0 && idx + 1 < unshuf.plainUris.size) unshuf.plainUris[idx + 1] else null
             if (expectedPlain != null && toUri == expectedPlain) {
-                // Engine already moved to the exact original next track cleanly.
                 pendingUnshuffle = null
                 return false
             }
@@ -832,35 +954,34 @@ object AppShuffle {
         val decision = synchronized(this) {
             val activeCtx = list ?: return false
             if (order.isEmpty()) return false
-            if (activeCtx != SYNTHETIC_CTX && contextUri.isNotBlank() && contextUri != activeCtx && landed) {
-                // User started a completely different playlist/context.
+            if (contextUri.isNotBlank() && !matchesContextLocked(contextUri) && toUri !in orderIndex && landed) {
                 return false
+            }
+            if (contextUri.isNotBlank() && !matchesContextLocked(contextUri) && toUri in orderIndex) {
+                contextAliases.add(contextUri)
+                canonicalContextUri(contextUri).takeIf { it.isNotEmpty() }?.let { contextAliases.add(it) }
             }
             if (repeatMode == LocalRepeat.ONE || repeatMode == LocalRepeat.ONCE) return false
 
             val curIdx = if (at in order.indices && order[at] == fromUri) at
-            else order.indexOf(fromUri).takeIf { it >= 0 } ?: at.coerceIn(0, order.lastIndex)
+            else (orderIndex[fromUri] ?: at.coerceIn(0, order.lastIndex))
             at = curIdx
 
             val expectedNextIdx = curIdx + 1
             val expectedNextUri = order.getOrNull(expectedNextIdx)
 
             when {
-                // Happy path: engine already gaplessly moved to the exact next shuffled track!
                 !pendingShuffleOn && expectedNextUri != null && toUri == expectedNextUri -> {
                     at = expectedNextIdx
                     if (history.lastOrNull() != toUri) history.add(toUri)
                     orderLoadedInEngine = true
                     TransitionDecision.ALIGNED
                 }
-                // Engine landed on a DIFFERENT track (e.g. A -> B after mid-song shuffle enable,
-                // or E -> F because Spotify/Soloist fell back to original playlist order) -> enforce!
                 expectedNextUri != null || repeatMode == LocalRepeat.ALL -> {
-                    AppLog.d("shuffle: auto-end drifted ($fromUri -> $toUri, expected $expectedNextUri); enforcing shuffled sequence")
+                    AppLog.d("[SOLOIST] shuffle auto-end drifted ($fromUri -> $toUri, expected $expectedNextUri); enforcing shuffled sequence")
                     TransitionDecision.ENFORCE_NEXT
                 }
                 else -> {
-                    // End of complete shuffle cycle (Repeat OFF).
                     clearLocked()
                     TransitionDecision.CYCLE_DONE
                 }
@@ -884,16 +1005,17 @@ object AppShuffle {
     private fun syncIndexAndQueue(currentUri: String) {
         val (curSong, upcoming, fullList) = synchronized(this) {
             if (list == null || order.isEmpty()) return
-            val idx = order.indexOf(currentUri).takeIf { it >= 0 } ?: return
+            val idx = orderIndex[currentUri] ?: return
             at = idx
             val cur = songsByUri[currentUri]
             val up = upcomingItemsAfterIndex(order, songsByUri, idx)
-            val full = order.mapNotNull(songsByUri::get)
-            Triple(cur, up, full)
+            Triple(cur, up, orderedSongsCache)
         }
         val liveQ = SongPlayer.engineQueue.value
         SongPlayer.previewQueueOrder(curSong ?: liveQ.current, liveQ.queued, upcoming)
-        if (fullList.isNotEmpty()) Graph.currentSongState.updateQueue(fullList)
+        if (fullList.isNotEmpty() && Graph.currentSongState.queue.value !== fullList) {
+            Graph.currentSongState.updateQueue(fullList)
+        }
     }
 
     private fun playAtIndex(
@@ -906,14 +1028,21 @@ object AppShuffle {
         val targetUri = seq.getOrNull(targetIdx) ?: return false
         val songs = synchronized(this) { songsByUri }
         val song = songs[targetUri]
-        val remainingOrder = seq.subList(targetIdx, seq.size)
+        // Send a bounded 80-track window instead of 4,092 tracks to avoid blocking on large lists.
+        val remainingWindow = seq.subList(targetIdx, minOf(seq.size, targetIdx + SoloistQueueController.WINDOW_DEFAULT_SIZE))
         val upcoming = upcomingItemsAfterIndex(seq, songs, targetIdx)
         val nowMs = SystemClock.elapsedRealtime()
+        val fullSongs: List<SongsModel>
 
         synchronized(this) {
             gen.incrementAndGet()
             list = ctx
-            order = seq
+            if (order !== seq) {
+                order = seq
+                orderIndex = indexMapOf(seq)
+                orderedSongsCache = seq.mapNotNull(songs::get)
+            }
+            fullSongs = orderedSongsCache
             at = targetIdx
             orderLoadedInEngine = true
             pendingShuffleOn = false
@@ -929,19 +1058,20 @@ object AppShuffle {
             }
         }
 
-        AppLog.d("shuffle: advancing $ctx -> #${targetIdx + 1}/${seq.size} ($targetUri)")
+        AppLog.d("[SOLOIST] queue_build shuffle advance $ctx -> #${targetIdx + 1}/${seq.size} ($targetUri) window=${remainingWindow.size}")
         val state = Graph.currentSongState
         SongPlayer.setPageShuffle(false)
         state.shuffle.value = true
-        val fullSongs = seq.mapNotNull(songs::get)
-        if (fullSongs.isNotEmpty()) state.updateQueue(fullSongs)
+        if (fullSongs.isNotEmpty() && state.queue.value !== fullSongs) {
+            state.updateQueue(fullSongs)
+        }
         val liveQ = SongPlayer.engineQueue.value
         SongPlayer.previewQueueOrder(song ?: liveQ.current, liveQ.queued, upcoming)
 
         SongPlayer.playSong(
             song = song?.url ?: targetUri,
             contextUri = ctx.takeUnless { it == SYNTHETIC_CTX },
-            order = remainingOrder,
+            order = remainingWindow,
             positionMs = positionMs,
             askExtensions = false,
         )
@@ -954,7 +1084,7 @@ object AppShuffle {
      * uninterrupted and only adjusts the upcoming shuffled queue.
      */
     private fun start(uri: String, tracks: List<SongsModel>, first: String, back: List<String>?, positionMs: Long? = null): Boolean {
-        val songs = LinkedHashMap<String, SongsModel>()
+        val songs = LinkedHashMap<String, SongsModel>(tracks.size * 2 + 1)
         for (t in tracks) {
             val u = trackUriOf(t) ?: continue
             songs.putIfAbsent(u, t)
@@ -963,14 +1093,87 @@ object AppShuffle {
         if (first !in songs) return false
         val alreadyPlayingThis = SongPlayer.nowPlaying.value.uri == first && SongPlayer.isPlaying()
         val nowMs = SystemClock.elapsedRealtime()
+        val candidateFp = TrackSetFingerprint.of(uris)
+        val preservedWindow: Pair<Boolean, List<String>?>? = synchronized(this) {
+            val active = list
+            val sameDeck = active != null && order.isNotEmpty() &&
+                (matchesContextLocked(uri) || (trackSetFp.count > 0 && candidateFp == trackSetFp)) &&
+                first in orderIndex
+            if (!sameDeck) null
+            else {
+                contextAliases.add(uri)
+                canonicalContextUri(uri).takeIf { it.isNotEmpty() }?.let { contextAliases.add(it) }
+                if (back != null) {
+                    plain = back
+                    plainSet = back.toHashSet()
+                }
+                val existingIdx = orderIndex.getValue(first)
+                if (alreadyPlayingThis) {
+                    at = existingIdx
+                    songsByUri = songs
+                    true to null
+                } else {
+                    val curIdx = at.coerceIn(0, order.lastIndex)
+                    val (updated, newAt) = if (existingIdx > curIdx) {
+                        order to existingIdx
+                    } else {
+                        ShuffleOrder.pick(order, curIdx, first) ?: (order to existingIdx)
+                    }
+                    order = updated
+                    orderIndex = indexMapOf(updated)
+                    at = newAt
+                    orderedSongsCache = updated.mapNotNull(songs::get)
+                    songsByUri = songs
+                    if (history.lastOrNull() != first) history.add(first)
+                    dispatchingTargetUri = first
+                    dispatchingUntilMs = nowMs + DISPATCH_GUARD_MS
+                    val window = updated.subList(newAt, minOf(updated.size, newAt + SoloistQueueController.WINDOW_DEFAULT_SIZE))
+                    false to window
+                }
+            }
+        }
+        if (preservedWindow != null) {
+            val (inPlace, window) = preservedWindow
+            val curAt = synchronized(this) { at.coerceIn(0, order.lastIndex) }
+            val fullSongs = synchronized(this) { orderedSongsCache }
+            val seq = synchronized(this) { order }
+            val song = songs.getValue(first)
+            AppLog.d("[SOLOIST] queue_build preserved shuffle in start() ctx=$uri track=${song.title} total=${seq.size} inPlace=$inPlace")
+            val state = Graph.currentSongState
+            SongPlayer.setPageShuffle(false)
+            state.shuffle.value = true
+            if (fullSongs.isNotEmpty() && state.queue.value !== fullSongs) state.updateQueue(fullSongs)
+            val liveQ = SongPlayer.engineQueue.value
+            SongPlayer.previewQueueOrder(
+                song,
+                if (inPlace) liveQ.queued else emptyList(),
+                upcomingItemsAfterIndex(seq, songs, curAt),
+            )
+            if (inPlace) return true
+            SongPlayer.playSong(
+                song = song.url,
+                contextUri = uri,
+                order = window,
+                positionMs = positionMs,
+                askExtensions = false,
+            )
+            return true
+        }
+
         val dealt = ShuffleOrder.drawFresh(uris, first, previous = lastDealtOrder)
+        val idxMap = indexMapOf(dealt)
+        val fullSongs = dealt.mapNotNull(songs::get)
         synchronized(this) {
             gen.incrementAndGet()
             list = uri
+            installAliasesLocked(uri, uris)
             order = dealt
+            orderIndex = idxMap
+            orderedSongsCache = fullSongs
             at = 0
             songsByUri = songs
             plain = back
+            plainSet = back?.toHashSet() ?: emptySet()
             orderLoadedInEngine = !alreadyPlayingThis
             pendingShuffleOn = alreadyPlayingThis
             pendingUnshuffle = null
@@ -986,11 +1189,12 @@ object AppShuffle {
             dispatchingUntilMs = if (alreadyPlayingThis) 0L else nowMs + DISPATCH_GUARD_MS
         }
         val song = songs.getValue(first)
-        AppLog.d("shuffle: persistent order for $uri (${dealt.size} songs), starting at ${song.title} (inPlace=$alreadyPlayingThis)")
+        val window = dealt.take(SoloistQueueController.WINDOW_DEFAULT_SIZE)
+        AppLog.d("[SOLOIST] queue_build persistent order for $uri (${dealt.size} songs, window=${window.size}), starting at ${song.title} (inPlace=$alreadyPlayingThis)")
         val state = Graph.currentSongState
         SongPlayer.setPageShuffle(false)
         state.shuffle.value = true
-        state.updateQueue(dealt.mapNotNull(songs::get))
+        state.updateQueue(fullSongs)
         val liveQ = SongPlayer.engineQueue.value
         SongPlayer.previewQueueOrder(
             song,
@@ -1001,7 +1205,7 @@ object AppShuffle {
         SongPlayer.playSong(
             song = song.url,
             contextUri = uri,
-            order = dealt,
+            order = window,
             positionMs = positionMs,
             askExtensions = false,
         )
@@ -1018,23 +1222,28 @@ object AppShuffle {
         var restore = false
         val mine = synchronized(this) {
             val l = list ?: return false
+            val inOrder = uri in orderIndex
+            val sameCtx = matchesContextLocked(contextUri)
             when {
                 !AppShufflePref.on || SmartShuffle.on.value == l -> { clearLocked(); false }
-                l == SYNTHETIC_CTX || (contextUri.isBlank() && uri in order) -> {
-                    if (uri in order) {
+                l == SYNTHETIC_CTX || (contextUri.isBlank() && inOrder) -> {
+                    if (inOrder) {
                         landed = true
                         if (dispatchingTargetUri == null || dispatchingTargetUri == uri) {
-                            order.indexOf(uri).takeIf { it >= 0 }?.let { at = it }
+                            orderIndex[uri]?.let { at = it }
                         }
                         true
                     } else if (landed || SystemClock.elapsedRealtime() - startedAt > LAND_MS) {
                         clearLocked(); false
                     } else true
                 }
-                contextUri != l -> if (uri in order && contextUri.isBlank()) {
+                !sameCtx -> if (inOrder) {
+                    // Mirrored context URI (e.g. Liked Songs reported as playlist URI) with active deck track: absorb alias without rebuilding!
+                    contextAliases.add(contextUri)
+                    canonicalContextUri(contextUri).takeIf { it.isNotEmpty() }?.let { contextAliases.add(it) }
                     landed = true
                     if (dispatchingTargetUri == null || dispatchingTargetUri == uri) {
-                        order.indexOf(uri).takeIf { it >= 0 }?.let { at = it }
+                        orderIndex[uri]?.let { at = it }
                     }
                     true
                 } else if (landed || SystemClock.elapsedRealtime() - startedAt > LAND_MS) {
@@ -1043,7 +1252,7 @@ object AppShuffle {
                 else -> {
                     landed = true
                     if (dispatchingTargetUri == null || dispatchingTargetUri == uri) {
-                        order.indexOf(uri).takeIf { it >= 0 }?.let { at = it }
+                        orderIndex[uri]?.let { at = it }
                     }
                     if (!shuffle || !trusted) true
                     else if (SystemClock.elapsedRealtime() - startedAt > IMPOSED_MS) {
@@ -1069,7 +1278,11 @@ object AppShuffle {
     /** The order a play of [contextUri] in [sent] leaves when shuffle is off (SongPlayer's plain order). */
     fun unshuffled(contextUri: String, sent: List<String>?): List<String>? =
         synchronized(this) {
-            if (list == contextUri && sent != null && (sent == order || order.containsAll(sent))) plain else sent
+            if (!matchesContextLocked(contextUri) || sent == null) return@synchronized sent
+            if (sent === order || sent === plain) return@synchronized plain
+            if (sent.size <= orderIndex.size + plainSet.size && sent.all { it in orderIndex || it in plainSet }) {
+                plain
+            } else sent
         }
 
     /** The option turned off: a list playing in Myspoti's order goes on in Spotify's shuffle. */
@@ -1089,7 +1302,69 @@ object AppShuffle {
 
     fun activeContextUri(): String? = synchronized(this) { list }
 
-    fun containsUri(uri: String): Boolean = synchronized(this) { list != null && uri in order }
+    fun containsUri(uri: String): Boolean = synchronized(this) { list != null && uri in orderIndex }
+
+    fun findSong(uri: String): SongsModel? = synchronized(this) { songsByUri[uri] }
+
+    /**
+     * Returns up to [maxSize] upcoming URIs strictly after [currentUri] in the active shuffled order,
+     * plus total remaining count for sliding-window extension checks. Null when shuffle is inactive.
+     */
+    fun upcomingWindowFor(
+        currentUri: String,
+        maxSize: Int = SoloistQueueController.WINDOW_DEFAULT_SIZE,
+    ): Pair<List<String>, Int>? = synchronized(this) {
+        if (list == null || order.isEmpty()) return null
+        val idx = orderIndex[currentUri] ?: at.takeIf { it in order.indices } ?: return null
+        val start = (idx + 1).coerceAtMost(order.size)
+        val remaining = (order.size - start).coerceAtLeast(0)
+        val slice = if (start >= order.size) emptyList() else order.subList(start, minOf(order.size, start + maxSize)).toList()
+        slice to remaining
+    }
+
+    /** Reorders an upcoming track inside the active shuffled order. Returns updated upcoming window or null. */
+    fun reorderUpcoming(movingUri: String, targetUri: String, after: Boolean): List<String>? {
+        val result = synchronized(this) {
+            if (list == null || order.isEmpty()) return@synchronized null
+            val curIdx = at.coerceIn(0, order.lastIndex)
+            val fromIdx = orderIndex[movingUri] ?: return@synchronized null
+            val tIdx = orderIndex[targetUri] ?: return@synchronized null
+            if (fromIdx <= curIdx || tIdx <= curIdx || fromIdx == tIdx) return@synchronized null
+            val mutable = order.toMutableList()
+            val moved = mutable.removeAt(fromIdx)
+            val adjTarget = if (fromIdx < tIdx) tIdx - 1 else tIdx
+            val insertAt = (if (after) adjTarget + 1 else adjTarget).coerceIn(curIdx + 1, mutable.size)
+            mutable.add(insertAt, moved)
+            order = mutable
+            orderIndex = indexMapOf(mutable)
+            orderedSongsCache = mutable.mapNotNull(songsByUri::get)
+            lastDealtOrder = mutable
+            val start = (curIdx + 1).coerceAtMost(mutable.size)
+            mutable.subList(start, minOf(mutable.size, start + SoloistQueueController.WINDOW_DEFAULT_SIZE)).toList()
+        } ?: return null
+        syncIndexAndQueue(SongPlayer.nowPlaying.value.uri)
+        return result
+    }
+
+    /** Removes [uri] from the active upcoming shuffled order. Returns updated upcoming window or null. */
+    fun removeUpcoming(uri: String): List<String>? {
+        val result = synchronized(this) {
+            if (list == null || order.isEmpty()) return@synchronized null
+            val curIdx = at.coerceIn(0, order.lastIndex)
+            val idx = orderIndex[uri] ?: return@synchronized null
+            if (idx <= curIdx) return@synchronized null
+            val mutable = order.toMutableList()
+            mutable.removeAt(idx)
+            order = mutable
+            orderIndex = indexMapOf(mutable)
+            orderedSongsCache = mutable.mapNotNull(songsByUri::get)
+            lastDealtOrder = mutable
+            val start = (curIdx + 1).coerceAtMost(mutable.size)
+            mutable.subList(start, minOf(mutable.size, start + SoloistQueueController.WINDOW_DEFAULT_SIZE)).toList()
+        } ?: return null
+        syncIndexAndQueue(SongPlayer.nowPlaying.value.uri)
+        return result
+    }
 
     fun clearForExternalSelection() = synchronized(this) {
         clearLocked()
@@ -1101,11 +1376,16 @@ object AppShuffle {
     private fun clearLocked() {
         gen.incrementAndGet()
         list = null
+        contextAliases.clear()
+        trackSetFp = TrackSetFingerprint(0, 0L, 0L)
         order = emptyList()
+        orderIndex = emptyMap()
+        orderedSongsCache = emptyList()
         at = -1
         songsByUri = emptyMap()
         history.clear()
         plain = null
+        plainSet = emptySet()
         orderLoadedInEngine = false
         pendingShuffleOn = false
         landed = false

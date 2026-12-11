@@ -149,29 +149,35 @@ object OfflineStore {
     /** The download sources a [OfflineStatus.Failed] song waits for (not answering, inactive, still starting), by track id. */
     val notAnswering: SnapshotStateMap<String, String> = mutableStateMapOf()
 
-    fun init(context: Context) {
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    fun init(context: Context, onReady: (() -> Unit)? = null) {
         if (::root.isInitialized) return
-        refreshPublicMode(context)
-        // Only the private store's files: a file in the Download folder must never be encrypted.
-        val plain = load(File(context.filesDir, "offline")).filter { it.parentFile == audioDir }
-        OfflineVisuals.syncExistingDownloads(context.applicationContext)
-        // Songs downloaded before encryption existed: encrypted once, in the background. One file at a
-        // time under [folderLock], and not after the folder was moved (another account's in its place,
-        // where a file of the same name would be read as this one's): what is left goes at the next launch.
-        // Skipped while visible files are on: new songs go to Download/ in plain, and the old private
-        // files are encrypted again at the next launch with the setting off.
-        val start = moves
-        if (!isPublicAudio && plain.isNotEmpty()) Thread {
-            for (f in plain) {
-                val done = synchronized(folderLock) {
-                    if (moves != start) return@synchronized false
-                    runCatching { OfflineCrypto.encryptInPlace(context.applicationContext, f) }
-                        .onFailure { android.util.Log.w("Offline", "could not encrypt ${f.name}: ${it.message}") }
-                    true
+        val app = context.applicationContext
+        root = File(app.filesDir, "offline")
+        refreshPublicMode(app)
+        Thread({
+            // Only the private store's files: a file in the Download folder must never be encrypted.
+            val plain = load(root, publishOnMain = true, onPublishedOnMain = onReady).filter { it.parentFile == audioDir }
+            OfflineVisuals.syncExistingDownloads(app)
+            // Songs downloaded before encryption existed: encrypted once, in the background. One file at a
+            // time under [folderLock], and not after the folder was moved (another account's in its place,
+            // where a file of the same name would be read as this one's): what is left goes at the next launch.
+            // Skipped while visible files are on: new songs go to Download/ in plain, and the old private
+            // files are encrypted again at the next launch with the setting off.
+            val start = moves
+            if (!isPublicAudio && plain.isNotEmpty()) {
+                for (f in plain) {
+                    val done = synchronized(folderLock) {
+                        if (moves != start) return@synchronized false
+                        runCatching { OfflineCrypto.encryptInPlace(app, f) }
+                            .onFailure { android.util.Log.w("Offline", "could not encrypt ${f.name}: ${it.message}") }
+                        true
+                    }
+                    if (!done) break
                 }
-                if (!done) break
             }
-        }.apply { name = "offline-encrypt"; priority = Thread.MIN_PRIORITY }.start()
+        }, "offline-init").apply { priority = Thread.MIN_PRIORITY }.start()
     }
 
     /** Held while a downloaded file is encrypted in place, and while the downloads folder is moved. */
@@ -190,9 +196,8 @@ object OfflineStore {
     }
 
     /** Reads the downloads in [dir] into [tracks]; returns the audio files of the songs found. */
-    internal fun load(dir: File): List<File> {
+    internal fun load(dir: File, publishOnMain: Boolean = false, onPublishedOnMain: (() -> Unit)? = null): List<File> {
         root = dir
-        tracks.clear()
         audioDir.mkdirs(); coverDir.mkdirs()
         OfflineVisuals.init(dir)
         // The index lists only finished files; anything else in the folders is a leftover.
@@ -212,12 +217,24 @@ object OfflineStore {
         // A public file cannot be checked without All files access: the entry is kept rather
         // than dropped from the index (it comes back when access is granted again).
         val kept = list.filter { t -> (t.public && !isPublicAudio) || audioFile(t).isFile }
-        kept.forEach { tracks[it.trackId] = it }
+        val keptMap = LinkedHashMap<String, OfflineTrack>(kept.size)
+        kept.forEach { keptMap[it.trackId] = it }
+        if (publishOnMain) {
+            mainHandler.post {
+                tracks.clear()
+                tracks.putAll(keptMap)
+                onPublishedOnMain?.invoke()
+            }
+        } else {
+            tracks.clear()
+            tracks.putAll(keptMap)
+            onPublishedOnMain?.invoke()
+        }
         val names = kept.filter { !it.public }.map { it.file }.toSet()
         val publicNames = kept.filter { it.public }.map { it.file }.toSet()
         val covers = kept.map { it.cover }.toSet()
         if (read != null && read.complete && read.file == indexFile) {
-            if (kept.size != list.size) writeIndex()
+            if (kept.size != list.size) writeIndex(keptMap.values)
             audioDir.listFiles()?.forEach { if (it.name !in names) it.delete() }
             if (isPublicAudio) publicSongDir.listFiles()?.forEach { if (it.name !in publicNames) it.delete() }
             coverDir.listFiles()?.forEach { if (it.name !in covers) it.delete() }
@@ -229,7 +246,7 @@ object OfflineStore {
                 (if (isPublicAudio) keepAside(publicSongDir, publicNames, File(recoveredDir, "public-audio")) else 0) +
                 keepAside(coverDir, covers, File(recoveredDir, "covers"))
             if (aside > 0) runCatching { AppLog.d("offline: download index not read in full; $aside files the index does not list kept in ${recoveredDir.name}/") }
-            if (read != null && read.complete) writeIndex()
+            if (read != null && read.complete) writeIndex(keptMap.values)
         }
         return kept.map { audioFile(it) }
     }
@@ -398,9 +415,9 @@ object OfflineStore {
         }.getOrNull()
     }
 
-    private fun writeIndex() {
+    private fun writeIndex(values: Collection<OfflineTrack> = tracks.values) {
         val a = JSONArray()
-        tracks.values.forEach { a.put(it.toJson()) }
+        values.forEach { a.put(it.toJson()) }
         if (indexFile.exists() && readIndex(indexFile)?.complete == true) indexFile.copyTo(backupFile, overwrite = true)
         // A failed write keeps the last good index (and its backup) rather than a half-moved one.
         runCatching { com.music.spotui.data.writeTextSafely(indexFile, a.toString()) }

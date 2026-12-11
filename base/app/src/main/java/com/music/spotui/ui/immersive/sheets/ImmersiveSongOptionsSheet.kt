@@ -186,7 +186,7 @@ fun ImmersiveSongOptionsSheet(
             ImmersivePopoverSeparator()
             val mvMatch = com.music.spotui.video.ReveraMusicVideoController.currentMatch.value
             val mvActive = com.music.spotui.video.ReveraMusicVideoController.active.value
-            if (!isRadio && !isEpisode && mvMatch != null && com.music.spotui.di.SongPlayer.activeDevice.value == null && (com.music.spotui.data.preferences.MusicVideoPref.on || mvActive)) {
+            if (!isRadio && !isEpisode && mvMatch != null && (com.music.spotui.data.preferences.MusicVideoPref.on || mvActive)) {
                 ImmersivePopoverRow(
                     icon = if (mvActive) Icons.Rounded.MusicNote else Icons.Rounded.PlayCircleOutline,
                     label = stringResource(if (mvActive) R.string.music_video_switch_to_audio else R.string.music_video_switch_to_video),
@@ -196,6 +196,30 @@ fun ImmersiveSongOptionsSheet(
                     Haptics.tick()
                     if (mvActive) com.music.spotui.video.ReveraMusicVideoController.switchToAudio(resumePlayback = true)
                     else com.music.spotui.video.ReveraMusicVideoController.switchToVideo()
+                    dismissSmooth()
+                }
+            }
+            if (!isRadio && !isEpisode && song.spotifyTrackId.isNotBlank()) {
+                val vqEnabled = com.music.spotui.data.preferences.VideoQueuePref.enabled
+                ImmersivePopoverRow(
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    label = stringResource(R.string.settings_video_queue_only_title),
+                    subtitle = if (vqEnabled) stringResource(R.string.music_video_video) else stringResource(R.string.music_video_song),
+                    tint = if (vqEnabled) accent else null,
+                ) {
+                    val enableNext = !vqEnabled
+                    Haptics.toggle(enableNext)
+                    com.music.spotui.data.preferences.VideoQueuePref.setEnabled(context, enableNext)
+                    if (enableNext && !com.music.spotui.video.ReveraMusicVideoController.queueOnlyActive) {
+                        val uri = SongPlayer.nowPlaying.value.uri.ifBlank { "spotify:track:${song.spotifyTrackId}" }
+                        val ctx = SongPlayer.nowPlaying.value.contextUri.ifBlank { null }
+                        SongPlayer.playSong(
+                            song = song.url.ifBlank { uri },
+                            contextUri = ctx,
+                            positionMs = SongPlayer.getCurrentPosition(),
+                            askExtensions = false,
+                        )
+                    }
                     dismissSmooth()
                 }
             }

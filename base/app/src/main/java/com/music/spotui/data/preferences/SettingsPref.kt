@@ -282,12 +282,15 @@ object TransitionPref {
     }
 }
 
-/**
- * Apple Music artwork (artist logos/photos, motion covers) is always on now that the settings
- * toggle is gone; this stays so a previously saved "off" cannot leave it stuck disabled.
- */
 object AppleArtworkPref {
-    val on: Boolean get() = true
+    private const val KEY = "apple_artwork_enabled"
+    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+        private set
+
+    fun set(c: Context, value: Boolean) {
+        on = value
+        prefs(c).edit().putBoolean(KEY, value).apply()
+    }
 }
 
 /**
@@ -302,16 +305,11 @@ enum class ArtworkDisplayMode(
     val fullCoverArtwork: Boolean,
     val squareMotionEnabled: Boolean,
     val tallMotionEnabled: Boolean,
-    /**
-     * Square sleeve by default, full-screen only where the album has a tall Apple Music motion
-     * cover: regular albums stay still and square, motion albums open edge-to-edge.
-     */
-    val adaptiveFullscreenMotion: Boolean = false,
 ) {
     SQUARE_MOTION(
         id = "square_motion",
         title = "Square Motion",
-        summary = "Framed sleeve with animated 1:1 square artwork, Spotify Canvas support, and blurred album backdrop",
+        summary = "Priority: Square animated work \u2192 Canvas \u2192 Regular Square cover",
         fullCoverArtwork = false,
         squareMotionEnabled = true,
         tallMotionEnabled = false,
@@ -319,19 +317,10 @@ enum class ArtworkDisplayMode(
     FULL_COVER_MOTION(
         id = "full_cover_motion",
         title = "Full-Screen Motion",
-        summary = "Edge-to-edge full-cover artwork with animated motion covers and Spotify Canvas support",
+        summary = "Priority: Full-screen work \u2192 Canvas \u2192 Full Cover edge-to-edge",
         fullCoverArtwork = true,
         squareMotionEnabled = true,
         tallMotionEnabled = true,
-    ),
-    SQUARE_WITH_FULLSCREEN_MOTION(
-        id = "square_with_fullscreen_motion",
-        title = "Square + Full-Screen Motion",
-        summary = "Regular albums keep the square framed sleeve; albums with an Apple Music motion cover open full-screen",
-        fullCoverArtwork = false,
-        squareMotionEnabled = false,
-        tallMotionEnabled = true,
-        adaptiveFullscreenMotion = true,
     ),
     FULL_COVER_STILL(
         id = "full_cover_still",
@@ -384,50 +373,11 @@ object ArtworkDisplayPref {
     /** Whether tall full-bleed motion artwork is allowed in full-cover modes. */
     val tallMotionEnabled: Boolean get() = mode.tallMotionEnabled
 
-    /** Square sleeve for regular albums, full-screen only for albums that have tall motion. */
-    val adaptiveFullscreenMotion: Boolean get() = mode.adaptiveFullscreenMotion
-
-    /** Whether the tall Apple Music motion cover is looked up at all (full-cover or adaptive modes). */
-    val tallMotionLookup: Boolean get() = mode.tallMotionEnabled && (mode.fullCoverArtwork || mode.adaptiveFullscreenMotion)
-
     fun set(c: Context, value: ArtworkDisplayMode) {
         mode = value
         prefs(c).edit().putString(KEY, value.id).apply()
         ImmersivePlayerCoverPref.syncFromMode(c, value.fullCoverArtwork)
     }
-
-    /** The layout half of [mode]: how the cover is framed. */
-    val layout: CoverLayout
-        get() = when {
-            mode.adaptiveFullscreenMotion -> CoverLayout.AUTO
-            mode.fullCoverArtwork -> CoverLayout.FULL_SCREEN
-            else -> CoverLayout.SQUARE
-        }
-
-    /** The motion half of [mode]: whether Apple Music's animated covers play. */
-    val appleMotion: Boolean get() = mode.squareMotionEnabled || mode.tallMotionEnabled
-
-    /** Picks the layout, keeping the animated-covers choice. Auto needs animated covers, so it turns them on. */
-    fun setLayout(c: Context, value: CoverLayout) = set(c, modeOf(value, appleMotion || value == CoverLayout.AUTO))
-
-    /** Turns Apple Music's animated covers on or off, keeping the layout (Auto becomes Square when off). */
-    fun setAppleMotion(c: Context, on: Boolean) = set(c, modeOf(layout, on))
-
-    private fun modeOf(layout: CoverLayout, motion: Boolean): ArtworkDisplayMode = when (layout) {
-        CoverLayout.SQUARE -> if (motion) ArtworkDisplayMode.SQUARE_MOTION else ArtworkDisplayMode.FRAMED_CLASSIC
-        CoverLayout.FULL_SCREEN -> if (motion) ArtworkDisplayMode.FULL_COVER_MOTION else ArtworkDisplayMode.FULL_COVER_STILL
-        CoverLayout.AUTO -> if (motion) ArtworkDisplayMode.SQUARE_WITH_FULLSCREEN_MOTION else ArtworkDisplayMode.FRAMED_CLASSIC
-    }
-}
-
-/**
- * How Now Playing frames the cover, the layout half of the Artwork setting (the other half is whether
- * Apple Music's animated covers play). The five stored [ArtworkDisplayMode]s are the combinations.
- */
-enum class CoverLayout(val label: Int, val detail: Int) {
-    AUTO(app.myspoti.engine.R.string.cover_layout_auto, app.myspoti.engine.R.string.cover_layout_auto_detail),
-    SQUARE(app.myspoti.engine.R.string.cover_layout_square, app.myspoti.engine.R.string.cover_layout_square_detail),
-    FULL_SCREEN(app.myspoti.engine.R.string.cover_layout_full, app.myspoti.engine.R.string.cover_layout_full_detail),
 }
 
 /**
@@ -439,7 +389,7 @@ object FullscreenMotionCoverPref {
 
     val effectiveFullscreen: Boolean
         get() = ArtworkDisplayPref.tallMotionEnabled &&
-            (LookPref.look != Look.IMMERSIVE || ArtworkDisplayPref.fullCoverArtwork || ArtworkDisplayPref.adaptiveFullscreenMotion)
+            (LookPref.look != Look.IMMERSIVE || ArtworkDisplayPref.fullCoverArtwork)
 
     fun set(c: Context, value: Boolean) {
         val next = when {
@@ -481,7 +431,60 @@ object MusicVideoPref {
     fun set(c: Context, value: Boolean) {
         on = value
         prefs(c).edit().putBoolean(KEY, value).apply()
-        if (!value) com.music.spotui.video.MusicVideoController.setOn(false)
+        if (!value) {
+            com.music.spotui.video.MusicVideoController.setOn(false)
+            VideoQueuePref.setEnabled(c, false)
+        }
+    }
+}
+
+/**
+ * Music-Video-Only Queue Mode: plays verified official music videos automatically across the queue
+ * and playlists using a single gapless Media3 ExoPlayer instance.
+ */
+object VideoQueuePref {
+    private const val KEY_ENABLED = "music_video_queue_only"
+    private const val KEY_FALLBACK = "music_video_fallback_mode"
+    private const val KEY_WIFI_ONLY = "music_video_wifi_only"
+
+    var enabled by androidx.compose.runtime.mutableStateOf(
+        runCatching { prefs(com.music.spotui.di.Graph.app).getBoolean(KEY_ENABLED, false) }.getOrDefault(false),
+    )
+        private set
+
+    var fallbackMode by androidx.compose.runtime.mutableStateOf(
+        runCatching {
+            com.music.spotui.video.MusicVideoFallbackMode.fromKey(
+                prefs(com.music.spotui.di.Graph.app).getString(KEY_FALLBACK, null),
+            )
+        }.getOrDefault(com.music.spotui.video.MusicVideoFallbackMode.SKIP_TO_NEXT),
+    )
+        private set
+
+    var wifiOnly by androidx.compose.runtime.mutableStateOf(
+        runCatching { prefs(com.music.spotui.di.Graph.app).getBoolean(KEY_WIFI_ONLY, false) }.getOrDefault(false),
+    )
+        private set
+
+    fun setEnabled(c: Context, value: Boolean) {
+        enabled = value
+        prefs(c).edit().putBoolean(KEY_ENABLED, value).apply()
+        if (value && !MusicVideoPref.on) {
+            MusicVideoPref.set(c, true)
+        }
+        if (!value) {
+            com.music.spotui.video.ReveraMusicVideoController.onQueueModeDisabled()
+        }
+    }
+
+    fun setFallbackMode(c: Context, mode: com.music.spotui.video.MusicVideoFallbackMode) {
+        fallbackMode = mode
+        prefs(c).edit().putString(KEY_FALLBACK, mode.key).apply()
+    }
+
+    fun setWifiOnly(c: Context, value: Boolean) {
+        wifiOnly = value
+        prefs(c).edit().putBoolean(KEY_WIFI_ONLY, value).apply()
     }
 }
 

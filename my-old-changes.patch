@@ -1,0 +1,433 @@
+diff --git a/base/app/src/main/java/com/music/spotui/data/preferences/SettingsPref.kt b/base/app/src/main/java/com/music/spotui/data/preferences/SettingsPref.kt
+index da2888d..b54f90a 100644
+--- a/base/app/src/main/java/com/music/spotui/data/preferences/SettingsPref.kt
++++ b/base/app/src/main/java/com/music/spotui/data/preferences/SettingsPref.kt
+@@ -294,10 +294,38 @@ object AppleArtworkPref {
+ }
+ 
+ /**
+- * Unified artwork & motion style for Now Playing and Album views.
+- * Cleanly separates Square-style motion effects from full-cover artwork geometry so users can
+- * pick a clear visual mode from a single menu instead of juggling overlapping toggles.
++ * The player's artwork behaviour as independent switches. Priority at play time:
++ * animated artwork (full-screen, or square in the sleeve) > Spotify Canvas > regular cover.
+  */
++data class ArtworkStyle(
++    /** Edge-to-edge cover layout instead of the framed sleeve. */
++    val fullCoverArtwork: Boolean,
++    /** Apple Music 1:1 animated cover (in the framed sleeve). */
++    val squareMotionEnabled: Boolean,
++    /** Apple Music tall animated cover (full-screen layout). */
++    val tallMotionEnabled: Boolean,
++    /** Spotify Canvas as the fallback when there is no Apple Music motion. */
++    val canvasEnabled: Boolean,
++    /**
++     * With [fullCoverArtwork]: the full-screen layout is used only while full-screen motion or a
++     * Canvas plays; otherwise the player shows the framed regular square cover (Apple Music style).
++     */
++    val adaptiveLayout: Boolean,
++) {
++    private val preset: ArtworkDisplayMode? get() = ArtworkDisplayMode.entries.firstOrNull { it.style == this }
++
++    val title: String get() = preset?.title ?: "Custom"
++
++    val summary: String
++        get() = preset?.summary ?: buildList {
++            if (fullCoverArtwork && tallMotionEnabled) add("Full-screen animated artwork")
++            if (squareMotionEnabled) add("Square animated artwork")
++            if (canvasEnabled) add("Canvas")
++            add(if (fullCoverArtwork && !adaptiveLayout) "Full cover" else "Regular square cover")
++        }.joinToString(" > ")
++}
++
++/** Presets for [ArtworkStyle]; the switches in settings can be combined freely. */
+ enum class ArtworkDisplayMode(
+     val id: String,
+     val title: String,
+@@ -305,11 +333,23 @@ enum class ArtworkDisplayMode(
+     val fullCoverArtwork: Boolean,
+     val squareMotionEnabled: Boolean,
+     val tallMotionEnabled: Boolean,
++    val canvasEnabled: Boolean = true,
++    val adaptiveLayout: Boolean = false,
+ ) {
++    APPLE_MUSIC_STYLE(
++        id = "apple_music_style",
++        title = "Apple Music Style",
++        summary = "Full-screen animated artwork > Canvas > Regular square cover",
++        fullCoverArtwork = true,
++        squareMotionEnabled = true,
++        tallMotionEnabled = true,
++        canvasEnabled = true,
++        adaptiveLayout = true,
++    ),
+     SQUARE_MOTION(
+         id = "square_motion",
+         title = "Square Motion",
+-        summary = "Framed sleeve with animated 1:1 square artwork, Spotify Canvas support, and blurred album backdrop",
++        summary = "Square animated artwork > Canvas > Regular square cover",
+         fullCoverArtwork = false,
+         squareMotionEnabled = true,
+         tallMotionEnabled = false,
+@@ -317,7 +357,7 @@ enum class ArtworkDisplayMode(
+     FULL_COVER_MOTION(
+         id = "full_cover_motion",
+         title = "Full-Screen Motion",
+-        summary = "Edge-to-edge full-cover artwork with animated motion covers and Spotify Canvas support",
++        summary = "Full-screen animated artwork > Canvas > Full cover",
+         fullCoverArtwork = true,
+         squareMotionEnabled = true,
+         tallMotionEnabled = true,
+@@ -339,6 +379,9 @@ enum class ArtworkDisplayMode(
+         tallMotionEnabled = false,
+     );
+ 
++    val style: ArtworkStyle
++        get() = ArtworkStyle(fullCoverArtwork, squareMotionEnabled, tallMotionEnabled, canvasEnabled, adaptiveLayout)
++
+     companion object {
+         fun fromId(id: String?): ArtworkDisplayMode? = entries.firstOrNull { it.id == id }
+     }
+@@ -346,10 +389,30 @@ enum class ArtworkDisplayMode(
+ 
+ object ArtworkDisplayPref {
+     private const val KEY = "artwork_display_mode_v1"
++    private const val K_FULL = "artwork_full_cover_v2"
++    private const val K_SQUARE = "artwork_square_motion_v2"
++    private const val K_TALL = "artwork_tall_motion_v2"
++    private const val K_CANVAS = "artwork_canvas_v2"
++    private const val K_ADAPTIVE = "artwork_adaptive_layout_v2"
+     private val store get() = prefs(com.music.spotui.di.Graph.app)
+ 
+-    private fun resolveInitial(): ArtworkDisplayMode {
+-        ArtworkDisplayMode.fromId(store.getString(KEY, null))?.let { return it }
++    private fun resolveInitial(): ArtworkStyle {
++        if (store.contains(K_FULL)) {
++            return ArtworkStyle(
++                fullCoverArtwork = store.getBoolean(K_FULL, true),
++                squareMotionEnabled = store.getBoolean(K_SQUARE, true),
++                tallMotionEnabled = store.getBoolean(K_TALL, true),
++                canvasEnabled = store.getBoolean(K_CANVAS, true),
++                adaptiveLayout = store.getBoolean(K_ADAPTIVE, true),
++            )
++        }
++        // Earlier versions stored a single mode: keep that exact behaviour.
++        ArtworkDisplayMode.fromId(store.getString(KEY, null))?.let { return it.style }
++        val hasLegacy = store.contains("immersive_player_cover_fullscreen_v2") ||
++            store.contains("fullscreen_motion_covers_enabled") ||
++            store.contains("prefer_square_motion_before_canvas")
++        // Fresh install: Apple Music Style.
++        if (!hasLegacy) return ArtworkDisplayMode.APPLE_MUSIC_STYLE.style
+         val legacyFullCover = store.getBoolean("immersive_player_cover_fullscreen_v2", true)
+         val legacyFullMotion = store.getBoolean("fullscreen_motion_covers_enabled", true)
+         val legacySquare = store.getBoolean("prefer_square_motion_before_canvas", true)
+@@ -358,7 +421,7 @@ object ArtworkDisplayPref {
+             legacyFullCover -> ArtworkDisplayMode.FULL_COVER_STILL
+             legacySquare -> ArtworkDisplayMode.SQUARE_MOTION
+             else -> ArtworkDisplayMode.FRAMED_CLASSIC
+-        }
++        }.style
+     }
+ 
+     var mode by androidx.compose.runtime.mutableStateOf(resolveInitial())
+@@ -373,11 +436,27 @@ object ArtworkDisplayPref {
+     /** Whether tall full-bleed motion artwork is allowed in full-cover modes. */
+     val tallMotionEnabled: Boolean get() = mode.tallMotionEnabled
+ 
+-    fun set(c: Context, value: ArtworkDisplayMode) {
++    /** Whether Spotify Canvas may be used. */
++    val canvasEnabled: Boolean get() = mode.canvasEnabled
++
++    /** Whether the full-screen layout only shows while motion or a Canvas plays. */
++    val adaptiveLayout: Boolean get() = mode.adaptiveLayout
++
++    fun set(c: Context, value: ArtworkStyle) {
+         mode = value
+-        prefs(c).edit().putString(KEY, value.id).apply()
++        prefs(c).edit()
++            .putBoolean(K_FULL, value.fullCoverArtwork)
++            .putBoolean(K_SQUARE, value.squareMotionEnabled)
++            .putBoolean(K_TALL, value.tallMotionEnabled)
++            .putBoolean(K_CANVAS, value.canvasEnabled)
++            .putBoolean(K_ADAPTIVE, value.adaptiveLayout)
++            .apply()
+         ImmersivePlayerCoverPref.syncFromMode(c, value.fullCoverArtwork)
+     }
++
++    fun set(c: Context, preset: ArtworkDisplayMode) = set(c, preset.style)
++
++    fun update(c: Context, change: (ArtworkStyle) -> ArtworkStyle) = set(c, change(mode))
+ }
+ 
+ /**
+@@ -392,13 +471,7 @@ object FullscreenMotionCoverPref {
+             (LookPref.look != Look.IMMERSIVE || ArtworkDisplayPref.fullCoverArtwork)
+ 
+     fun set(c: Context, value: Boolean) {
+-        val next = when {
+-            value && ArtworkDisplayPref.fullCoverArtwork -> ArtworkDisplayMode.FULL_COVER_MOTION
+-            value -> ArtworkDisplayMode.SQUARE_MOTION
+-            ArtworkDisplayPref.fullCoverArtwork -> ArtworkDisplayMode.FULL_COVER_STILL
+-            else -> ArtworkDisplayMode.FRAMED_CLASSIC
+-        }
+-        ArtworkDisplayPref.set(c, next)
++        ArtworkDisplayPref.update(c) { it.copy(tallMotionEnabled = value) }
+     }
+ }
+ 
+@@ -409,13 +482,7 @@ object SquareMotionBeforeCanvasPref {
+     val on: Boolean get() = ArtworkDisplayPref.squareMotionEnabled
+ 
+     fun set(c: Context, value: Boolean) {
+-        val next = when {
+-            value && ArtworkDisplayPref.fullCoverArtwork -> ArtworkDisplayMode.FULL_COVER_MOTION
+-            value -> ArtworkDisplayMode.SQUARE_MOTION
+-            ArtworkDisplayPref.fullCoverArtwork -> ArtworkDisplayMode.FULL_COVER_STILL
+-            else -> ArtworkDisplayMode.FRAMED_CLASSIC
+-        }
+-        ArtworkDisplayPref.set(c, next)
++        ArtworkDisplayPref.update(c) { it.copy(squareMotionEnabled = value) }
+     }
+ }
+ 
+@@ -885,13 +952,7 @@ object ImmersivePlayerCoverPref {
+     fun previewSize(value: Float) { size = value.coerceIn(0f, 1f) }
+     fun saveSize(c: Context) { prefs(c).edit().putFloat(SIZE, size).apply() }
+     fun setFullScreen(c: Context, value: Boolean) {
+-        val next = when {
+-            value && ArtworkDisplayPref.squareMotionEnabled -> ArtworkDisplayMode.FULL_COVER_MOTION
+-            value -> ArtworkDisplayMode.FULL_COVER_STILL
+-            ArtworkDisplayPref.squareMotionEnabled -> ArtworkDisplayMode.SQUARE_MOTION
+-            else -> ArtworkDisplayMode.FRAMED_CLASSIC
+-        }
+-        ArtworkDisplayPref.set(c, next)
++        ArtworkDisplayPref.update(c) { it.copy(fullCoverArtwork = value) }
+     }
+ }
+ 
+diff --git a/base/app/src/main/java/com/music/spotui/ui/immersive/pages/ImmersiveSettingsScreen.kt b/base/app/src/main/java/com/music/spotui/ui/immersive/pages/ImmersiveSettingsScreen.kt
+index c076a9f..30b4255 100644
+--- a/base/app/src/main/java/com/music/spotui/ui/immersive/pages/ImmersiveSettingsScreen.kt
++++ b/base/app/src/main/java/com/music/spotui/ui/immersive/pages/ImmersiveSettingsScreen.kt
+@@ -1473,7 +1473,7 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
+                         )
+                         com.music.spotui.ui.immersive.sheets.ImmersiveSheetDivider()
+                         com.music.spotui.data.preferences.ArtworkDisplayMode.entries.forEach { option ->
+-                            val isSelected = option == activeMode
++                            val isSelected = option.style == activeMode
+                             com.music.spotui.ui.immersive.sheets.ImmersiveSheetOption(
+                                 label = option.title,
+                                 detail = option.summary,
+@@ -1489,7 +1489,51 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
+                     }
+                 }
+             }
+-            if (look == com.music.spotui.data.preferences.Look.IMMERSIVE && !com.music.spotui.data.preferences.ArtworkDisplayPref.fullCoverArtwork) {
++            row {
++                com.music.spotui.ui.immersive.pages.ImmersiveSwitchRow(
++                    "Full-screen layout",
++                    checked = com.music.spotui.data.preferences.ArtworkDisplayPref.fullCoverArtwork,
++                    onChecked = { v -> com.music.spotui.data.preferences.ArtworkDisplayPref.update(ctx) { it.copy(fullCoverArtwork = v) } },
++                    detail = "Edge-to-edge cover instead of the framed sleeve.",
++                )
++            }
++            row {
++                com.music.spotui.ui.immersive.pages.ImmersiveSwitchRow(
++                    "Full-screen animated artwork",
++                    checked = com.music.spotui.data.preferences.ArtworkDisplayPref.tallMotionEnabled,
++                    onChecked = { v -> com.music.spotui.data.preferences.ArtworkDisplayPref.update(ctx) { it.copy(tallMotionEnabled = v) } },
++                    detail = "Apple Music's tall animated cover, in the full-screen layout.",
++                    enabled = com.music.spotui.data.preferences.ArtworkDisplayPref.fullCoverArtwork,
++                )
++            }
++            row {
++                com.music.spotui.ui.immersive.pages.ImmersiveSwitchRow(
++                    "Square animated artwork",
++                    checked = com.music.spotui.data.preferences.ArtworkDisplayPref.squareMotionEnabled,
++                    onChecked = { v -> com.music.spotui.data.preferences.ArtworkDisplayPref.update(ctx) { it.copy(squareMotionEnabled = v) } },
++                    detail = "Apple Music's 1:1 animated cover, in the framed sleeve.",
++                )
++            }
++            row {
++                com.music.spotui.ui.immersive.pages.ImmersiveSwitchRow(
++                    "Spotify Canvas",
++                    checked = com.music.spotui.data.preferences.ArtworkDisplayPref.canvasEnabled,
++                    onChecked = { v -> com.music.spotui.data.preferences.ArtworkDisplayPref.update(ctx) { it.copy(canvasEnabled = v) } },
++                    detail = "Used when there is no animated Apple Music artwork.",
++                )
++            }
++            row {
++                com.music.spotui.ui.immersive.pages.ImmersiveSwitchRow(
++                    "Regular square when nothing animates",
++                    checked = com.music.spotui.data.preferences.ArtworkDisplayPref.adaptiveLayout,
++                    onChecked = { v -> com.music.spotui.data.preferences.ArtworkDisplayPref.update(ctx) { it.copy(adaptiveLayout = v) } },
++                    detail = "Full-screen only while animated artwork or Canvas plays; otherwise the regular square cover.",
++                    enabled = com.music.spotui.data.preferences.ArtworkDisplayPref.fullCoverArtwork,
++                )
++            }
++            if (look == com.music.spotui.data.preferences.Look.IMMERSIVE &&
++                (!com.music.spotui.data.preferences.ArtworkDisplayPref.fullCoverArtwork || com.music.spotui.data.preferences.ArtworkDisplayPref.adaptiveLayout)
++            ) {
+                 row {
+                     androidx.compose.foundation.layout.Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                         val coverSize = com.music.spotui.data.preferences.ImmersivePlayerCoverPref.size
+diff --git a/base/app/src/main/java/com/music/spotui/ui/immersive/player/ImmersivePlayer.kt b/base/app/src/main/java/com/music/spotui/ui/immersive/player/ImmersivePlayer.kt
+index d7c28b3..32e0ddb 100644
+--- a/base/app/src/main/java/com/music/spotui/ui/immersive/player/ImmersivePlayer.kt
++++ b/base/app/src/main/java/com/music/spotui/ui/immersive/player/ImmersivePlayer.kt
+@@ -699,7 +699,7 @@ fun ImmersivePlayer(
+     // backdrop and the sleeve returns as the header's thumbnail, rather than a still clip showing
+     // around the panel; closing the panel opens the cover into the clip again.
+     val albumName = state.album.ifBlank { state.song?.album.orEmpty() }
+-    val (canvasUrl, resolvedSquareMotion) = rememberImmersiveVisuals(
++    val (canvasUrl, resolvedSquareMotion, visualsPending) = rememberImmersiveVisuals(
+         state = state,
+         albumName = albumName,
+         allowSquareWhenFullscreen = panel != Panel.NONE,
+@@ -771,7 +771,10 @@ fun ImmersivePlayer(
+         // Interpolate the expanded cover; every size collapses to the same queue/lyrics thumbnail.
+         val coverSize = com.music.spotui.data.preferences.PlayerCoverSizing.expansion(
+             com.music.spotui.data.preferences.ImmersivePlayerCoverPref.size,
+-            com.music.spotui.data.preferences.ImmersivePlayerCoverPref.fullScreen, window.large,
++            // Apple Music style: full screen only while motion or a Canvas plays, else the framed sleeve.
++            com.music.spotui.data.preferences.ImmersivePlayerCoverPref.fullScreen &&
++                (!com.music.spotui.data.preferences.ArtworkDisplayPref.adaptiveLayout || canvasUrl != null || visualsPending),
++            window.large,
+         )
+         val heroMode = coverSize > 0f
+         val albumBlurBackdrop = landscape || !heroMode
+@@ -1896,7 +1899,7 @@ private fun rememberImmersiveVisuals(
+     state: ImmersivePlayerState,
+     albumName: String,
+     allowSquareWhenFullscreen: Boolean,
+-): Pair<String?, String?> {
++): ImmersiveVisuals {
+     val context = LocalContext.current
+     val vm: com.music.spotui.ui.viewmodel.PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+     val energy by app.myspoti.power.EnergySettings.state.collectAsStateWithLifecycle()
+@@ -1914,9 +1917,10 @@ private fun rememberImmersiveVisuals(
+     val networkAllowed = energy.policy.allowCanvas && !com.music.spotui.data.DataSaver.active &&
+         !(com.music.spotui.data.DataSaver.metered && com.music.spotui.data.preferences.isCanvasWifiOnly(context))
+     val allowed = networkAllowed || (energy.policy.allowCanvas && hasOfflineVisual)
+-    LaunchedEffect(trackId, networkAllowed, offlineCanvas, state.buffering) {
++    val canvasEnabled = com.music.spotui.data.preferences.ArtworkDisplayPref.canvasEnabled
++    LaunchedEffect(trackId, networkAllowed, offlineCanvas, state.buffering, canvasEnabled) {
+         if (offlineCanvas == null) {
+-            vm.loadCanvas(if (networkAllowed) trackId else "", allowFetch = !state.buffering)
++            vm.loadCanvas(if (networkAllowed && canvasEnabled) trackId else "", allowFetch = !state.buffering)
+         }
+     }
+     val canvas = vm.canvasState.value
+@@ -1931,14 +1935,18 @@ private fun rememberImmersiveVisuals(
+     } else {
+         com.music.spotui.ui.components.rememberMotionCover(albumName, state.artist, tallAllowed && networkAllowed)
+     }
+-    val squareAllowed = show && appleEnabled && artworkMode.squareMotionEnabled && (!tallAllowed || allowSquareWhenFullscreen)
++    // Adaptive layout: once full-screen motion is known to be missing, the framed square sleeve is
++    // shown, so its animated square cover may play there.
++    val tallMissing = tallAllowed && tallApple.done && tallApple.url == null
++    val squareAllowed = show && appleEnabled && artworkMode.squareMotionEnabled &&
++        (!tallAllowed || allowSquareWhenFullscreen || (artworkMode.adaptiveLayout && tallMissing))
+     val squareApple = if (squareAllowed && offlineSquare != null) {
+         com.music.spotui.ui.components.AppleLookup(true, offlineSquare)
+     } else {
+         com.music.spotui.ui.components.rememberSquareMotionCover(albumName, state.artist, squareAllowed && networkAllowed)
+     }
+     val preferSquareBeforeCanvas = !tallAllowed && artworkMode.squareMotionEnabled && appleEnabled
+-    val spotifyCanvas = offlineCanvas ?: (if (canvas.trackId == trackId) canvas.url else known)
++    val spotifyCanvas = if (!canvasEnabled) null else offlineCanvas ?: (if (canvas.trackId == trackId) canvas.url else known)
+     val resolvedCanvas = com.music.spotui.ui.components.resolvePlayerCanvasUrl(
+         show = show,
+         tallAllowed = tallAllowed,
+@@ -1949,9 +1957,24 @@ private fun rememberImmersiveVisuals(
+         squareUrl = squareApple.url,
+         spotifyCanvas = spotifyCanvas,
+     )
+-    return resolvedCanvas to (if (squareAllowed) squareApple.url else null)
++    // Still looking for motion or a Canvas: the adaptive full-screen layout waits instead of flashing the sleeve.
++    var canvasLookedUp by remember(trackId) { mutableStateOf(known != null || offlineCanvas != null) }
++    LaunchedEffect(trackId, canvasEnabled, networkAllowed) {
++        if (canvasLookedUp || !canvasEnabled || !networkAllowed || trackId.isBlank()) return@LaunchedEffect
++        // The lookup has no "done, nothing found" signal: wait for it to be cached, but only briefly.
++        kotlinx.coroutines.withTimeoutOrNull(2500) {
++            while (com.music.spotui.di.Graph.api.knownCanvas(trackId) == null) kotlinx.coroutines.delay(100)
++        }
++        canvasLookedUp = true
++    }
++    val canvasPending = canvasEnabled && show && networkAllowed && !canvasLookedUp
++    val layoutPending = (tallAllowed && !tallApple.done) || canvasPending
++    return ImmersiveVisuals(resolvedCanvas, if (squareAllowed) squareApple.url else null, layoutPending)
+ }
+ 
++/** [canvas] full-screen clip, [squareMotion] 1:1 clip for the sleeve, [layoutPending] while either is still being looked up. */
++private data class ImmersiveVisuals(val canvas: String?, val squareMotion: String?, val layoutPending: Boolean)
++
+ @OptIn(ExperimentalGlideComposeApi::class)
+ @Composable
+ private fun PlayerBackdrop(
+diff --git a/base/app/src/main/java/com/music/spotui/ui/screens/PlayerScreen.kt b/base/app/src/main/java/com/music/spotui/ui/screens/PlayerScreen.kt
+index 9ce980c..3e46614 100644
+--- a/base/app/src/main/java/com/music/spotui/ui/screens/PlayerScreen.kt
++++ b/base/app/src/main/java/com/music/spotui/ui/screens/PlayerScreen.kt
+@@ -354,7 +354,8 @@ fun PlayerScreen(navController: NavController) {
+     val preferSquareBeforeCanvas = !effectiveFullscreen &&
+         artworkMode.squareMotionEnabled &&
+         appleEnabled
+-    val spotifyCanvas = localCanvas ?: if (canvas.trackId == displayedTrackId) canvas.url else knownCanvas
++    val spotifyCanvas = if (!artworkMode.canvasEnabled) null
++        else localCanvas ?: if (canvas.trackId == displayedTrackId) canvas.url else knownCanvas
+     val canvasUrl = com.music.spotui.ui.components.resolvePlayerCanvasUrl(
+         show = canvasAllowed && displayedTrackId.isNotBlank() && !adPlaying,
+         tallAllowed = motionCoverAllowed,
+diff --git a/base/app/src/main/java/com/music/spotui/ui/screens/SettingsScreen.kt b/base/app/src/main/java/com/music/spotui/ui/screens/SettingsScreen.kt
+index 3b95c05..9647de4 100644
+--- a/base/app/src/main/java/com/music/spotui/ui/screens/SettingsScreen.kt
++++ b/base/app/src/main/java/com/music/spotui/ui/screens/SettingsScreen.kt
+@@ -574,7 +574,7 @@ fun SettingsScreen(navController: NavController) {
+                         containerColor = tone(0xFF282828),
+                     ) {
+                         com.music.spotui.data.preferences.ArtworkDisplayMode.entries.forEach { option ->
+-                            val isSelected = option == activeMode
++                            val isSelected = option.style == activeMode
+                             androidx.compose.material3.DropdownMenuItem(
+                                 text = {
+                                     androidx.compose.foundation.layout.Column {
+@@ -601,6 +601,38 @@ fun SettingsScreen(navController: NavController) {
+                     }
+                 }
+             }
++            OptionRow(
++                label = "Full-screen layout",
++                detail = "Edge-to-edge cover instead of the framed sleeve.",
++                checked = com.music.spotui.data.preferences.ArtworkDisplayPref.fullCoverArtwork,
++                onChecked = { v -> com.music.spotui.data.preferences.ArtworkDisplayPref.update(ctx) { it.copy(fullCoverArtwork = v) } },
++            )
++            OptionRow(
++                label = "Full-screen animated artwork",
++                detail = "Apple Music's tall animated cover, in the full-screen layout.",
++                checked = com.music.spotui.data.preferences.ArtworkDisplayPref.tallMotionEnabled,
++                enabled = com.music.spotui.data.preferences.ArtworkDisplayPref.fullCoverArtwork,
++                onChecked = { v -> com.music.spotui.data.preferences.ArtworkDisplayPref.update(ctx) { it.copy(tallMotionEnabled = v) } },
++            )
++            OptionRow(
++                label = "Square animated artwork",
++                detail = "Apple Music's 1:1 animated cover, in the framed sleeve.",
++                checked = com.music.spotui.data.preferences.ArtworkDisplayPref.squareMotionEnabled,
++                onChecked = { v -> com.music.spotui.data.preferences.ArtworkDisplayPref.update(ctx) { it.copy(squareMotionEnabled = v) } },
++            )
++            OptionRow(
++                label = "Spotify Canvas",
++                detail = "Used when there is no animated Apple Music artwork.",
++                checked = com.music.spotui.data.preferences.ArtworkDisplayPref.canvasEnabled,
++                onChecked = { v -> com.music.spotui.data.preferences.ArtworkDisplayPref.update(ctx) { it.copy(canvasEnabled = v) } },
++            )
++            OptionRow(
++                label = "Regular square when nothing animates",
++                detail = "Full-screen only while animated artwork or Canvas plays; otherwise the regular square cover.",
++                checked = com.music.spotui.data.preferences.ArtworkDisplayPref.adaptiveLayout,
++                enabled = com.music.spotui.data.preferences.ArtworkDisplayPref.fullCoverArtwork,
++                onChecked = { v -> com.music.spotui.data.preferences.ArtworkDisplayPref.update(ctx) { it.copy(adaptiveLayout = v) } },
++            )
+             OptionRow(
+                 label = stringResource(R.string.settings_music_video_title),
+                 detail = stringResource(R.string.settings_music_video_detail),

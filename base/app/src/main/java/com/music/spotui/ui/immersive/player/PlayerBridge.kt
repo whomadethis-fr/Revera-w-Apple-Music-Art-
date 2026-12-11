@@ -150,7 +150,7 @@ fun rememberImmersivePlayer(navController: NavController): ImmersivePlayerBridge
             while (true) {
                 val d = SongPlayer.getDuration()
                 if (d != duration) duration = d
-                delay(if (d > 0L) 1_500L else 300L)
+                delay(if (d > 0L) 10_000L else 300L)
             }
         }
     }

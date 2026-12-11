@@ -54,14 +54,16 @@ object CanvasPlayer {
      * keeping anything in memory: the next song's Canvas, so it starts from storage when that
      * song comes (the player still loads it then, but from the phone, not the network).
      */
-    suspend fun warm(context: android.content.Context, url: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        if (url.startsWith("file:")) return@withContext
-        runCatching {
-            val source = androidx.media3.datasource.cache.CacheDataSource.Factory()
-                .setCache(SongPlayer.mediaCache(context.applicationContext))
-                .setUpstreamDataSourceFactory(androidx.media3.datasource.DefaultHttpDataSource.Factory())
-                .createDataSource()
-            androidx.media3.datasource.cache.CacheWriter(source, androidx.media3.datasource.DataSpec(android.net.Uri.parse(url)), null, null).cache()
+    suspend fun warm(context: android.content.Context, url: String) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (url.startsWith("file:")) return@withContext
+            runCatching {
+                val source = androidx.media3.datasource.cache.CacheDataSource.Factory()
+                    .setCache(SongPlayer.mediaCache(context.applicationContext))
+                    .setUpstreamDataSourceFactory(androidx.media3.datasource.DefaultHttpDataSource.Factory())
+                    .createDataSource()
+                androidx.media3.datasource.cache.CacheWriter(source, androidx.media3.datasource.DataSpec(android.net.Uri.parse(url)), null, null).cache()
+            }
         }
     }
 

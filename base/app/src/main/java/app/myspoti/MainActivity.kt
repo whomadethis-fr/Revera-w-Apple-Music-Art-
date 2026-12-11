@@ -225,6 +225,13 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(compose, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
+        compose.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                compose.viewTreeObserver.removeOnPreDrawListener(this)
+                com.music.spotui.di.PerfTrace.markFirstFrame()
+                return true
+            }
+        })
         // Haptics (buttons, likes, the debug icon) go through this window.
         com.music.spotui.di.Haptics.attach(compose)
         // Debug builds: `am start ... --ez showPlayer true` shows the Web Player page full screen.

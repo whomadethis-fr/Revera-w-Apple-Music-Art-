@@ -428,6 +428,7 @@ fun PlayerScreen(navController: NavController) {
     var mediaReady by remember { mutableStateOf(false) }
     LaunchedEffect(settled) { if (settled) mediaReady = true }
     val showVideo = videoOn && !showLyrics && !mv.fullscreen.value && mediaReady
+    val keepVideoMounted = videoOn && !mv.fullscreen.value && mediaReady && (showVideo || showLyrics)
     // Buffer the clip as soon as it is known for the track on screen.
     LaunchedEffect(mv.state.value, remote, audioBuffering, displayedTrackId) { if (videoReady && !audioBuffering) mv.warm() }
     // Pulled down from the top, the player closes, like the back button (issue #4).
@@ -571,6 +572,7 @@ fun PlayerScreen(navController: NavController) {
                     videoOn = videoOn,
                     canvasOn = canvasOn,
                     showVideo = showVideo,
+                    keepVideoMounted = keepVideoMounted,
                     videoReady = videoReady,
                     pillAboveTitle = pillAboveTitle,
                     mv = mv,
@@ -654,6 +656,7 @@ fun PlayerScreen(navController: NavController) {
                 videoOn = videoOn,
                 canvasOn = canvasOn,
                 showVideo = showVideo,
+                keepVideoMounted = keepVideoMounted,
                 videoReady = videoReady,
                 pillAboveTitle = pillAboveTitle,
                 mv = mv,
@@ -792,6 +795,7 @@ private fun ClassicPlayerMediaArea(
     videoOn: Boolean,
     canvasOn: Boolean,
     showVideo: Boolean,
+    keepVideoMounted: Boolean,
     videoReady: Boolean,
     pillAboveTitle: Boolean,
     mv: com.music.spotui.video.MusicVideoController,
@@ -851,17 +855,19 @@ private fun ClassicPlayerMediaArea(
                     }
                 },
         ) {
-            if (showVideo) {
+            if (keepVideoMounted) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = if (showVideo) Modifier.fillMaxSize()
+                    else Modifier.size(1.dp).graphicsLayer { alpha = 0f },
                 ) {
                     Box {
                         com.music.spotui.ui.components.VideoSurface(onTap = { mv.fullscreen.value = true })
-                        if (!immersive) com.music.spotui.ui.components.VideoFullscreenButton(Modifier.align(Alignment.BottomEnd))
+                        if (!immersive && showVideo) com.music.spotui.ui.components.VideoFullscreenButton(Modifier.align(Alignment.BottomEnd))
                     }
                 }
-            } else androidx.compose.runtime.key("artwork") {
+            }
+            if (!showVideo) androidx.compose.runtime.key("artwork") {
                 LaunchedEffect(songId) {
                     if (artworkPagerState.currentPage != 1) {
                         onArtworkSwiped(false)

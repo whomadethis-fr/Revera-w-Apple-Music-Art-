@@ -55,21 +55,23 @@ class NowPlayingWidget : AppWidgetProvider() {
             if (next == shown) return
             shown = next
             val app = context.applicationContext
-            val manager = AppWidgetManager.getInstance(app)
-            val ids = manager.getAppWidgetIds(ComponentName(app, NowPlayingWidget::class.java))
-            if (ids.isEmpty()) return
-            render(app, manager, ids)
-            if (coverUrl != null && coverUrl != this.coverUrl) io.launch {
-                val bmp = runCatching {
-                    http.newCall(Request.Builder().url(coverUrl).build()).execute().use { r ->
-                        BitmapFactory.decodeStream(r.body.byteStream())?.let { Bitmap.createScaledBitmap(it, 160, 160, true) }
-                    }
-                }.getOrNull() ?: return@launch
-                // A later track may have replaced it meanwhile.
-                if (shown.coverUrl != coverUrl) return@launch
-                cover = bmp
-                this@Companion.coverUrl = coverUrl
+            io.launch {
+                val manager = AppWidgetManager.getInstance(app)
+                val ids = manager.getAppWidgetIds(ComponentName(app, NowPlayingWidget::class.java))
+                if (ids.isEmpty()) return@launch
                 render(app, manager, ids)
+                if (coverUrl != null && coverUrl != this@Companion.coverUrl) {
+                    val bmp = runCatching {
+                        http.newCall(Request.Builder().url(coverUrl).build()).execute().use { r ->
+                            BitmapFactory.decodeStream(r.body.byteStream())?.let { Bitmap.createScaledBitmap(it, 160, 160, true) }
+                        }
+                    }.getOrNull() ?: return@launch
+                    // A later track may have replaced it meanwhile.
+                    if (shown.coverUrl != coverUrl) return@launch
+                    cover = bmp
+                    this@Companion.coverUrl = coverUrl
+                    render(app, manager, ids)
+                }
             }
         }
 

@@ -5,6 +5,7 @@ import app.myspoti.api.account.AccountProviders
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.data.api.Api
 import com.music.spotui.ui.repository.AppRepository
+import kotlinx.coroutines.launch
 
 /** Manual replacement for Spotui's Hilt graph: app-wide singletons. */
 object Graph {
@@ -35,28 +36,30 @@ object Graph {
         // Supporter thank-yous (accent colour) before any screen draws.
         com.music.spotui.data.api.SupportReminder.init(application)
         com.music.spotui.data.api.BadgeClient.init(application)
-        com.music.spotui.data.offline.OfflineStore.init(application)
         com.music.spotui.data.offline.OfflineCollections.init(application)
+        com.music.spotui.data.offline.OfflineStore.init(application) {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                com.music.spotui.data.offline.OfflineDownloader.resumePending()
+                com.music.spotui.data.offline.PodcastDownloader.resumePending()
+            }
+        }
         SongPlayer.startLibraryOutbox(application)
-        com.music.spotui.data.offline.OfflineCollections.refreshAll(application)
         com.music.spotui.data.local.LocalPlaylists.init(application)
         com.music.spotui.data.local.LibraryOrder.init(application)
         runCatching { com.music.spotui.data.DataSaverGlide.install(application) }
-        com.music.spotui.data.offline.OfflineDownloader.resumePending()
-        // Episodes have their own queue and their own file: resumed the same way.
-        com.music.spotui.data.offline.PodcastDownloader.resumePending()
         // Installed extensions: each enabled one loads in its own sandbox, off the main thread.
         com.music.spotui.extensions.Extensions.init(application)
         // Live Radio: its own setting and favorites file (see com.music.spotui.radio).
         com.music.spotui.radio.RadioFeaturePref.init(application)
         com.music.spotui.data.preferences.LocalFilesPref.init(application)
-        // A watch linked before reaches this phone over the Wi-Fi too, while the app runs.
-        com.music.spotui.wear.WatchLan.startIfLinked(application)
-        com.music.spotui.radio.RadioFavoritesStore.init(application)
         // SponsorBlock for podcasts: idle until turned on in the settings.
         com.music.spotui.podcast.SponsorSkip.init()
-        // The pages of the artists opened most, loaded a little after the start so they open at once.
-        com.music.spotui.data.local.ArtistWarmer.scheduleAfterLaunch(application)
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            com.music.spotui.data.offline.OfflineCollections.refreshAll(application)
+            // A watch linked before reaches this phone over the Wi-Fi too, while the app runs.
+            com.music.spotui.wear.WatchLan.startIfLinked(application)
+            com.music.spotui.radio.RadioFavoritesStore.init(application)
+        }
     }
 
     val api: Api by lazy { Api(app) }

@@ -32,7 +32,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -85,9 +84,6 @@ fun LocalFilesScreen(navController: NavController) {
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { granted = LocalMusic.hasPermission(context) }
     LaunchedEffect(granted) { if (granted) tracks = LocalMusic.tracks(context, refresh = true) }
-    // The list and the play queue follow the chosen order.
-    val sort = com.music.spotui.data.local.LocalSortPref.sort
-    val ordered = remember(tracks, sort) { tracks?.let(sort::apply) }
 
     val np by SongPlayer.nowPlaying
     val playingLocal = LocalPlayer.active.value
@@ -138,7 +134,7 @@ fun LocalFilesScreen(navController: NavController) {
                             ) { Text(stringResource(R.string.local_folders_button), color = AppText, fontSize = 13.sp) }
                             Spacer(Modifier.weight(1f))
                             Icon(painterResource(R.drawable.ic_player_shuffle), stringResource(R.string.play_mode_item_shuffle_title), tint = AppText,
-                                modifier = Modifier.size(28.dp).pressable { ordered?.let { if (it.isNotEmpty()) LocalPlayer.play(it, it.indices.random(), shuffle = true) } })
+                                modifier = Modifier.size(28.dp).pressable { tracks?.let { if (it.isNotEmpty()) LocalPlayer.play(it, it.indices.random(), shuffle = true) } })
                             Spacer(Modifier.width(20.dp))
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -147,7 +143,7 @@ fun LocalFilesScreen(navController: NavController) {
                                         when {
                                             playingLocal && SongPlayer.isPlaying() -> SongPlayer.pause()
                                             playingLocal -> SongPlayer.play()
-                                            else -> ordered?.let { LocalPlayer.play(it, 0) }
+                                            else -> tracks?.let { LocalPlayer.play(it, 0) }
                                         }
                                     }
                                     .clip(CircleShape).background(com.music.spotui.ui.theme.AppAccent),
@@ -162,12 +158,7 @@ fun LocalFilesScreen(navController: NavController) {
                     com.music.spotui.ui.components.FindInListField(find, { find = it }, stringResource(R.string.local_files_find_hint),
                         Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 }
-                item(key = "sort") {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.End) {
-                        LocalSortMenu(AppMuted)
-                    }
-                }
-                val shown = ordered.orEmpty().filter { com.music.spotui.ui.components.matchesFind(find, it.title, it.artist, it.album) }
+                val shown = tracks.orEmpty().filter { com.music.spotui.ui.components.matchesFind(find, it.title, it.artist, it.album) }
                 if (shown.isEmpty() && find.isNotBlank()) item(key = "find-empty") {
                     com.music.spotui.ui.components.FindInListEmpty(stringResource(R.string.assisted_curation_search_empty_view_no_result_title, find.trim()))
                 }
@@ -176,7 +167,7 @@ fun LocalFilesScreen(navController: NavController) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         // The whole folder plays from this song, even when the list is filtered.
-                        modifier = Modifier.fillMaxWidth().pressable(0.97f) { ordered?.let { all -> LocalPlayer.play(all, all.indexOf(t).coerceAtLeast(0)) } }
+                        modifier = Modifier.fillMaxWidth().pressable(0.97f) { tracks?.let { all -> LocalPlayer.play(all, all.indexOf(t).coerceAtLeast(0)) } }
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                     ) {
                         GlideImage(
@@ -201,37 +192,6 @@ fun LocalFilesScreen(navController: NavController) {
                 .background(AppBackground.copy(alpha = 0.4f)).pressable { navController.navigateUp() },
         ) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.accessibility_navigate_back), tint = AppText)
-        }
-    }
-}
-
-/** "Sort: Title ▾": picks how Local Files is ordered, shared by the Classic and Immersive screens. */
-@Composable
-internal fun LocalSortMenu(color: Color, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    var open by remember { mutableStateOf(false) }
-    val current = com.music.spotui.data.local.LocalSortPref.sort
-    Box(modifier) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.clip(RoundedCornerShape(50)).pressable(0.96f) { open = true }.padding(horizontal = 8.dp, vertical = 6.dp),
-        ) {
-            Text(
-                stringResource(R.string.local_files_sort_label, stringResource(current.label)),
-                color = color, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-            )
-            Icon(Icons.Filled.ArrowDropDown, null, tint = color, modifier = Modifier.size(20.dp))
-        }
-        androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            com.music.spotui.data.local.LocalSort.entries.forEach { option ->
-                androidx.compose.material3.DropdownMenuItem(
-                    text = { Text(stringResource(option.label), fontWeight = if (option == current) FontWeight.Bold else FontWeight.Normal) },
-                    onClick = {
-                        com.music.spotui.data.local.LocalSortPref.set(context, option)
-                        open = false
-                    },
-                )
-            }
         }
     }
 }
