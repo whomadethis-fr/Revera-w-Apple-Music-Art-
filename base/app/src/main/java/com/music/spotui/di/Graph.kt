@@ -55,6 +55,8 @@ object Graph {
         com.music.spotui.radio.RadioFavoritesStore.init(application)
         // SponsorBlock for podcasts: idle until turned on in the settings.
         com.music.spotui.podcast.SponsorSkip.init()
+        // The pages of the artists opened most, loaded a little after the start so they open at once.
+        com.music.spotui.data.local.ArtistWarmer.scheduleAfterLaunch(application)
     }
 
     val api: Api by lazy { Api(app) }

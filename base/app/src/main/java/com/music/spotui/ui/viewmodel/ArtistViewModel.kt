@@ -48,6 +48,7 @@ class ArtistViewModel constructor(private val repository: AppRepository = Graph.
         val key = artistId.ifBlank { artistName }
         if (loadedOverview == key) return
         loadedOverview = key
+        com.music.spotui.data.local.ArtistAffinity.recordVisit(artistName, artistId)
         viewModelScope.launch(Dispatchers.IO) {
             repository.provideArtistOverview(artistName, artistId).collect { overview ->
                 _overview.value = overview
