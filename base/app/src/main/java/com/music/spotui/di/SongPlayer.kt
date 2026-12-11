@@ -2758,9 +2758,17 @@ object SongPlayer {
                 return@post
             }
             seekTo(targetMs)
-            if (resume) play(by = "music video")
+            if (!resume) return@post
+            // Play only once the seek has landed: sent together they raced, and the song restarted
+            // for a moment at the place the audio had been paused before the video began.
+            scope.launch {
+                kotlinx.coroutines.withTimeoutOrNull(VIDEO_HANDOFF_WAIT_MS) { seekJob?.join() }
+                main.post { play(by = "music video") }
+            }
         }
     }
+
+    private const val VIDEO_HANDOFF_WAIT_MS = 2_500L
 
     /** [send] false: the engine has paused already (the sleep timer's fade). */
     private fun pauseSilently(send: Boolean = true) {
@@ -3931,6 +3939,7 @@ object SongPlayer {
         kotlinx.coroutines.withTimeoutOrNull(DISCOVERY_WAIT_MS) { runCatching { MyspotiRuntime.spotify.raw.service("ConnectDiscoveryAPI", "startActiveDiscovery") } }
         runCatching { api.devices.refresh() }
         api.devices.devices.value.forEach { com.music.spotui.soloist.SoloistEngine.bindDeviceFromConnect(it.id, it.name) }
+        com.music.spotui.connect.DeviceNameCache.remember(api.devices.devices.value.filter { !it.local }.map { it.id to it.name })
         val list = api.devices.devices.value.map {
             val own = it.local || com.music.spotui.soloist.SoloistEngine.isOwnDevice(it.id, it.name)
             ConnectDevice(it.id, it.name, it.type, own, it.active)
