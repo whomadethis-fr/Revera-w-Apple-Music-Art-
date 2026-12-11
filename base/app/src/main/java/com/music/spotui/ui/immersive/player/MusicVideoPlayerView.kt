@@ -635,39 +635,3 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is ContextWrapper -> baseContext.findActivity()
     else -> null
 }
-
-
-/**
- * A small live picture of the playing music video, for the mini player and the queue. It attaches
- * a second view to the shared [com.music.spotui.video.ReveraVideoExo] player, so only one host at
- * a time (the stage, or this) should be composed. Draws nothing for the web fallback.
- */
-@OptIn(UnstableApi::class)
-@Composable
-fun MusicVideoThumb(modifier: Modifier = Modifier) {
-    val streams = ReveraMusicVideoController.resolvedStreams.value
-    if (!ReveraMusicVideoController.active.value || ReveraMusicVideoController.fullscreen.value ||
-        ReveraMusicVideoController.useMobileWebFallback.value || streams == null
-    ) return
-    val context = LocalContext.current
-    val exo = remember(streams) {
-        com.music.spotui.video.ReveraVideoExo.obtain(context, streams, ReveraMusicVideoController.currentPositionMs())
-    }
-    key(exo) {
-        AndroidView(
-            modifier = modifier.clip(RoundedCornerShape(8.dp)).background(Color.Black),
-            factory = { ctx ->
-                (LayoutInflater.from(ctx).inflate(R.layout.canvas_player_view, null) as PlayerView).apply {
-                    setBackgroundColor(AndroidColor.BLACK)
-                    setShutterBackgroundColor(AndroidColor.BLACK)
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    useController = false
-                    keepScreenOn = true
-                    player = exo
-                }
-            },
-            update = { pv -> if (pv.player !== exo) pv.player = exo },
-            onRelease = { pv -> pv.player = null },
-        )
-    }
-}

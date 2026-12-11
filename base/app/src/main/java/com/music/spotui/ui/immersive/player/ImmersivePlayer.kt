@@ -726,8 +726,8 @@ fun ImmersivePlayer(
         }
     }
     // The video keeps playing when the lyrics or queue open and when the player closes: the picture
-    // moves to a small thumbnail in the mini player (or the queue). Only the back button, the video
-    // button or a new track without a video bring the audio back.
+    // carries on without a picture (the mini player keeps the cover art). Only the video button or a
+    // new track without a video bring the audio back.
     // A playing video keeps the screen awake, on the lyrics page too (where there is no picture view).
     val hostView = androidx.compose.ui.platform.LocalView.current
     val videoKeepsAwake = musicVideoActive && com.music.spotui.video.ReveraMusicVideoController.videoPlaying.value
@@ -749,14 +749,14 @@ fun ImmersivePlayer(
         if (left > 0f) canvasOpen.animateTo(target, tween((ms * left).toInt(), easing = FastOutSlowInEasing))
     }
 
-    // Back exits fullscreen video -> video mode -> open panel -> closes player sheet.
-    BackHandler(enabled = musicVideoFullscreen || musicVideoActive || panel != Panel.NONE) {
+    // Back exits fullscreen video -> closes an open panel -> minimizes the player sheet (the
+    // sheet's own handler). A playing music video never captures Back: it keeps playing from the
+    // mini player, and the Song | Video toggle is the only way back to the audio.
+    BackHandler(enabled = musicVideoFullscreen || panel != Panel.NONE) {
         when {
             musicVideoFullscreen -> com.music.spotui.video.ReveraMusicVideoController.setFullscreen(false)
-            // An open panel closes first: Back from the lyrics must not also end the video.
             lyricsFullscreen -> lyricsFullscreen = false
             panel != Panel.NONE -> panel = Panel.NONE
-            musicVideoActive -> com.music.spotui.video.ReveraMusicVideoController.switchToAudio(resumePlayback = true)
             else -> Unit
         }
     }
@@ -1339,7 +1339,7 @@ private fun ImmersivePortraitStage(
                 val side = (metrics.left - Immersive.Gutter).coerceAtLeast(0.dp)
                 lyricsContent(PaddingValues(start = side, end = side, top = 12.dp, bottom = 12.dp))
             }
-            Panel.QUEUE -> QueueWithVideoThumb { ImmersiveQueuePanel(Modifier.fillMaxSize(), inset) }
+            Panel.QUEUE -> ImmersiveQueuePanel(Modifier.fillMaxSize(), inset)
             else -> Box(Modifier.fillMaxSize())
         }
     }
@@ -2371,7 +2371,7 @@ private fun LandscapePlayer(
                 Crossfade(targetState = if (sidePane) Panel.NONE else panel, animationSpec = tween(250), modifier = Modifier.fillMaxSize(), label = "playerLandscapePanel") { shown ->
                     when (shown) {
                         Panel.LYRICS -> lyricsContent(PaddingValues(vertical = 4.dp))
-                        Panel.QUEUE -> QueueWithVideoThumb { ImmersiveQueuePanel(Modifier.fillMaxSize(), PaddingValues(vertical = 4.dp)) }
+                        Panel.QUEUE -> ImmersiveQueuePanel(Modifier.fillMaxSize(), PaddingValues(vertical = 4.dp))
                         else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Box(
                                 Modifier
@@ -2501,7 +2501,7 @@ private fun LandscapePlayer(
                 Crossfade(targetState = panel, animationSpec = tween(250), modifier = Modifier.fillMaxSize(), label = "playerSidePane") { shown ->
                     when (shown) {
                         Panel.LYRICS -> lyricsContent(PaddingValues(vertical = 4.dp))
-                        Panel.QUEUE -> QueueWithVideoThumb { ImmersiveQueuePanel(Modifier.fillMaxSize(), PaddingValues(vertical = 4.dp)) }
+                        Panel.QUEUE -> ImmersiveQueuePanel(Modifier.fillMaxSize(), PaddingValues(vertical = 4.dp))
                         else -> Box(Modifier.fillMaxSize())
                     }
                 }
@@ -2516,15 +2516,3 @@ private val SIDE_PANE_MIN_WIDTH = 1100.dp
 
 /** The right-hand column needs about this much height to show the volume bar as well. */
 private val LANDSCAPE_VOLUME_MIN_HEIGHT = 400.dp
-
-
-/** The queue, with the playing music video as a small picture in its corner. */
-@Composable
-private fun QueueWithVideoThumb(queue: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize()) {
-        queue()
-        MusicVideoThumb(
-            Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp).width(128.dp).then(Modifier.aspectRatio(16f / 9f)),
-        )
-    }
-}

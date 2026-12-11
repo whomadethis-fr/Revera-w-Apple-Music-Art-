@@ -132,6 +132,18 @@ object ReveraMusicVideoController {
         ReveraVideoExo.release()
     }
 
+    /**
+     * Publishes resolved streams and starts the shared player right away. It used to start only once
+     * a screen showing the picture was composed, so a video resolved while the lyrics or the queue
+     * was open, or the player was closed, never began. The picture views just attach to it.
+     */
+    private fun publishStreams(streams: ResolvedVideoStreams) {
+        resolvedStreams.value = streams
+        runCatching {
+            ReveraVideoExo.obtain(com.music.spotui.di.Graph.app, streams, startPositionMs.longValue)
+        }
+    }
+
     fun attachCommandSink(sink: PlayerCommandSink) {
         commandSink = sink
     }
@@ -328,7 +340,7 @@ object ReveraMusicVideoController {
         val startIdx = activeVideoIndex.intValue.coerceIn(0, ids.lastIndex)
         val firstId = ids[startIdx]
         streamCache[firstId]?.let { cached ->
-            resolvedStreams.value = cached
+            publishStreams(cached)
             useMobileWebFallback.value = false
             streamResolving.value = false
             return
@@ -356,7 +368,7 @@ object ReveraMusicVideoController {
             streamResolving.value = false
             if (found != null) {
                 activeVideoIndex.intValue = foundIdx
-                resolvedStreams.value = found
+                publishStreams(found)
             } else {
                 // Fall back to direct YouTube mobile watch page (avoids IFrame error 152-4).
                 activeVideoIndex.intValue = 0
