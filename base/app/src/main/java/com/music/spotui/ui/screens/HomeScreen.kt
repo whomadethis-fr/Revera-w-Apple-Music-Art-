@@ -213,7 +213,7 @@ fun HomeFeedContent(navController: NavController, feed: HomeFeedModel, facet: St
                 HomeShortcutGrid(navController, tiles)
             }
         }
-        items(carousels.size, key = { carouselKeys[it] }) { i ->
+        items(carousels.size, key = { carouselKeys[it] }, contentType = { if (carousels[it].speedDial) "speedDial" else "carousel" }) { i ->
             val section = carousels[i]
             if (section.speedDial) com.music.spotui.ui.components.HomeSpeedDial(section, AppText) { onHomeItemClick(navController, it) }
             else HomeFeedSection(navController, section)
@@ -432,7 +432,7 @@ private fun HomeFeedSection(navController: NavController, section: HomeSection) 
     )
     val keys = remember(section) { uniqueKeys(section.items.map { it.name + "|" + it.imageUrl }) }
     LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp, 0.dp)) {
-        items(section.items.size, key = { keys[it] }) { i ->
+        items(section.items.size, key = { keys[it] }, contentType = { "homeCard" }) { i ->
             HomeFeedCard(section.items[i]) { onHomeItemClick(navController, section.items[i]) }
         }
     }

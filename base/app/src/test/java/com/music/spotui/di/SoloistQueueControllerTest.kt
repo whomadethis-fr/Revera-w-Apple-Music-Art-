@@ -1,0 +1,212 @@
+// Myspoti / Revera (https://github.com/kota-zo/myspoti), GPL-3.0.
+package com.music.spotui.di
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SoloistQueueControllerTest {
+    private fun tracks(count: Int, prefix: String = "t"): List<String> =
+        (1..count).map { "spotify:track:$prefix$it" }
+
+    private fun deterministicShuffle(uris: List<String>, anchor: String?, @Suppress("UNUSED_PARAMETER") prev: List<String>?): List<String> {
+        val rest = uris.filter { it != anchor }.reversed()
+        return if (anchor != null && anchor in uris) listOf(anchor) + rest else rest
+    }
+
+    @Test
+    fun shuffleOffAndOnPreservesCurrentTrackWithoutRestarting() {
+        val list = tracks(10)
+        val controller = SoloistQueueController(::deterministicShuffle)
+
+        val s0 = controller.start("spotify:playlist:mix", list[2], list, shuffle = false)
+        assertEquals(list[2], s0.currentUri)
+        assertEquals(list, s0.orderedUris)
+        assertEquals(list[3], s0.upcomingUris.first())
+
+        val sShuffled = controller.toggleShuffle(true)
+        assertEquals(list[2], sShuffled.currentUri)
+        assertTrue(sShuffled.shuffleEnabled)
+        assertEquals(0, sShuffled.currentIndex)
+        assertEquals(list.toSet(), sShuffled.orderedUris.toSet())
+        assertEquals(list[9], sShuffled.upcomingUris.first())
+
+        val sPlain = controller.toggleShuffle(false)
+        assertEquals(list[2], sPlain.currentUri)
+        assertFalse(sPlain.shuffleEnabled)
+        assertEquals(list, sPlain.orderedUris)
+        assertEquals(2, sPlain.currentIndex)
+        assertEquals(list[3], sPlain.upcomingUris.first())
+    }
+
+    @Test
+    fun tapInMiddleStartsAtTappedSongWithCorrectTailWindow() {
+        val list = tracks(150)
+        val controller = SoloistQueueController(::deterministicShuffle)
+
+        val unshuffled = controller.start("spotify:album:alb1", list[49], list, shuffle = false)
+        assertEquals(list[49], unshuffled.currentUri)
+        assertEquals(49, unshuffled.currentIndex)
+        assertEquals(list[50], unshuffled.upcomingUris.first())
+        assertEquals(SoloistQueueController.WINDOW_DEFAULT_SIZE, unshuffled.windowUris.size)
+        assertEquals(list[49], unshuffled.windowUris.first())
+        assertEquals(list[128], unshuffled.windowUris.last())
+
+        val shuffled = controller.start("spotify:collection:tracks", list[75], list, shuffle = true)
+        assertEquals(list[75], shuffled.currentUri)
+        assertEquals(0, shuffled.currentIndex)
+        assertEquals(SoloistQueueController.WINDOW_DEFAULT_SIZE, shuffled.windowUris.size)
+        assertEquals(list[75], shuffled.windowUris.first())
+    }
+
+    @Test
+    fun switchContextWhilePlayingReplacesOrderCleanly() {
+        val ctxA = tracks(20, prefix = "a")
+        val ctxB = tracks(12, prefix = "b")
+        val controller = SoloistQueueController(::deterministicShuffle)
+
+        controller.start("spotify:album:A", ctxA[4], ctxA, shuffle = false)
+        controller.addToQueue(ctxA[10], playNext = false)
+
+        val switched = controller.selectOrSwitch("spotify:album:B", ctxB[3], ctxB, shuffle = false)
+        assertEquals("spotify:album:B", switched.contextUri)
+        assertEquals(ctxB[3], switched.currentUri)
+        assertTrue(switched.userQueuedUris.isEmpty())
+        assertEquals(ctxB[4], switched.upcomingUris.first())
+        assertFalse(controller.containsUri(ctxA[10]))
+    }
+
+    @Test
+    fun contextLinkChangeWithSameTrackSetDoesNotRebuildShuffleOrder() {
+        val liked = tracks(4_092, prefix = "liked")
+        var draws = 0
+        val controller = SoloistQueueController { uris, anchor, prev ->
+            draws++
+            deterministicShuffle(uris, anchor, prev)
+        }
+
+        val initial = controller.start("spotify:collection:tracks", liked[100], liked, shuffle = true)
+        assertEquals(1, draws)
+        val expectedOrder = initial.orderedUris
+
+        // Alias 1: spotify:user:alice:collection
+        assertTrue(controller.preserveOrderOnContextAlias("spotify:user:alice:collection"))
+        val afterUserAlias = controller.selectOrSwitch("spotify:user:alice:collection", null, liked, shuffle = true)
+        assertEquals(1, draws)
+        assertEquals(expectedOrder, afterUserAlias.orderedUris)
+
+        // Alias 2: Mirrored playlist URI reporting the exact same 4,092 tracks in any order
+        val mirroredOrder = liked.asReversed()
+        val afterMirrored = controller.selectOrSwitch(
+            "spotify:playlist:37i9dQZF1F5p3rmiWPIYgZ",
+            tappedUri = expectedOrder[5],
+            newPlainOrder = mirroredOrder,
+            shuffle = true,
+        )
+        assertEquals(1, draws)
+        assertEquals(expectedOrder, afterMirrored.orderedUris)
+        assertEquals(expectedOrder[5], afterMirrored.currentUri)
+        assertEquals(5, afterMirrored.currentIndex)
+    }
+
+    @Test
+    fun addToQueueAndReorderAndSkipForwardBackward() {
+        val list = tracks(10)
+        val controller = SoloistQueueController(::deterministicShuffle)
+        controller.start("spotify:playlist:p1", list[0], list, shuffle = false)
+
+        controller.addToQueue(list[8], playNext = false)
+        controller.addToQueue(list[9], playNext = false)
+        controller.addToQueue(list[7], playNext = true)
+
+        var snap = controller.snapshot()
+        assertEquals(listOf(list[7], list[8], list[9]), snap.userQueuedUris)
+        assertEquals(list[7], snap.upcomingUris[0])
+
+        // Reorder user queued: move index 2 (list[9]) to index 0
+        snap = controller.reorderUserQueued(2, 0)
+        assertEquals(listOf(list[9], list[7], list[8]), snap.userQueuedUris)
+
+        // Reorder upcoming context: swap upcoming[0] (list[1]) and upcoming[1] (list[2])
+        snap = controller.reorderUpcoming(0, 1)
+        assertEquals(list[2], snap.orderedUris[1])
+        assertEquals(list[1], snap.orderedUris[2])
+
+        // Skip forward consumes user-queued before context
+        assertEquals(list[9], controller.skipForward())
+        assertEquals(list[7], controller.skipForward())
+        assertEquals(list[8], controller.skipForward())
+        // Now resumes modified context order (list[2] then list[1])
+        assertEquals(list[2], controller.skipForward())
+        assertEquals(list[1], controller.skipForward())
+
+        // Skip backward walks back through ordered indices
+        assertEquals(list[2], controller.skipBackward())
+        assertEquals(list[0], controller.skipBackward())
+    }
+
+    @Test
+    fun serverOrderDiffersFromLocalListIsIgnored() {
+        val list = tracks(10)
+        val controller = SoloistQueueController(::deterministicShuffle)
+        val initial = controller.start("spotify:playlist:p2", list[0], list, shuffle = true)
+
+        val serverProposed = list.filter { it != list[0] }
+        assertFalse(controller.acceptServerProposedOrder(serverProposed))
+        val after = controller.snapshot()
+        assertEquals(initial.orderedUris, after.orderedUris)
+        assertEquals(initial.upcomingUris, after.upcomingUris)
+    }
+
+    @Test
+    fun slidingWindowExtendsOnlyNearTailAndLookaheadKeysByTrackId() {
+        val list = tracks(200)
+        val controller = SoloistQueueController(::deterministicShuffle)
+        controller.start("spotify:playlist:big", list[0], list, shuffle = false)
+
+        val firstWindow = controller.currentWindow(maxWindow = 80)
+        assertEquals(80, firstWindow.size)
+        assertEquals(list[0], firstWindow.first())
+        assertEquals(list[79], firstWindow.last())
+        assertFalse(controller.needsWindowExtension(threshold = 25))
+
+        // First lookahead plans next 2 IDs
+        val initialPlan = controller.planLookaheadIds(2)
+        assertEquals(listOf("t2", "t3"), initialPlan)
+        // Re-planning with same upcoming returns nothing
+        assertTrue(controller.planLookaheadIds(2).isEmpty())
+
+        // Adding playNext shifts only the changed next-1 slot ("t199"); "t2" remains in next-2 and is not re-planned
+        controller.addToQueue(list[198], playNext = true)
+        assertEquals(listOf("t199"), controller.planLookaheadIds(2))
+
+        // Advance near end of first 80-track window (track index 55 -> <= 25 remaining before list[79])
+        assertTrue(controller.syncCurrentUri(list[55]))
+        assertTrue(controller.needsWindowExtension(threshold = 25))
+
+        val extended = controller.currentWindow(maxWindow = 80)
+        assertEquals(list[55], extended.first())
+        assertEquals(list[134], extended.last())
+        assertFalse(controller.needsWindowExtension(threshold = 25))
+    }
+
+    @Test
+    fun subsetCheckOn4092TracksIsLinearAndFast() {
+        val liked = tracks(4_092, prefix = "lk")
+        val controller = SoloistQueueController(::deterministicShuffle)
+        val snap = controller.start("spotify:collection:tracks", liked[0], liked, shuffle = true)
+        val subset = snap.windowUris
+
+        val startNs = System.nanoTime()
+        repeat(500) {
+            assertTrue(controller.isSubsetOfPlain("spotify:collection:tracks", subset))
+        }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertTrue("Expected fast O(|sent|) subset check, took ${elapsedMs}ms", elapsedMs < 500L)
+        assertNotEquals(listOf("spotify:track:missing"), subset)
+        assertNull(snap.orderedUris.firstOrNull { !it.startsWith("spotify:track:") })
+    }
+}

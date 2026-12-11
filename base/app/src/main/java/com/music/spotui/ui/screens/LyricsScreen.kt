@@ -514,7 +514,11 @@ fun LyricsScreen(
     val lyrics = (state as? LyricsViewModel.State.Loaded)?.lyrics
     val palette = paletteFor(lyrics, accentColor)
     val bg by animateColorAsState(palette.background, tween(300), label = "lyricsBg")
-    val playing = com.music.spotui.di.Graph.currentSongState.playingState.value
+    val playing = if (com.music.spotui.video.ReveraMusicVideoController.active.value) {
+        com.music.spotui.video.ReveraMusicVideoController.videoPlaying.value
+    } else {
+        com.music.spotui.di.Graph.currentSongState.playingState.value
+    }
     val position = rememberPosition(playing)
     KeepScreenOnForLyrics(playing && lyrics != null)
     val targetLanguage = getLyricTranslateLang(context).ifBlank { Locale.getDefault().language.ifBlank { "en" } }
@@ -859,7 +863,11 @@ private fun LyricsControls(
     modifier: Modifier = Modifier,
 ) {
     val durationMs = SongPlayer.getDuration().coerceAtLeast(0L)
-    val playing = com.music.spotui.di.Graph.currentSongState.playingState.value
+    val playing = if (com.music.spotui.video.ReveraMusicVideoController.active.value) {
+        com.music.spotui.video.ReveraMusicVideoController.videoPlaying.value
+    } else {
+        com.music.spotui.di.Graph.currentSongState.playingState.value
+    }
     Column(modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 8.dp)) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -961,7 +969,12 @@ fun InlineLyrics(
     val s = state as? LyricsViewModel.State.Loaded ?: return
     val l = s.lyrics
     val palette = paletteFor(l, accentColor)
-    val position = rememberPosition(com.music.spotui.di.Graph.currentSongState.playingState.value)
+    val inlinePlaying = if (com.music.spotui.video.ReveraMusicVideoController.active.value) {
+        com.music.spotui.video.ReveraMusicVideoController.videoPlaying.value
+    } else {
+        com.music.spotui.di.Graph.currentSongState.playingState.value
+    }
+    val position = rememberPosition(inlinePlaying)
     val active by remember(l) { derivedStateOf { activeIndexFor(l, position()) } }
     val listState = rememberLazyListState()
     LaunchedEffect(active, l) {

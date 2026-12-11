@@ -38,6 +38,9 @@ object ListenHistory {
     const val MIN_PLAYED_MS = 30_000L
     private var file: File? = null
     private val lock = Any()
+    private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "listen-history-io").apply { isDaemon = true }
+    }
 
     fun init(context: Context) {
         file = File(context.filesDir, "listen_history.jsonl")
@@ -46,14 +49,16 @@ object ListenHistory {
     fun record(listen: Listen) {
         if (listen.playedMs < MIN_PLAYED_MS || listen.title.isBlank()) return
         val f = file ?: return
-        val line = JSONObject()
-            .put("at", listen.atMs).put("key", listen.key).put("title", listen.title).put("artist", listen.artist)
-            .put("album", listen.album).put("cover", listen.cover).put("ms", listen.playedMs).put("src", listen.source.name)
-            .put("artists", org.json.JSONArray(listen.artists))
-            .toString()
-        synchronized(lock) {
-            f.appendText(line + "\n")
-            loaded?.let { loaded = it + listen }
+        ioExecutor.execute {
+            val line = JSONObject()
+                .put("at", listen.atMs).put("key", listen.key).put("title", listen.title).put("artist", listen.artist)
+                .put("album", listen.album).put("cover", listen.cover).put("ms", listen.playedMs).put("src", listen.source.name)
+                .put("artists", org.json.JSONArray(listen.artists))
+                .toString()
+            synchronized(lock) {
+                runCatching { f.appendText(line + "\n") }
+                loaded?.let { loaded = it + listen }
+            }
         }
     }
 

@@ -564,8 +564,9 @@ class ContextViewModel(
                 return
             }
         }
+        val sortedForLocal = sort.apply(p.tracks)
         val ids = com.music.spotui.data.offline.LocalPlayPlan.localIds(
-            sort.apply(p.tracks).map { it.spotifyTrackId }, song.spotifyTrackId, p.complete,
+            sortedForLocal.map { it.spotifyTrackId }, song.spotifyTrackId, p.complete,
             offline = !store.isOnline(app), dataSaver = com.music.spotui.data.DataSaver.active, isDownloaded = store::isDownloaded,
         )
         if (ids != null) {
@@ -577,10 +578,9 @@ class ContextViewModel(
             return
         }
         if (!limited && !com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred && com.music.spotui.extensions.Extensions.hasAudioSource()) {
-            val ordered = sort.apply(p.tracks)
-            SongPlayer.preservePlaylistContext(p.uri, p.name, ordered)
-            SongPlayer.playThroughExtensions(song.spotifyTrackId, song, p.name, { playOnSpotify(p, song, sort, forceOrder) }, songs = ordered, contextUri = p.uri) { isLatest, _ ->
-                com.music.spotui.extensions.ExtensionAudio.playList(ordered, song, p.name, effectiveShuffle, p.uri, isLatest).also { played ->
+            SongPlayer.preservePlaylistContext(p.uri, p.name, sortedForLocal)
+            SongPlayer.playThroughExtensions(song.spotifyTrackId, song, p.name, { playOnSpotify(p, song, sort, forceOrder) }, songs = sortedForLocal, contextUri = p.uri) { isLatest, _ ->
+                com.music.spotui.extensions.ExtensionAudio.playList(sortedForLocal, song, p.name, effectiveShuffle, p.uri, isLatest).also { played ->
                     val whole = (_page.value as? Response.Success)?.data?.takeIf { it.uri == p.uri && it.complete && !p.complete }
                     if (played && whole != null) com.music.spotui.extensions.ExtensionAudio.listGrew(p.uri, sort.apply(whole.tracks))
                 }
@@ -591,20 +591,37 @@ class ContextViewModel(
     }
 
     private fun playOnSpotify(p: ContextPageModel, song: SongsModel, sort: TrackOrder, forceOrder: Boolean) {
+        if (song.spotifyTrackId.isNotBlank()) com.music.spotui.di.PerfTrace.markTap("spotify:track:${song.spotifyTrackId}")
         val sorted = sort.apply(p.tracks)
         state.updateQueue(sorted)
         SongPlayer.preservePlaylistContext(p.uri, p.name, sorted)
-        if (p.type == "liked" || p.type == "liked-artist") SongPlayer.registerLikedSongs(p.tracks.map { it.url })
-        val validUris = sorted.filter { it.spotifyTrackId.isNotBlank() }.map { "spotify:track:${it.spotifyTrackId}" }
-        val clickedUri = song.spotifyTrackId.takeIf { it.isNotBlank() }?.let { "spotify:track:$it" }
-        val needsLikedOrder = p.type == "liked" && clickedUri != null && clickedUri in validUris
+        val isLiked = p.type == "liked" || p.type == "liked-artist"
+        val likedUrls = if (isLiked) ArrayList<String>(p.tracks.size) else null
+        val validUris = ArrayList<String>(sorted.size)
+        val clickedId = song.spotifyTrackId
+        var clickedPresent = false
+        for (item in sorted) {
+            if (likedUrls != null) likedUrls.add(item.url)
+            val tid = item.spotifyTrackId
+            if (tid.isNotBlank()) {
+                validUris.add("spotify:track:$tid")
+                if (!clickedPresent && tid == clickedId) clickedPresent = true
+            }
+        }
+        if (likedUrls != null) {
+            if (sorted !== p.tracks && likedUrls.size != p.tracks.size) {
+                SongPlayer.registerLikedSongs(p.tracks.map { it.url })
+            } else {
+                SongPlayer.registerLikedSongs(likedUrls)
+            }
+        }
+        val needsLikedOrder = p.type == "liked" && clickedId.isNotBlank() && clickedPresent
         val order = if (sort.isCustom && p.type != "liked-artist" && !needsLikedOrder && !forceOrder) null
             else validUris
         if (p.type != "album" && com.music.spotui.di.AppShuffle.play(p, song, order)) {
             state.updateSongState(song.coverUri, song.title, song.singer, true, song.id, 0, song.album)
             return
         }
-        if (order != null) state.updateQueue(sorted)
         SongPlayer.playSong(song.url, contextUri = p.uri, order = order, songs = sorted, askExtensions = false)
         state.updateSongState(song.coverUri, song.title, song.singer, true, song.id, 0, song.album)
     }
@@ -948,7 +965,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         }
         // While a song is moved: the rows in the order under the finger.
         val (listed, keys) = drag.order?.takeIf { reordering }?.let { o -> o to o.map(PlaylistReorder::key) } ?: shown
-        itemsIndexed(listed, key = { i, _ -> keys[i] }) { _, song ->
+        itemsIndexed(listed, key = { i, _ -> keys[i] }, contentType = { _, _ -> "track" }) { _, song ->
             com.music.spotui.ui.components.SwipeToQueue(song, if (reordering) movableRow(drag, song, tone(0xFF2A2A2A)) else animatedRow()) { TrackRow(
                 song = song,
                 showCover = p.type != "album",
@@ -956,7 +973,11 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 saved = com.music.spotui.di.trackSaved(song, saved),
                 offline = com.music.spotui.data.offline.OfflineStore.statusOf(song.spotifyTrackId),
                 addedBy = vm.adders.value.let { a -> a["row:" + song.rowUid] ?: a["song:" + song.spotifyTrackId] },
-                onClick = { dismissKeyboard(); if (selectedGenre == null && SmartShuffle.on.value == p.uri) vm.playSmart(p, song) else playGenreSong(song) },
+                onClick = {
+                    if (song.spotifyTrackId.isNotBlank()) com.music.spotui.di.PerfTrace.markTap("spotify:track:${song.spotifyTrackId}")
+                    dismissKeyboard()
+                    if (selectedGenre == null && SmartShuffle.on.value == p.uri) vm.playSmart(p, song) else playGenreSong(song)
+                },
                 onMore = { menuSong = song },
                 onSaved = { savedInSong = song },
                 handle = if (reordering) drag.handle(song.rowUid) else null,

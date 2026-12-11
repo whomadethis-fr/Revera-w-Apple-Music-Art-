@@ -53,7 +53,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,15 +70,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.source.MergingMediaSource
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import app.myspoti.engine.R
@@ -275,30 +266,33 @@ private fun NativeExoVideoSurface(
     streams: com.music.spotui.video.ResolvedVideoStreams,
     startMs: Long,
 ) {
-    val context = LocalContext.current
-    // The ExoPlayer belongs to ReveraVideoExo, not to this composable: turning the phone, going
-    // fullscreen or opening the lyrics only moves or removes the picture, and playback goes on.
-    val exo = remember(streams) { com.music.spotui.video.ReveraVideoExo.obtain(context, streams, startMs) }
-    key(exo) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                (LayoutInflater.from(ctx).inflate(R.layout.canvas_player_view, null) as PlayerView).apply {
-                    setBackgroundColor(AndroidColor.BLACK)
-                    setShutterBackgroundColor(AndroidColor.BLACK)
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    // A watched video keeps the screen on (this view's window, fullscreen dialog included).
-                    keepScreenOn = true
-                    player = exo
-                }
-            },
-            update = { pv ->
-                if (pv.player !== exo) pv.player = exo
-            },
-            // Detach only: the player carries on, the next host attaches its own view to it.
-            onRelease = { pv -> pv.player = null },
-        )
+    @Suppress("UNUSED_VARIABLE")
+    val keepSignature = streams to startMs
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            playerViewRef?.let { com.music.spotui.video.ReveraVideoExo.detachPlayerView(it) }
+            playerViewRef = null
+        }
     }
+
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            (LayoutInflater.from(ctx).inflate(R.layout.canvas_player_view, null) as PlayerView).apply {
+                setBackgroundColor(AndroidColor.BLACK)
+                setShutterBackgroundColor(AndroidColor.BLACK)
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                playerViewRef = this
+                com.music.spotui.video.ReveraVideoExo.attachPlayerView(this)
+            }
+        },
+        update = { pv ->
+            playerViewRef = pv
+            com.music.spotui.video.ReveraVideoExo.attachPlayerView(pv)
+        },
+    )
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -446,12 +440,6 @@ fun MusicVideoFullscreenDialog(
             decorFitsSystemWindows = false,
         ),
     ) {
-        // The dialog is a window of its own that hides the player's: it holds the screen on itself.
-        val dialogView = androidx.compose.ui.platform.LocalView.current
-        DisposableEffect(dialogView) {
-            dialogView.keepScreenOn = true
-            onDispose { dialogView.keepScreenOn = false }
-        }
         Box(
             modifier = Modifier
                 .fillMaxSize()

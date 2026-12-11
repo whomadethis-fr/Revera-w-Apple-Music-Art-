@@ -60,7 +60,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -709,12 +708,13 @@ fun ImmersivePlayer(
         mutableStateOf(canvasUrl != null && com.music.spotui.ui.components.CanvasPlayer.isReady(canvasUrl))
     }
     val musicVideoEnabled = com.music.spotui.data.preferences.MusicVideoPref.on
+    val videoQueueEnabled = com.music.spotui.data.preferences.VideoQueuePref.enabled
     val musicVideoActive = com.music.spotui.video.ReveraMusicVideoController.active.value
     val musicVideoFullscreen = com.music.spotui.video.ReveraMusicVideoController.fullscreen.value
-    LaunchedEffect(musicVideoEnabled, state.trackId, state.title, state.artist, state.isEpisode, state.adPlaying) {
+    LaunchedEffect(musicVideoEnabled, videoQueueEnabled, state.trackId, state.title, state.artist, state.isEpisode, state.adPlaying) {
         if (!musicVideoEnabled) {
             com.music.spotui.video.ReveraMusicVideoController.clearForDisabledSetting()
-        } else {
+        } else if (!videoQueueEnabled) {
             val uri = com.music.spotui.di.SongPlayer.nowPlaying.value.uri.ifBlank { state.trackId }
             com.music.spotui.video.ReveraMusicVideoController.resolveForTrack(
                 trackUri = uri,
@@ -725,15 +725,14 @@ fun ImmersivePlayer(
             )
         }
     }
-    // The video keeps playing when the lyrics or queue open and when the player closes: the picture
-    // carries on without a picture (the mini player keeps the cover art). Only the video button or a
-    // new track without a video bring the audio back.
-    // A playing video keeps the screen awake, on the lyrics page too (where there is no picture view).
-    val hostView = androidx.compose.ui.platform.LocalView.current
-    val videoKeepsAwake = musicVideoActive && com.music.spotui.video.ReveraMusicVideoController.videoPlaying.value
-    androidx.compose.runtime.DisposableEffect(hostView, videoKeepsAwake) {
-        if (videoKeepsAwake) hostView.keepScreenOn = true
-        onDispose { if (videoKeepsAwake) hostView.keepScreenOn = false }
+    LaunchedEffect(panel, PlayerSheet.open.value, videoQueueEnabled) {
+        if ((!PlayerSheet.open.value || (panel != Panel.NONE && panel != Panel.LYRICS)) &&
+            com.music.spotui.video.ReveraMusicVideoController.active.value &&
+            !videoQueueEnabled &&
+            com.music.spotui.video.ReveraMusicVideoController.activeQueueTrack.value == null
+        ) {
+            com.music.spotui.video.ReveraMusicVideoController.switchToAudio(resumePlayback = true)
+        }
     }
     val canvasOn = canvasUrl != null && canvasShown && !state.adPlaying && panel == Panel.NONE && !musicVideoActive
     val squareMotionUrl = if (canvasOn || musicVideoActive) null else resolvedSquareMotion
@@ -749,15 +748,13 @@ fun ImmersivePlayer(
         if (left > 0f) canvasOpen.animateTo(target, tween((ms * left).toInt(), easing = FastOutSlowInEasing))
     }
 
-    // Back exits fullscreen video -> closes an open panel -> minimizes the player sheet (the
-    // sheet's own handler). A playing music video never captures Back: it keeps playing from the
-    // mini player, and the Song | Video toggle is the only way back to the audio.
-    BackHandler(enabled = musicVideoFullscreen || panel != Panel.NONE) {
+    // Back exits fullscreen video -> fullscreen lyrics -> open panel (lyrics/queue) -> Mode A video -> closes player sheet.
+    BackHandler(enabled = musicVideoFullscreen || lyricsFullscreen || panel != Panel.NONE || (musicVideoActive && !videoQueueEnabled)) {
         when {
             musicVideoFullscreen -> com.music.spotui.video.ReveraMusicVideoController.setFullscreen(false)
             lyricsFullscreen -> lyricsFullscreen = false
             panel != Panel.NONE -> panel = Panel.NONE
-            else -> Unit
+            musicVideoActive && !videoQueueEnabled -> com.music.spotui.video.ReveraMusicVideoController.switchToAudio(resumePlayback = true)
         }
     }
 
@@ -838,29 +835,13 @@ fun ImmersivePlayer(
             canvasOpen = canvasOpen,
             canvasDimAlpha = canvasDimAlpha,
             collapse = collapse,
-            canvasPlaying = PlayerSheet.open.value && state.playing && !state.buffering && panel == Panel.NONE,
+            canvasPlaying = PlayerSheet.open.value && state.playing && !state.buffering && panel == Panel.NONE && !musicVideoActive,
             dismissProgress = dismissProgress,
             onCanvasFirstFrame = { canvasShown = true },
         )
 
-        // Over a Canvas the text has no fixed background: a soft translucent dark halo under every
-        // Text keeps it readable on harsh whites, blacks and any other colour.
-        val canvasText = androidx.compose.material3.LocalTextStyle.current.let { base ->
-            if (canvasOn) base.merge(
-                androidx.compose.ui.text.TextStyle(
-                    shadow = androidx.compose.ui.graphics.Shadow(
-                        color = Color.Black.copy(alpha = 0.55f),
-                        offset = androidx.compose.ui.geometry.Offset(0f, 2f),
-                        blurRadius = 14f,
-                    ),
-                ),
-            ) else base
-        }
         Box(Modifier.fillMaxSize().mixSqueeze(mixMotion)) {
-            CompositionLocalProvider(
-                LocalPlayerTint provides tint,
-                androidx.compose.material3.LocalTextStyle provides canvasText,
-            ) {
+            CompositionLocalProvider(LocalPlayerTint provides tint) {
                 if (landscape) {
                     Box(
                         Modifier
@@ -1107,18 +1088,6 @@ private fun ImmersivePlayerBackdropAndCanvas(
                     }
                     .background(Color.Black),
             )
-            Box(Modifier.fillMaxSize()) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .fillMaxHeight(0.26f)
-                        .graphicsLayer {
-                            alpha = if (canvasControlsOpen) canvasOpen.value * (1f - dismissProgress() * 1.55f).coerceIn(0f, 1f) else 0f
-                        }
-                        .background(SpotifyCanvasTopScrim),
-                )
-            }
         } else if (!isAppleCanvas) {
             Box(
                 Modifier
@@ -1393,33 +1362,11 @@ private fun ImmersivePortraitStage(
             },
     )
 
-    val stageVideoActive = com.music.spotui.video.ReveraMusicVideoController.active.value && panel == Panel.NONE && PlayerSheet.open.value
+    val stageVideoActive = com.music.spotui.video.ReveraMusicVideoController.active.value
     val stageVideoFullscreen = com.music.spotui.video.ReveraMusicVideoController.fullscreen.value
-    if (stageVideoActive && !stageVideoFullscreen) {
-        Box(
-            modifier = Modifier
-                .zIndex(2.2f)
-                .offset {
-                    IntOffset(
-                        metrics.left.roundToPx(),
-                        (ART_BOX_TOP_PAD + metrics.groupTop).roundToPx(),
-                    )
-                }
-                .width(metrics.contentWidth)
-                .height(metrics.fullArt)
-                .graphicsLayer {
-                    val d = dismissProgress()
-                    alpha = (1f - d * 1.9f).coerceIn(0f, 1f)
-                    translationY = d * 48.dp.toPx()
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            MusicVideoPlayerSurface(
-                isFullscreen = false,
-                onToggleFullscreen = { com.music.spotui.video.ReveraMusicVideoController.setFullscreen(true) },
-            )
-        }
-    } else {
+    val showStageVideo = stageVideoActive && !stageVideoFullscreen && panel == Panel.NONE
+    val keepStageVideoMounted = stageVideoActive && !stageVideoFullscreen && (panel == Panel.NONE || panel == Panel.LYRICS)
+    if (!showStageVideo) {
         ImmersivePortraitCoverBox(
             metrics = metrics,
             fullArtBounds = fullArtBounds,
@@ -1443,6 +1390,37 @@ private fun ImmersivePortraitStage(
             gapPx = gapPx,
             dismissProgress = dismissProgress,
         )
+    }
+    if (keepStageVideoMounted) {
+        Box(
+            modifier = if (panel == Panel.NONE) {
+                Modifier
+                    .zIndex(2.2f)
+                    .offset {
+                        IntOffset(
+                            metrics.left.roundToPx(),
+                            (ART_BOX_TOP_PAD + metrics.groupTop).roundToPx(),
+                        )
+                    }
+                    .width(metrics.contentWidth)
+                    .height(metrics.fullArt)
+                    .graphicsLayer {
+                        val d = dismissProgress()
+                        alpha = (1f - d * 1.9f).coerceIn(0f, 1f)
+                        translationY = d * 48.dp.toPx()
+                    }
+            } else {
+                Modifier
+                    .size(1.dp)
+                    .graphicsLayer { alpha = 0f }
+            },
+            contentAlignment = Alignment.Center,
+        ) {
+            MusicVideoPlayerSurface(
+                isFullscreen = false,
+                onToggleFullscreen = { com.music.spotui.video.ReveraMusicVideoController.setFullscreen(true) },
+            )
+        }
     }
 
     // Tap target above the media controls on full-screen Spotify Canvas:
@@ -1469,15 +1447,18 @@ private fun ImmersivePortraitStage(
         abs(com.music.spotui.data.preferences.EqualizerPref.speed - 1f) > 0.005f
     val lowerControlsLayout = panel == Panel.NONE && (!hasSyncedLyrics || soloistModifiedSpeed)
     val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
-    val lowerFrac by animateFloatAsState(
+    val lowerFracState = animateFloatAsState(
         targetValue = if (lowerControlsLayout) 1f else 0f,
         animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.88f, stiffness = 460f),
         label = "lowerControlsLayoutFrac",
     )
+    val stripLayoutVisible by remember(hasSyncedLyrics) {
+        derivedStateOf { hasSyncedLyrics || lowerFracState.value < 0.99f }
+    }
 
     CurrentLyricStrip(
         state = state,
-        visible = lyricPreview && !com.music.spotui.video.ReveraMusicVideoController.active.value && (hasSyncedLyrics || lowerFrac < 0.99f) && !soloistModifiedSpeed && panel == Panel.NONE && scrolls && (!spotifyCanvasActive || canvasControlsOpen),
+        visible = lyricPreview && stripLayoutVisible && !soloistModifiedSpeed && panel == Panel.NONE && scrolls && (!spotifyCanvasActive || canvasControlsOpen),
         onOpenLyrics = { onPanelChange(Panel.LYRICS) },
         modifier = Modifier
             .zIndex(2f)
@@ -1493,7 +1474,7 @@ private fun ImmersivePortraitStage(
             .graphicsLayer {
                 val d = dismissProgress()
                 val chromeDismiss = (1f - d * 2.1f).coerceIn(0f, 1f)
-                val reveal = (1f - lowerFrac).coerceIn(0f, 1f)
+                val reveal = (1f - lowerFracState.value).coerceIn(0f, 1f)
                 val fade = (reveal * 1.25f).coerceIn(0f, 1f)
                 alpha = canvasChromeAlpha.value * chromeDismiss * fade
                 translationY = d * 36.dp.toPx() + (1f - reveal) * 20.dp.toPx()
@@ -1506,7 +1487,7 @@ private fun ImmersivePortraitStage(
             .offset {
                 val p = collapse.value
                 val extraLower = if (lyricPreview) metrics.stripHeight + 2.dp else 10.dp
-                val lowerShift = extraLower * lowerFrac * (1f - p)
+                val lowerShift = extraLower * lowerFracState.value * (1f - p)
                 IntOffset(
                     metrics.left.roundToPx(),
                     // Raised by the lyric line's height when synced lyrics are shown; smoothly lowered when no synced lyrics or Soloist speed != 1x.
@@ -1699,7 +1680,7 @@ private fun ImmersivePortraitCoverBox(
         }
         val squareMotionStyle = !heroMode && com.music.spotui.data.preferences.ArtworkDisplayPref.squareMotionEnabled
         val reduceMotionCover = com.music.spotui.ui.look.rememberReduceMotion()
-        val squareBreath = if (squareMotionStyle && !reduceMotionCover && state.playing && !state.buffering && !canvasOn && panel == Panel.NONE) {
+        val squareBreathState: State<Float> = if (squareMotionStyle && !reduceMotionCover && state.playing && !state.buffering && !canvasOn && panel == Panel.NONE) {
             rememberInfiniteTransition(label = "squareMotionBreath").animateFloat(
                 initialValue = 1.000f,
                 targetValue = 1.016f,
@@ -1708,9 +1689,9 @@ private fun ImmersivePortraitCoverBox(
                     repeatMode = RepeatMode.Reverse,
                 ),
                 label = "squareBreathScale",
-            ).value
+            )
         } else {
-            1f
+            remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
         }
         Box(
             modifier = Modifier
@@ -1724,7 +1705,7 @@ private fun ImmersivePortraitCoverBox(
                     val dragFrac = (abs(dx) / span).coerceIn(0f, 1f)
                     val d = dismissProgress()
                     val restPause = lerpF(pauseScale.value, 1f, d)
-                    val breathScale = lerpF(1f, squareBreath, (1f - p) * (1f - d) * (1f - dragFrac))
+                    val breathScale = lerpF(1f, squareBreathState.value, (1f - p) * (1f - d) * (1f - dragFrac))
                     val scale = if (heroMode) {
                         (1f + CANVAS_COVER_GROW * opened * (1f - d)) * beat * (1f + 0.02f * dragFrac)
                     } else {
@@ -1800,16 +1781,8 @@ private val SpotifyCanvasDeckMask = Brush.verticalGradient(
 
 private val SpotifyCanvasDeckScrim = Brush.verticalGradient(
     0.00f to Color.Transparent,
-    0.22f to Color.Black.copy(alpha = 0.34f),
-    0.50f to Color.Black.copy(alpha = 0.54f),
-    1.00f to Color.Black.copy(alpha = 0.72f),
-)
-
-/** Soft dark fade under the header (down arrow, "Playing from", menu) over a bright Canvas. */
-private val SpotifyCanvasTopScrim = Brush.verticalGradient(
-    0.00f to Color.Black.copy(alpha = 0.55f),
-    0.55f to Color.Black.copy(alpha = 0.22f),
-    1.00f to Color.Transparent,
+    0.36f to Color.Black.copy(alpha = 0.34f),
+    1.00f to Color.Black.copy(alpha = 0.62f),
 )
 
 /**
@@ -1969,7 +1942,7 @@ private fun rememberImmersiveVisuals(
     val show = allowed && trackId.isNotBlank() && !state.adPlaying
     val appleEnabled = com.music.spotui.data.preferences.AppleArtworkPref.on && albumName.isNotBlank()
     val artworkMode = com.music.spotui.data.preferences.ArtworkDisplayPref.mode
-    val tallAllowed = show && appleEnabled && com.music.spotui.data.preferences.ArtworkDisplayPref.tallMotionLookup
+    val tallAllowed = show && appleEnabled && artworkMode.tallMotionEnabled && artworkMode.fullCoverArtwork
     val tallApple = if (tallAllowed && offlineTall != null) {
         com.music.spotui.ui.components.AppleLookup(true, offlineTall)
     } else {
@@ -2404,11 +2377,15 @@ private fun LandscapePlayer(
                 contentAlignment = Alignment.Center,
             ) {
                 val side = minOf(maxWidth, maxHeight)
+                val landscapeVideoActive = com.music.spotui.video.ReveraMusicVideoController.active.value
+                val landscapeVideoFullscreen = com.music.spotui.video.ReveraMusicVideoController.fullscreen.value
+                val showLandscapeVideo = landscapeVideoActive && !landscapeVideoFullscreen && (panel == Panel.NONE || (sidePane && panel == Panel.LYRICS))
+                val keepLandscapeVideoMounted = landscapeVideoActive && !landscapeVideoFullscreen && (panel == Panel.NONE || panel == Panel.LYRICS)
                 Crossfade(targetState = if (sidePane) Panel.NONE else panel, animationSpec = tween(250), modifier = Modifier.fillMaxSize(), label = "playerLandscapePanel") { shown ->
                     when (shown) {
                         Panel.LYRICS -> lyricsContent(PaddingValues(vertical = 4.dp))
                         Panel.QUEUE -> ImmersiveQueuePanel(Modifier.fillMaxSize(), PaddingValues(vertical = 4.dp))
-                        else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        else -> if (!showLandscapeVideo) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Box(
                                 Modifier
                                     .size(side)
@@ -2507,6 +2484,21 @@ private fun LandscapePlayer(
                         }
                     }
                 }
+                if (keepLandscapeVideoMounted) {
+                    Box(
+                        modifier = if (showLandscapeVideo) {
+                            Modifier.size(side).zIndex(2.2f)
+                        } else {
+                            Modifier.size(1.dp).graphicsLayer { alpha = 0f }
+                        },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MusicVideoPlayerSurface(
+                            isFullscreen = false,
+                            onToggleFullscreen = { com.music.spotui.video.ReveraMusicVideoController.setFullscreen(true) },
+                        )
+                    }
+                }
             }
             if (progress < 1f) BoxWithConstraints(
                 Modifier.width(normalPane * (1f - progress)).fillMaxHeight().clipToBounds()
@@ -2517,7 +2509,7 @@ private fun LandscapePlayer(
                 Column(Modifier.widthIn(max = PLAYER_MAX_WIDTH).verticalScroll(rememberScrollState())) {
                     CurrentLyricStrip(
                         state = state,
-                        visible = panel == Panel.NONE && !state.adPlaying && !com.music.spotui.video.ReveraMusicVideoController.active.value && com.music.spotui.data.preferences.PlayerLyricsCardPref.shown,
+                        visible = panel == Panel.NONE && !state.adPlaying && com.music.spotui.data.preferences.PlayerLyricsCardPref.shown,
                         onOpenLyrics = onToggleLyrics,
                     )
                     Row(Modifier.fillMaxWidth().height(HEADER_HEIGHT), verticalAlignment = Alignment.CenterVertically) {

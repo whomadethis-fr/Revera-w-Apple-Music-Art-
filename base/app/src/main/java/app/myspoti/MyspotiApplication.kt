@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 class MyspotiApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        com.music.spotui.di.PerfTrace.onAppCreateStart()
         // A crash or a freeze of the last run, back in this run's diagnostic report.
         app.myspoti.host.android.LastExit.install(this)
         app.myspoti.power.EnergySettings.init(this)
@@ -34,7 +35,9 @@ class MyspotiApplication : Application() {
         com.music.spotui.di.VolumePlayback.register(this)
         // Downloaded songs are no longer reported to Spotify: drop the old report queue,
         // whose replays sent play commands that took over the Web Player.
-        runCatching { java.io.File(filesDir, "wrapped_queue.json").delete() }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching { java.io.File(filesDir, "wrapped_queue.json").delete() }
+        }
         PlaybackService.library = object : MediaLibrary {
             override suspend fun children(context: Context, parentId: String): List<MediaBrowserCompat.MediaItem> =
                 AutoBrowser.children(context, parentId)
@@ -48,12 +51,15 @@ class MyspotiApplication : Application() {
                 com.music.spotui.extensions.Extensions.attempts.last().map { "play attempt" to it.summary() }
         }
         prefetch()
-        // New releases of the artists followed, said in a notification (a setting).
-        com.music.spotui.data.NewReleaseNotifier.start(this)
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            // New releases of the artists followed, said in a notification (a setting).
+            com.music.spotui.data.NewReleaseNotifier.start(this)
+        }
         // Another account kept on the phone takes over: its own quality and extension settings.
         followAccount()
         // A TV: what it has no screen for, off; the energy saver on when it is short of means.
         com.music.spotui.ui.tv.TvCaps.apply(this)
+        com.music.spotui.di.PerfTrace.onAppCreateEnd()
     }
 
     /**

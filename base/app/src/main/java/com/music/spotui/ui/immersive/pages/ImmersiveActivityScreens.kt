@@ -182,9 +182,6 @@ fun ImmersiveLocalFilesScreen(navController: NavController) {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> granted = ok; askedOnce = true }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { granted = LocalMusic.hasPermission(context) }
     LaunchedEffect(granted) { if (granted) tracks = LocalMusic.tracks(context, refresh = true) }
-    // The list and the play queue follow the chosen order.
-    val sort = com.music.spotui.data.local.LocalSortPref.sort
-    val ordered = remember(tracks, sort) { tracks?.let(sort::apply) }
 
     val np by SongPlayer.nowPlaying
     val playingLocal = LocalPlayer.active.value
@@ -229,10 +226,10 @@ fun ImmersiveLocalFilesScreen(navController: NavController) {
                             when {
                                 playingLocal && SongPlayer.isPlaying() -> SongPlayer.pause()
                                 playingLocal -> SongPlayer.play()
-                                else -> ordered?.let { LocalPlayer.play(it, 0) }
+                                else -> tracks?.let { LocalPlayer.play(it, 0) }
                             }
                         },
-                        onShuffle = { ordered?.let { if (it.isNotEmpty()) LocalPlayer.play(it, it.indices.random(), shuffle = true) } },
+                        onShuffle = { tracks?.let { if (it.isNotEmpty()) LocalPlayer.play(it, it.indices.random(), shuffle = true) } },
                         modifier = Modifier.padding(bottom = 12.dp),
                     )
                 }
@@ -243,15 +240,7 @@ fun ImmersiveLocalFilesScreen(navController: NavController) {
                         modifier = Modifier.padding(horizontal = Immersive.Gutter, vertical = 6.dp),
                     )
                 }
-                item(key = "sort") {
-                    androidx.compose.foundation.layout.Row(
-                        Modifier.fillMaxWidth().padding(horizontal = Immersive.Gutter),
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End,
-                    ) {
-                        com.music.spotui.ui.screens.LocalSortMenu(Immersive.Accent)
-                    }
-                }
-                val shown = ordered.orEmpty().filter { com.music.spotui.ui.components.matchesFind(find, it.title, it.artist, it.album) }
+                val shown = tracks.orEmpty().filter { com.music.spotui.ui.components.matchesFind(find, it.title, it.artist, it.album) }
                 if (shown.isEmpty() && find.isNotBlank()) item(key = "find-empty") {
                     ImmersiveMessageState(stringResource(R.string.assisted_curation_search_empty_view_no_result_title, find.trim()))
                 }
@@ -262,7 +251,7 @@ fun ImmersiveLocalFilesScreen(navController: NavController) {
                             title = t.title, subtitle = t.artist.ifBlank { null }, imageUrl = t.artUri.toString(), round = false,
                             playing = current,
                             // The whole folder plays from this song, even when the list is filtered.
-                            onClick = { ordered?.let { all -> LocalPlayer.play(all, all.indexOf(t).coerceAtLeast(0)) } },
+                            onClick = { tracks?.let { all -> LocalPlayer.play(all, all.indexOf(t).coerceAtLeast(0)) } },
                             onMore = { adding = t },
                         )
                     }

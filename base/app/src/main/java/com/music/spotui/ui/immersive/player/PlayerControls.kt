@@ -629,10 +629,19 @@ private fun ScrubTimesWithQuality(
     scrub: PlayerScrub,
     state: ImmersivePlayerState,
 ) {
-    frame.value
-    val shown = scrub.shown(state.positionMs(), state.durationMs)
-    val duration = state.durationMs.coerceAtLeast(0L)
-    val elapsed = (shown * duration).toLong()
+    val timeSecPair by remember(frame, scrub, state) {
+        derivedStateOf {
+            frame.value
+            val duration = state.durationMs.coerceAtLeast(0L)
+            val shown = scrub.shown(state.positionMs(), duration)
+            val elapsedMs = (shown * duration).toLong()
+            val elapsedSec = elapsedMs / 1000L
+            val remainingSec = (duration - elapsedMs).coerceAtLeast(0L) / 1000L
+            elapsedSec to remainingSec
+        }
+    }
+    val elapsedMs = timeSecPair.first * 1000L
+    val remainingMs = timeSecPair.second * 1000L
     val timeColor = LocalPlayerTint.current.copy(alpha = 0.72f)
     Row(
         modifier = Modifier
@@ -641,7 +650,7 @@ private fun ScrubTimesWithQuality(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = formatTime(elapsed),
+            text = formatTime(elapsedMs),
             style = Immersive.Caption,
             color = timeColor,
             maxLines = 1,
@@ -655,7 +664,7 @@ private fun ScrubTimesWithQuality(
             PlaybackQualityBadge(state = state)
         }
         Text(
-            text = "-" + formatTime(duration - elapsed),
+            text = "-" + formatTime(remainingMs),
             style = Immersive.Caption,
             color = timeColor,
             maxLines = 1,

@@ -10,7 +10,8 @@ class AppRepository constructor(private val api: Api = Graph.api) {
 
     suspend fun searchEverything(query: String) = api.searchEverything(query)
 
-    suspend fun provideArtistOverview(artistName: String, artistId: String = "", warmOnly: Boolean = false) = api.getArtistOverview(artistName, artistId, warmOnly)
+    suspend fun provideArtistOverview(artistName: String, artistId: String = "", warmOnly: Boolean = false) =
+        api.getArtistOverview(artistName, artistId, warmOnly)
 
     /** Show (or book) page: header plus episodes / chapters in one flow. */
     suspend fun provideShowPage(showId: String) = api.getShowPage(showId)
