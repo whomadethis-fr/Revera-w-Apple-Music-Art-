@@ -154,6 +154,7 @@ object OfflineStore {
         refreshPublicMode(context)
         // Only the private store's files: a file in the Download folder must never be encrypted.
         val plain = load(File(context.filesDir, "offline")).filter { it.parentFile == audioDir }
+        OfflineVisuals.syncExistingDownloads(context.applicationContext)
         // Songs downloaded before encryption existed: encrypted once, in the background. One file at a
         // time under [folderLock], and not after the folder was moved (another account's in its place,
         // where a file of the same name would be read as this one's): what is left goes at the next launch.
@@ -193,6 +194,7 @@ object OfflineStore {
         root = dir
         tracks.clear()
         audioDir.mkdirs(); coverDir.mkdirs()
+        OfflineVisuals.init(dir)
         // The index lists only finished files; anything else in the folders is a leftover.
         // An index that cannot be read fully is never trusted to delete anything: the last
         // good copy is used instead, and if that fails too the files are all kept. Only the
@@ -221,6 +223,7 @@ object OfflineStore {
             coverDir.listFiles()?.forEach { if (it.name !in covers) it.delete() }
             val lyrics = kept.map { lyricsName(it.trackId) }.toSet()
             lyricsDir.listFiles()?.forEach { if (it.name !in lyrics) it.delete() }
+            OfflineVisuals.pruneOrphans(kept)
         } else {
             val aside = keepAside(audioDir, names, File(recoveredDir, "audio")) +
                 (if (isPublicAudio) keepAside(publicSongDir, publicNames, File(recoveredDir, "public-audio")) else 0) +
@@ -277,12 +280,23 @@ object OfflineStore {
         }
     }
 
+    fun updateCoverName(trackId: String, coverName: String) {
+        if (coverName.isBlank()) return
+        synchronized(lock) {
+            val existing = tracks[trackId] ?: return
+            if (existing.cover == coverName) return
+            tracks[trackId] = existing.copy(cover = coverName)
+            writeIndex()
+        }
+    }
+
     fun remove(trackId: String) {
         synchronized(lock) {
             val t = tracks.remove(trackId) ?: return
             audioFile(t).delete()
             if (t.cover.isNotBlank()) File(coverDir, t.cover).delete()
             lyricsFile(trackId)?.delete()
+            OfflineVisuals.onTrackRemoved(trackId, tracks.values)
             writeIndex()
             deleted(listOf(t))
         }
@@ -299,6 +313,7 @@ object OfflineStore {
             if (isPublicAudio) publicSongDir.listFiles()?.forEach { it.delete() }
             coverDir.listFiles()?.forEach { it.delete() }
             lyricsDir.listFiles()?.forEach { it.delete() }
+            OfflineVisuals.removeAll()
             writeIndex()
             deleted(all)
         }
@@ -314,7 +329,7 @@ object OfflineStore {
         android.os.Handler(android.os.Looper.getMainLooper()).post { com.music.spotui.di.LocalPlayer.downloadsDeleted(songs) }
     }
 
-    fun totalBytes(): Long = tracks.values.sumOf { it.bytes }
+    fun totalBytes(): Long = tracks.values.sumOf { it.bytes } + OfflineVisuals.totalBytes()
 
     /** A working internet connection (else downloaded songs play from the phone). */
     fun isOnline(context: Context): Boolean {
@@ -331,7 +346,14 @@ object OfflineStore {
     /** Downloaded songs, newest first. */
     fun list(): List<OfflineTrack> = tracks.values.sortedByDescending { it.addedAt }
 
-    fun coverFile(t: OfflineTrack): File? = t.cover.takeIf { it.isNotBlank() }?.let { File(coverDir, it) }?.takeIf { it.isFile }
+    fun coverFile(t: OfflineTrack): File? = t.cover.takeIf { it.isNotBlank() }?.let { File(coverDir, it) }?.takeIf { it.isFile && it.length() >= 256L }
+
+    /** Local `file://` URI for a downloaded song's saved cover image, or null if not downloaded/saved. */
+    fun localCoverUri(trackId: String): String? {
+        if (trackId.isBlank() || !::root.isInitialized) return null
+        val t = tracks[trackId] ?: return null
+        return coverFile(t)?.let { Uri.fromFile(it).toString() }
+    }
 
     /** For the local player (player, mini player, notification…). */
     fun toLocalTrack(t: OfflineTrack) = LocalTrack(

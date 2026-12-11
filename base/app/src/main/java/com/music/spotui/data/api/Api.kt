@@ -474,14 +474,24 @@ class Api constructor(
             playlists = music.playlists.items.map(::playlistEntry),
         )
         emit(Response.Success(base))
-        val (shows, episodes) = coroutineScope {
-            val s = async { searchRequest { api.search.shows(query, limit = 12).items }.getOrDefault(emptyList()) }
-            val e = async { searchRequest { api.search.episodes(query, limit = 12).items }.getOrDefault(emptyList()) }
-            s.await() to e.await()
+        val (shows, episodes, lyricHits) = coroutineScope {
+            val s = async {
+                if (!Features.PODCASTS) emptyList()
+                else searchRequest { api.search.shows(query, limit = 12).items }.getOrDefault(emptyList())
+            }
+            val e = async {
+                if (!Features.PODCASTS) emptyList()
+                else searchRequest { api.search.episodes(query, limit = 12).items }.getOrDefault(emptyList())
+            }
+            val l = async {
+                runCatching { LyricsSearch.search(query, base.songs, ::songOf) }.getOrDefault(emptyList())
+            }
+            Triple(s.await(), e.await(), l.await())
         }
-        if (shows.isNotEmpty() || episodes.isNotEmpty()) emit(Response.Success(base.copy(
+        if (shows.isNotEmpty() || episodes.isNotEmpty() || lyricHits.isNotEmpty()) emit(Response.Success(base.copy(
             shows = shows.map { PodcastModel(it.uri.substringAfterLast(':'), it.title, it.subtitle.orEmpty(), cover(it.images)) },
             episodes = episodes.map(::episodeSong),
+            lyricMatches = lyricHits,
         )))
     }
 

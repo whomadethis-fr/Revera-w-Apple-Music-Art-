@@ -208,14 +208,47 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     /** The engine registered on the account now, or null. */
     override val current: kotlinx.coroutines.flow.StateFlow<NativeEngine?> = _current
 
+    private fun windowedOrderFor(contextUri: String, trackUri: String?, index: Int?, order: List<String>?): Pair<List<String>?, Int?> {
+        var cleaned = order?.mapNotNull { it.substringBefore('|').trim().takeIf { u -> u.startsWith("spotify:") } }
+            ?.takeIf { it.isNotEmpty() }
+        if (cleaned == null && contextUri == "spotify:collection:tracks" && trackUri != null) {
+            val preserved = SongPlayer.preservedSongsFor(contextUri)
+                .mapNotNull { s -> s.spotifyTrackId.takeIf { it.isNotBlank() }?.let { "spotify:track:$it" } }
+            cleaned = if (preserved.isNotEmpty()) preserved else listOf(trackUri)
+        }
+        if (cleaned == null) return null to index
+        val pos = trackUri?.let { cleaned.indexOf(it) }?.takeIf { it >= 0 }
+            ?: index?.takeIf { it in cleaned.indices }
+        val windowed = if (pos != null) {
+            val maxWindow = minOf(cleaned.size, 150)
+            val tail = cleaned.subList(pos, minOf(cleaned.size, pos + maxWindow))
+            if (tail.size < maxWindow && pos > 0) tail + cleaned.subList(0, minOf(pos, maxWindow - tail.size)) else tail
+        } else if (trackUri != null) {
+            (listOf(trackUri) + cleaned.filter { it != trackUri }).take(150)
+        } else {
+            cleaned.take(150)
+        }
+        val effectiveIdx = if (trackUri != null) 0 else index
+        return windowed to effectiveIdx
+    }
+
     override suspend fun play(contextUri: String, trackUri: String?, index: Int?, positionMs: Long?, order: List<String>?, shuffle: Boolean?) {
         queuedSteps.set(0)
         val e = runCatching { ready() }.getOrElse { setAside("it did not start (${it.message})"); throw it }
         foreground()
         commandAtMs = System.currentTimeMillis()
         val since = e.clockMs()
-        if (trackUri != null && trackUri != contextUri) e.play(contextUri, trackUri, index, order = order?.takeIf { it.isNotEmpty() }, shuffle = shuffle)
-        else e.play(contextUri, shuffle = shuffle)
+        val (windowedOrder, effectiveIdx) = windowedOrderFor(contextUri, trackUri, index, order)
+        val effectiveShuffle = if (!windowedOrder.isNullOrEmpty()) false else shuffle
+        val playCtx = if (contextUri == "spotify:collection:tracks" && !windowedOrder.isNullOrEmpty()) {
+            // Keep context URI while providing explicit pages so Connect/NativeEngine plays cleanly.
+            contextUri
+        } else contextUri
+        if (trackUri != null && (trackUri != playCtx || !windowedOrder.isNullOrEmpty())) {
+            e.play(playCtx, trackUri, effectiveIdx, order = windowedOrder?.takeIf { it.isNotEmpty() }, shuffle = effectiveShuffle)
+        } else {
+            e.play(playCtx, order = windowedOrder?.takeIf { it.isNotEmpty() }, shuffle = effectiveShuffle)
+        }
         if (positionMs != null && positionMs > 0 && e.awaitLoaded(trackUri ?: contextUri.takeIf { it.startsWith("spotify:track:") }, since, LOAD_WAIT_MS)) e.seekTo(positionMs)
     }
     override suspend fun pause() { lastPauseAt = System.currentTimeMillis(); queuedSteps.set(0); engine?.pause() }
@@ -251,11 +284,17 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         foreground()
         commandAtMs = System.currentTimeMillis()
         if (item.provider == "queue" || !item.uid.isNullOrBlank()) {
-            e.skipTo(item.uri, item.uid)
-        } else if (!contextUri.isNullOrBlank() && item.uri != contextUri) {
-            e.play(contextUri, item.uri, null, order = order?.takeIf { it.isNotEmpty() }, shuffle = shuffle)
-        } else {
-            e.play(item.uri, shuffle = shuffle)
+            val jumped = runCatching { e.skipTo(item.uri, item.uid) }.isSuccess
+            if (jumped) return
+        }
+        val targetCtx = contextUri?.takeIf { it.isNotBlank() } ?: item.uri
+        val (windowedOrder, effectiveIdx) = windowedOrderFor(targetCtx, item.uri, null, order)
+        val effectiveOrder = windowedOrder ?: listOf(item.uri)
+        val playRes = runCatching {
+            e.play(targetCtx, item.uri, effectiveIdx ?: 0, order = effectiveOrder, shuffle = false)
+        }
+        if (playRes.isFailure) {
+            e.play(item.uri, item.uri, 0, order = listOf(item.uri), shuffle = false)
         }
     }
 

@@ -10,6 +10,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.media.PlaybackParams
 import android.os.Handler
@@ -84,6 +85,10 @@ object SoloistAudio {
         private set
 
     private val playedUs = AtomicLong(0L)
+    private val writtenFrames = AtomicLong(0L)
+    private val headWrapHigh = AtomicLong(0L)
+    private val lastRawHead = AtomicLong(0L)
+    private val hwTimestamp = AudioTimestamp()
     private var delayedPauseFlush: Runnable? = null
 
     private val noisyReceiver = object : BroadcastReceiver() {
@@ -114,6 +119,70 @@ object SoloistAudio {
 
     fun playedMs(): Double = playedUs.get() / 1000.0
 
+    /**
+     * Total PCM frames actually consumed by the Android AudioTrack hardware DAC since the last
+     * flush/track creation. Automatically reflects AudioTrack PlaybackParams speed changes and
+     * pauses cleanly on underrun or cork.
+     */
+    fun playbackHeadFrames(): Long = synchronized(gate) {
+        val t = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED } ?: return@synchronized 0L
+        val raw = runCatching { t.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
+        val prev = lastRawHead.get()
+        if (raw < prev && (prev - raw) > 0x7FFFFFFFL) {
+            headWrapHigh.addAndGet(1L shl 32)
+        }
+        lastRawHead.set(raw)
+        headWrapHigh.get() + raw
+    }
+
+    /**
+     * Live end-to-end AudioTrack hardware latency in milliseconds, measured via [AudioTimestamp]
+     * with a deterministic queued-frame fallback before the first hardware timestamp locks.
+     */
+    fun hardwareLatencyMs(): Long = synchronized(gate) {
+        val rate = configuredRate
+        if (rate <= 0) return@synchronized 120L
+        val t = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED } ?: return@synchronized 120L
+        val written = writtenFrames.get()
+        val gotTs = runCatching { t.getTimestamp(hwTimestamp) }.getOrDefault(false)
+        if (gotTs && hwTimestamp.framePosition >= 0L) {
+            val queuedFrames = (written - hwTimestamp.framePosition).coerceAtLeast(0L)
+            val ageMs = ((System.nanoTime() - hwTimestamp.nanoTime) / 1_000_000L).coerceIn(0L, 400L)
+            val queuedMs = (queuedFrames * 1000L) / rate
+            val est = (queuedMs - ageMs).coerceIn(20L, 1_500L)
+            return@synchronized est
+        }
+        val head = playbackHeadFrames()
+        val queuedFrames = (written - head).coerceAtLeast(0L)
+        val queuedMs = (queuedFrames * 1000L) / rate
+        (queuedMs + 75L).coerceIn(40L, 1_500L)
+    }
+
+    /**
+     * Immediately silences, pauses, flushes, and abandons focus on Soloist's AudioTrack so
+     * switching playback to another audio source never produces duplicate or overlapping sound.
+     */
+    fun stopAndSilence() {
+        cancelPendingPause()
+        synchronized(gate) {
+            stopped = true
+            isOutputPlaying = false
+            aheadMs = 0
+            track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }?.let { t ->
+                runCatching {
+                    t.setVolume(0f)
+                    if (t.playState == AudioTrack.PLAYSTATE_PLAYING) t.pause()
+                    t.flush()
+                }
+            }
+            writtenFrames.set(0L)
+            headWrapHigh.set(0L)
+            lastRawHead.set(0L)
+        }
+        abandonAudioFocus()
+        unregisterNoisy()
+    }
+
     fun setRelaxCallFocus(relax: Boolean) {
         relaxCallFocus = relax
         if (relax) abandonAudioFocus()
@@ -127,6 +196,7 @@ object SoloistAudio {
             val t = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED } ?: return
             applyPlaybackParamsLocked(t, spd, pit)
         }
+        SoloistEngine.onAudioSpeedChanged()
     }
 
     private fun applyPlaybackParamsLocked(t: AudioTrack, spd: Float, pit: Float) {
@@ -279,6 +349,10 @@ object SoloistAudio {
                         writtenSampleBytes = 2
                     }
                     if (writtenBytes > 0) {
+                        val bytesPerFrame = channels * writtenSampleBytes
+                        if (bytesPerFrame > 0) {
+                            writtenFrames.addAndGet((writtenBytes / bytesPerFrame).toLong())
+                        }
                         val bytesPerSec = rate.toLong() * channels * writtenSampleBytes.toLong()
                         if (bytesPerSec > 0L) {
                             playedUs.addAndGet(writtenBytes * 1_000_000L / bytesPerSec)
@@ -304,6 +378,9 @@ object SoloistAudio {
                     aheadMs = 0
                     flushedAt = SystemClock.elapsedRealtime()
                     synchronized(gate) {
+                        writtenFrames.set(0L)
+                        headWrapHigh.set(0L)
+                        lastRawHead.set(0L)
                         track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }?.let { t ->
                             runCatching {
                                 val wasPlaying = t.playState == AudioTrack.PLAYSTATE_PLAYING
@@ -313,6 +390,7 @@ object SoloistAudio {
                             }
                         }
                     }
+                    SoloistEngine.onAudioFlushed()
                 }
                 'N' -> {
                     SoloistEngine.onAudioBegan()
@@ -517,6 +595,9 @@ object SoloistAudio {
         track = null
         configuredRate = 0
         configuredChannels = 0
+        writtenFrames.set(0L)
+        headWrapHigh.set(0L)
+        lastRawHead.set(0L)
         runCatching {
             if (old.playState == AudioTrack.PLAYSTATE_PLAYING) old.pause()
             old.flush()

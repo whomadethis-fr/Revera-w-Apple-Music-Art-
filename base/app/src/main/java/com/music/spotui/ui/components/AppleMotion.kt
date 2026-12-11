@@ -44,19 +44,75 @@ fun rememberArtistMotion(name: String): String? {
 
 @Composable
 fun rememberAlbumMotion(album: String, artist: String): String? {
-    val allowed = motionAllowed() && com.music.spotui.data.preferences.FullscreenMotionCoverPref.on
+    val energy by app.myspoti.power.EnergySettings.state.collectAsStateWithLifecycle()
+    val local = remember(album, artist) {
+        com.music.spotui.data.offline.OfflineVisuals.localTallMotionUri(album, artist)
+    }
+    val fullscreenOn = com.music.spotui.data.preferences.FullscreenMotionCoverPref.effectiveFullscreen &&
+        com.music.spotui.data.preferences.AppleArtworkPref.on
+    if (local != null && energy.policy.allowCanvas && fullscreenOn) return local
+    val allowed = motionAllowed() && com.music.spotui.data.preferences.FullscreenMotionCoverPref.effectiveFullscreen
     return rememberMotionCover(album, artist, allowed).url.takeIf {
         allowed && com.music.spotui.data.preferences.AppleArtworkPref.on
     }
 }
 
-/** Square 1:1 animated cover URL used inside framed sleeves when full-screen motion covers are off. */
+/** Square 1:1 animated cover URL used inside framed sleeves and Now Playing mini header. */
 @Composable
-fun rememberSquareAlbumMotion(album: String, artist: String, allowedExtra: Boolean = true): String? {
-    val allowed = allowedExtra && motionAllowed() &&
+fun rememberSquareAlbumMotion(
+    album: String,
+    artist: String,
+    allowedExtra: Boolean = true,
+    allowWhenFullscreen: Boolean = false,
+): String? {
+    val energy by app.myspoti.power.EnergySettings.state.collectAsStateWithLifecycle()
+    val local = remember(album, artist) {
+        com.music.spotui.data.offline.OfflineVisuals.localSquareMotionUri(album, artist)
+    }
+    val squarePref = allowedExtra &&
         com.music.spotui.data.preferences.AppleArtworkPref.on &&
-        !com.music.spotui.data.preferences.FullscreenMotionCoverPref.on
+        com.music.spotui.data.preferences.ArtworkDisplayPref.squareMotionEnabled &&
+        (allowWhenFullscreen || !com.music.spotui.data.preferences.ArtworkDisplayPref.tallMotionEnabled)
+    if (local != null && energy.policy.allowCanvas && squarePref) return local
+    val allowed = motionAllowed() && squarePref
     return rememberSquareMotionCover(album, artist, allowed).url.takeIf { allowed }
+}
+
+/**
+ * Pure resolution helper ensuring Apple Music motion always takes precedence over Spotify Canvas:
+ * - Full-Screen Motion ([tallAllowed]): returns [tallUrl] when available; while Apple Music is
+ *   still resolving (`!tallDone`), returns `null` so Spotify Canvas never starts or flashes first.
+ *   Only falls back to [spotifyCanvas] once Apple Music finishes with no motion cover.
+ * - Square Motion ([preferSquareBeforeCanvas]): suppresses [spotifyCanvas] (`null`) whenever
+ *   [squareUrl] is available or Apple Music is still resolving (`!squareDone`), letting the 1:1
+ *   Apple Music animated cover play inside the framed sleeve; falls back to [spotifyCanvas] only
+ *   when Apple Music has no motion cover (`squareDone && squareUrl == null`).
+ */
+fun resolvePlayerCanvasUrl(
+    show: Boolean,
+    tallAllowed: Boolean,
+    tallDone: Boolean,
+    tallUrl: String?,
+    preferSquareBeforeCanvas: Boolean,
+    squareDone: Boolean,
+    squareUrl: String?,
+    spotifyCanvas: String?,
+): String? {
+    if (!show) return null
+    if (tallAllowed) {
+        return when {
+            tallUrl != null -> tallUrl
+            !tallDone -> null
+            else -> spotifyCanvas
+        }
+    }
+    if (preferSquareBeforeCanvas) {
+        return when {
+            squareUrl != null || !squareDone -> null
+            else -> spotifyCanvas
+        }
+    }
+    return spotifyCanvas
 }
 
 /**
@@ -73,11 +129,16 @@ fun MotionVideo(
     val context = LocalContext.current
     var shown by remember(url) { mutableStateOf(false) }
     val exo = remember(url) {
-        val cached = androidx.media3.datasource.cache.CacheDataSource.Factory()
-            .setCache(SongPlayer.mediaCache(context.applicationContext))
-            .setUpstreamDataSourceFactory(androidx.media3.datasource.DefaultHttpDataSource.Factory())
-        androidx.media3.exoplayer.ExoPlayer.Builder(context.applicationContext)
-            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(cached))
+        val appCtx = context.applicationContext
+        val dataSourceFactory = if (url.startsWith("file:")) {
+            androidx.media3.datasource.DefaultDataSource.Factory(appCtx)
+        } else {
+            androidx.media3.datasource.cache.CacheDataSource.Factory()
+                .setCache(SongPlayer.mediaCache(appCtx))
+                .setUpstreamDataSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(appCtx))
+        }
+        androidx.media3.exoplayer.ExoPlayer.Builder(appCtx)
+            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory))
             .build().apply {
                 repeatMode = androidx.media3.common.Player.REPEAT_MODE_ALL
                 volume = 0f

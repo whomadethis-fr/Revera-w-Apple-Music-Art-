@@ -111,6 +111,20 @@ object AppleCatalog {
             .firstNotNullOfOrNull { (videos[it] as? JsonObject)?.text("video")?.ifBlank { null } }
     }
 
+    /** Synchronous cache peek for [motionCover]: `(hitInCache, urlOrNull)`. */
+    fun peekMotionCover(album: String, artist: String): Pair<Boolean, String?> {
+        if (!com.music.spotui.data.preferences.AppleArtworkPref.on || album.isBlank() || artist.isBlank()) return true to null
+        val raw = cache["motion/${artist.lowercase()}/${album.lowercase()}"] ?: return false to null
+        return true to raw.ifEmpty { null }
+    }
+
+    /** Synchronous cache peek for [squareMotionCover]: `(hitInCache, urlOrNull)`. */
+    fun peekSquareMotionCover(album: String, artist: String): Pair<Boolean, String?> {
+        if (!com.music.spotui.data.preferences.AppleArtworkPref.on || album.isBlank() || artist.isBlank()) return true to null
+        val raw = cache["motion-square/${artist.lowercase()}/${album.lowercase()}"] ?: return false to null
+        return true to raw.ifEmpty { null }
+    }
+
     /** The album's full-screen (tall) moving cover, an HLS loop, or null. */
     suspend fun motionCover(context: Context, album: String, artist: String): String? =
         albumMotionLookup(context, album, artist, cachePrefix = "motion", ::tallMotionOf)

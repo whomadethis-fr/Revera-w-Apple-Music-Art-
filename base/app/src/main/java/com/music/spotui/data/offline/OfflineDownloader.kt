@@ -287,6 +287,8 @@ object OfflineDownloader {
                 // Its lyrics kept with it, for playing offline (looked up behind, one song at a time).
                 if (com.music.spotui.data.preferences.LyricsOfflinePref.on) com.music.spotui.data.api.LyricsApi.keepForOffline(
                     com.music.spotui.data.api.LyricsApi.Track(r.trackId, r.title, r.artist, r.album, r.durationMs, r.coverUrl))
+                // Save Spotify Canvas, Apple Motion covers (tall & square), and verify cover JPEG for offline playback.
+                OfflineVisuals.keepForOffline(Graph.app, t.trackId, t.artist, t.album, t.coverUrl)
                 null
             } catch (e: CancellationException) {
                 throw e
@@ -356,8 +358,10 @@ object OfflineDownloader {
                 // The cover, downloaded now: it is embedded in the file below, and kept
                 // beside it as the <trackId>.jpg Orpheon's own screens read.
                 val coverFile = runCatching {
+                    val url = meta.coverUrl.takeIf { it.isNotBlank() && !it.startsWith("file:") } ?: return@runCatching null
                     val c = File(OfflineStore.coverDir, "${r.trackId}.jpg")
-                    httpGet(app.myspoti.host.android.Covers.large(meta.coverUrl), c); c
+                    httpGet(app.myspoti.host.android.Covers.large(url), c)
+                    if (c.isFile && c.length() >= 256L) c else { c.delete(); null }
                 }.getOrNull()
                 // Standard metadata, lyrics, and the cover are embedded before encryption
                 // (private) or the MediaStore scan (public), so both see the final file.

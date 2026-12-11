@@ -60,15 +60,24 @@ fun List<HomeSection>.withoutPodcastShows(): List<HomeSection> =
  * ([localized] is the app's own wording, for a feed in the phone's language). New releases are
  * still behind the bell and under Search.
  */
-fun List<HomeSection>.withoutNewReleases(localized: String = ""): List<HomeSection> =
-    filterNot { section ->
-        listOf(section.title, section.subtitle).any { heading ->
-            NEW_RELEASE_HEADING.containsMatchIn(heading) ||
-                (localized.isNotBlank() && heading.contains(localized, ignoreCase = true))
+fun List<HomeSection>.withoutNewReleases(localized: String = ""): List<HomeSection> {
+    val normalizedLocalized = normalizeHeading(localized)
+    return filterNot { section ->
+        listOf(section.title, section.subtitle).any { raw ->
+            val heading = normalizeHeading(raw)
+            heading.isNotEmpty() && (
+                NEW_RELEASE_HEADING.containsMatchIn(heading) ||
+                    (normalizedLocalized.isNotEmpty() && heading.contains(normalizedLocalized, ignoreCase = true))
+                )
         }
     }
+}
 
-private val NEW_RELEASE_HEADING = Regex("""\bnew\s+releases?\b""", RegexOption.IGNORE_CASE)
+private fun normalizeHeading(text: String): String =
+    text.replace(HEADING_NON_WORD, " ").trim()
+
+private val HEADING_NON_WORD = Regex("""[^\p{L}\p{N}]+""")
+private val NEW_RELEASE_HEADING = Regex("""\bnew\s+(?:releases?|music)\b""", RegexOption.IGNORE_CASE)
 
 /** Spotify books and chapters have distinct URIs even though Home uses one show model. */
 fun List<HomeSection>.filterHomeShows(hidePodcasts: Boolean, hideAudiobooks: Boolean): List<HomeSection> =

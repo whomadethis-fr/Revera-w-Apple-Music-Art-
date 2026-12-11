@@ -138,7 +138,7 @@ fun rememberImmersiveBackdrop(): LayerBackdrop = rememberLayerBackdrop()
 
 internal val LocalGlassExport = compositionLocalOf<LayerBackdrop?> { null }
 
-private const val GLASS_RESOLUTION_SCALE = 0.33f
+private const val GLASS_RESOLUTION_SCALE = 0.26f
 private const val THIN_DP = 56f
 private const val LARGE_DP = 200f
 
@@ -200,8 +200,8 @@ internal fun Modifier.immersiveLiquidGlass(
     val rimInt = LiquidGlassPref.rimIntensity
 
     val scale = when {
-        lowPerf || powerSave || LiquidGlassPref.preset == LiquidGlassPreset.LIGHTWEIGHT -> 0.25f
-        LiquidGlassPref.preset == LiquidGlassPreset.FULL -> 0.38f
+        lowPerf || powerSave || LiquidGlassPref.preset == LiquidGlassPreset.LIGHTWEIGHT -> 0.22f
+        LiquidGlassPref.preset == LiquidGlassPreset.FULL -> 0.30f
         else -> GLASS_RESOLUTION_SCALE
     }
 
@@ -248,7 +248,20 @@ internal fun Modifier.immersiveLiquidGlass(
         block
     }
 
-    val surface = remember(resolvedTintBase, adaptive, transparency, tintStrength, reflectionInt, highlightInt, isLight) {
+    val sheenBrush = remember(reflectionInt, highlightInt, isLight) {
+        val sheenAlpha = (0.14f * reflectionInt + 0.06f * highlightInt).coerceIn(0f, if (isLight) 0.32f else 0.24f)
+        if (sheenAlpha > 0.01f) {
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = sheenAlpha),
+                0.38f to Color.White.copy(alpha = sheenAlpha * 0.18f),
+                1f to Color.Transparent,
+            )
+        } else {
+            null
+        }
+    }
+
+    val surface = remember(resolvedTintBase, adaptive, transparency, tintStrength, sheenBrush, isLight) {
         val block: DrawScope.() -> Unit = {
             val depth = ((size.minDimension / density - THIN_DP) / (LARGE_DP - THIN_DP)).coerceIn(0f, 1f)
             val baseAlpha = if (adaptive) {
@@ -265,17 +278,8 @@ internal fun Modifier.immersiveLiquidGlass(
                 tint.alpha
             }
             drawRect(color = resolvedTintBase.copy(alpha = baseAlpha.coerceIn(0.08f, 0.92f)), size = size)
-            // Soft specular top reflection sheen controlled by reflectionIntensity & highlightIntensity.
-            val sheenAlpha = (0.14f * reflectionInt + 0.06f * highlightInt).coerceIn(0f, if (isLight) 0.32f else 0.24f)
-            if (sheenAlpha > 0.01f) {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = sheenAlpha),
-                        0.38f to Color.White.copy(alpha = sheenAlpha * 0.18f),
-                        1f to Color.Transparent,
-                    ),
-                    size = size,
-                )
+            if (sheenBrush != null) {
+                drawRect(brush = sheenBrush, size = size)
             }
         }
         block

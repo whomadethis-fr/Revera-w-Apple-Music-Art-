@@ -5,6 +5,7 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.DecayAnimationSpec
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.exponentialDecay
@@ -42,7 +43,7 @@ object ImmersiveMotion {
      * controls shrinking): a soft spring with a hint of overshoot. Snaps under "reduce motion".
      */
     fun <T> chromeSpring(reduce: Boolean = false): androidx.compose.animation.core.FiniteAnimationSpec<T> =
-        if (reduce) androidx.compose.animation.core.snap() else spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
+        if (reduce) androidx.compose.animation.core.snap() else spring(dampingRatio = 0.86f, stiffness = 340f)
 
     /**
      * The one set of durations and springs of the Immersive look (iOS 26 feel): everything that
@@ -81,7 +82,7 @@ object ImmersiveMotion {
         else spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 195f, visibilityThreshold = 0.5f)
 
     /** A page pushed or popped by the nav host. */
-    private const val PAGE_MS = 380
+    private const val PAGE_MS = 360
 
     /**
      * Enter/exit specs for `NavHost` in the Immersive look. Switching between the three tabs is
@@ -125,9 +126,9 @@ object ImmersiveMotion {
                 still -> ExitTransition.None
                 toAlbum -> androidx.compose.animation.scaleOut(
                     targetScale = 0.97f,
-                    animationSpec = tween(280),
+                    animationSpec = tween(280, easing = FastOutSlowInEasing),
                 )
-                else -> slideOutHorizontally(tween(PAGE_MS)) { -it / 3 }
+                else -> slideOutHorizontally(tween(PAGE_MS, easing = FastOutSlowInEasing)) { -it / 3 }
             }
         }
 
@@ -139,9 +140,9 @@ object ImmersiveMotion {
                 still -> fadeIn(tween(FADE_MS))
                 fromAlbum -> androidx.compose.animation.scaleIn(
                     initialScale = 0.97f,
-                    animationSpec = tween(260),
-                ) + fadeIn(tween(200))
-                else -> slideInHorizontally(tween(PAGE_MS)) { -it / 3 }
+                    animationSpec = tween(260, easing = FastOutSlowInEasing),
+                ) + fadeIn(tween(200, easing = FastOutSlowInEasing))
+                else -> slideInHorizontally(tween(PAGE_MS, easing = FastOutSlowInEasing)) { -it / 3 }
             }
         }
 
@@ -153,9 +154,9 @@ object ImmersiveMotion {
                 still -> ExitTransition.None
                 fromAlbum -> androidx.compose.animation.scaleOut(
                     targetScale = 0.92f,
-                    animationSpec = tween(240),
-                ) + androidx.compose.animation.fadeOut(tween(220))
-                else -> slideOutHorizontally(tween(PAGE_MS)) { it }
+                    animationSpec = tween(240, easing = FastOutSlowInEasing),
+                ) + androidx.compose.animation.fadeOut(tween(220, easing = FastOutSlowInEasing))
+                else -> slideOutHorizontally(tween(PAGE_MS, easing = FastOutSlowInEasing)) { it }
             }
         }
     }

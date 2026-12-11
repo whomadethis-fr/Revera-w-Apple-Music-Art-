@@ -368,17 +368,49 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
         ),
     ) {
         item(key = "header") {
+            val ctx = SongPlayer.nowPlaying.value.contextUri
+            val smartOn = com.music.spotui.ui.screens.SmartShuffle.on.value != null &&
+                com.music.spotui.ui.screens.SmartShuffle.on.value == ctx
             QueueHeader(
                 onSaveAsPlaylist = if (saveableTrackIds.isNotEmpty()) { { saveDialogOpen = true } } else null,
-                onSurpriseMe = {
-                    if (!moodBusy) {
-                        moodBusy = true
-                        discoveryScope.launch {
-                            try {
-                                com.music.spotui.ui.components.QueueDiscovery.surpriseMe(context, recProvider)
-                            } finally {
-                                moodBusy = false
+                smartOn = smartOn,
+                onSmartShuffle = {
+                    when {
+                        smartOn -> {
+                            com.music.spotui.ui.screens.SmartShuffle.on.value = null
+                            SongPlayer.setShuffle(false)
+                        }
+                        com.music.spotui.ui.screens.SmartShuffle.canPlay(ctx) -> {
+                            if (!moodBusy) {
+                                moodBusy = true
+                                com.music.spotui.ui.screens.SmartShuffle.on.value = ctx
+                                android.widget.Toast.makeText(
+                                    context,
+                                    context.getString(R.string.smart_shuffle_on),
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                                discoveryScope.launch {
+                                    try {
+                                        if (!com.music.spotui.ui.screens.SmartShuffle.startFor(ctx)) {
+                                            com.music.spotui.ui.screens.SmartShuffle.on.value = null
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                context.getString(R.string.page_load_failed),
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    } finally {
+                                        moodBusy = false
+                                    }
+                                }
                             }
+                        }
+                        else -> {
+                            android.widget.Toast.makeText(
+                                context,
+                                context.getString(R.string.smart_shuffle_title),
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
                         }
                     }
                 },
@@ -444,10 +476,11 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
                     title = stringResource(R.string.next_in_queue),
                     modifier = Modifier.padding(top = 16.dp, bottom = 6.dp).then(queueMotion()),
                 ) {
+                    val queueSecondary = com.music.spotui.ui.immersive.player.LocalPlayerTint.current.copy(alpha = 0.68f)
                     Text(
                         text = stringResource(R.string.clear_queue),
                         style = Immersive.Subhead,
-                        color = Immersive.TextSecondary,
+                        color = queueSecondary,
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable { SongPlayer.clearQueue() }
@@ -503,7 +536,7 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
                 Text(
                     text = stringResource(R.string.immersive_queue_empty),
                     style = Immersive.Body,
-                    color = Immersive.TextSecondary,
+                    color = com.music.spotui.ui.immersive.player.LocalPlayerTint.current.copy(alpha = 0.68f),
                     modifier = Modifier.padding(top = 32.dp),
                 )
             }
@@ -621,7 +654,7 @@ private fun QueueEntry(row: QRow, removed: SnapshotStateList<String>, dragging: 
                     Icon(
                         Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.immersive_queue_remove),
-                        tint = Immersive.TextSecondary,
+                        tint = com.music.spotui.ui.immersive.player.LocalPlayerTint.current.copy(alpha = 0.72f),
                         modifier = Modifier.size(22.dp),
                     )
                 }
@@ -639,7 +672,7 @@ private fun QueueEntry(row: QRow, removed: SnapshotStateList<String>, dragging: 
                 Icon(
                     Icons.Rounded.DragHandle,
                     contentDescription = stringResource(R.string.immersive_queue_reorder),
-                    tint = Immersive.TextSecondary,
+                    tint = com.music.spotui.ui.immersive.player.LocalPlayerTint.current.copy(alpha = 0.64f),
                     modifier = handle.size(40.dp).padding(8.dp),
                 )
             },
@@ -650,19 +683,26 @@ private fun QueueEntry(row: QRow, removed: SnapshotStateList<String>, dragging: 
 @Composable
 private fun QueueHeader(
     onSaveAsPlaylist: (() -> Unit)? = null,
-    onSurpriseMe: (() -> Unit)? = null,
+    smartOn: Boolean = false,
+    onSmartShuffle: (() -> Unit)? = null,
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = stringResource(R.string.immersive_queue_title),
             style = Immersive.Title,
+            color = com.music.spotui.ui.immersive.player.LocalPlayerTint.current,
             modifier = Modifier.weight(1f),
         )
-        if (onSurpriseMe != null) {
-            QueueToggle(Icons.Rounded.AutoAwesome, stringResource(R.string.queue_surprise_me), false, onSurpriseMe)
+        if (onSmartShuffle != null) {
+            QueueToggle(
+                icon = Icons.Rounded.AutoAwesome,
+                description = stringResource(R.string.smart_shuffle_title),
+                on = smartOn,
+                onClick = onSmartShuffle,
+            )
         }
         if (onSaveAsPlaylist != null) {
-            if (onSurpriseMe != null) Spacer(Modifier.width(8.dp))
+            if (onSmartShuffle != null) Spacer(Modifier.width(8.dp))
             QueueToggle(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.save_queue_as_playlist), false, onSaveAsPlaylist)
         }
     }
@@ -735,11 +775,13 @@ private fun QueueRow(
                 .background(Color.White.copy(alpha = 0.08f)),
         )
         Spacer(Modifier.width(12.dp))
+        val primaryTint = com.music.spotui.ui.immersive.player.LocalPlayerTint.current
+        val secondaryTint = primaryTint.copy(alpha = 0.68f)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
             Text(
                 text = title,
                 style = Immersive.Body,
-                color = if (isCurrent) Immersive.Accent else Immersive.Text,
+                color = if (isCurrent) Immersive.Accent else primaryTint,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -751,6 +793,7 @@ private fun QueueRow(
                 Text(
                     text = artist,
                     style = Immersive.Subhead,
+                    color = secondaryTint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

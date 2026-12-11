@@ -12,22 +12,55 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 
-/** Where this phone's sound goes: its speaker, a Bluetooth device or wired headphones. */
+/** Where this phone's sound goes: its speaker, headphones/Bluetooth, USB DAC, or car audio. */
 data class AudioRoute(val kind: Kind, val name: String) {
-    enum class Kind { SPEAKER, BLUETOOTH, WIRED, USB_DAC }
+    enum class Kind { SPEAKER, BLUETOOTH, WIRED, USB_DAC, CAR }
 
     companion object {
+        private val CAR_NAME_REGEX = Regex(
+            "(?i)\\b(car|auto|carplay|android auto|carlink|hands[- ]?free|uconnect|sync|mycar|mbux|idrive|mmi|entune|starlink|bluelink|honda|toyota|ford|bmw|audi|mercedes|volkswagen|vw|tesla|mazda|subaru|hyundai|kia|chevrolet|chevy|nissan|jeep|civic|camry|corolla|lexus|acura|volvo|porsche|fiat|skoda|renault|peugeot|gmc|dodge|chrysler|infiniti|genesis|rivian|lucid|jaguar|land rover)\\b"
+        )
+
+        private fun isCarMode(context: Context): Boolean = runCatching {
+            val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
+            uiMode?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_CAR
+        }.getOrDefault(false)
+
+        private fun looksLikeCarAudio(name: String): Boolean =
+            name.isNotBlank() && CAR_NAME_REGEX.containsMatchIn(name)
+
         fun current(context: Context): AudioRoute = runCatching {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             fun nameOf(device: AudioDeviceInfo) = runCatching { device.productName?.toString().orEmpty() }.getOrDefault("")
+            val inCarMode = isCarMode(context)
+
             outs.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY }
-                ?.let { return@runCatching AudioRoute(Kind.USB_DAC, nameOf(it)) }
+                ?.let { dev ->
+                    val label = nameOf(dev)
+                    if (inCarMode || looksLikeCarAudio(label)) return@runCatching AudioRoute(Kind.CAR, label)
+                    return@runCatching AudioRoute(Kind.USB_DAC, label)
+                }
             outs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER }
-                ?.let { return@runCatching AudioRoute(Kind.BLUETOOTH, nameOf(it)) }
+                ?.let { dev ->
+                    val label = nameOf(dev)
+                    if (inCarMode || looksLikeCarAudio(label)) return@runCatching AudioRoute(Kind.CAR, label)
+                    return@runCatching AudioRoute(Kind.BLUETOOTH, label)
+                }
+            outs.firstOrNull { it.type == AudioDeviceInfo.TYPE_AUX_LINE || it.type == AudioDeviceInfo.TYPE_BUS }
+                ?.let { dev ->
+                    val label = nameOf(dev)
+                    if (inCarMode || dev.type == AudioDeviceInfo.TYPE_BUS || looksLikeCarAudio(label)) {
+                        return@runCatching AudioRoute(Kind.CAR, label)
+                    }
+                }
             outs.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET }
-                ?.let { return@runCatching AudioRoute(Kind.WIRED, nameOf(it)) }
-            AudioRoute(Kind.SPEAKER, "")
+                ?.let { dev ->
+                    val label = nameOf(dev)
+                    if (inCarMode) return@runCatching AudioRoute(Kind.CAR, label)
+                    return@runCatching AudioRoute(Kind.WIRED, label)
+                }
+            if (inCarMode) AudioRoute(Kind.CAR, "") else AudioRoute(Kind.SPEAKER, "")
         }.getOrDefault(AudioRoute(Kind.SPEAKER, ""))
 
         /**

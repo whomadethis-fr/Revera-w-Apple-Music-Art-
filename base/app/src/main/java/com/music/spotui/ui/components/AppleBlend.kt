@@ -10,8 +10,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 
-/** An Apple Music motion cover, as opposed to a Spotify Canvas. */
-fun isAppleMotion(url: String): Boolean = url.substringAfter("://").substringBefore('/').endsWith(".apple.com")
+/** An Apple Music motion cover (remote or saved offline), as opposed to a Spotify Canvas. */
+fun isAppleMotion(url: String): Boolean =
+    url.substringAfter("://").substringBefore('/').endsWith(".apple.com") ||
+        url.contains("/apple_tall_") ||
+        url.contains("/apple_square_")
 
 /**
  * Apple's own layout: the 3:4 video across the top at its own shape (not zoomed to fill the

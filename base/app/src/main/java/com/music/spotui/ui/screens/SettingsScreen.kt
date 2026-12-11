@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -177,12 +179,16 @@ fun SettingsScreen(navController: NavController) {
             val session by com.music.spotui.extensions.Extensions.sessionSource.collectAsStateWithLifecycle()
             var showSoloistSetup by remember { mutableStateOf(false) }
             var showLyricsSources by remember { mutableStateOf(false) }
+            var showLyricsOffset by remember { mutableStateOf(false) }
             var showTypography by remember { mutableStateOf(false) }
             if (showSoloistSetup) {
                 com.music.spotui.ui.components.SoloistSetupSheet(onDismiss = { showSoloistSetup = false })
             }
             if (showLyricsSources) {
                 com.music.spotui.ui.components.LyricsSourcesSheet(onDismiss = { showLyricsSources = false })
+            }
+            if (showLyricsOffset) {
+                com.music.spotui.ui.components.SoloistLyricsSyncSheet(onDismiss = { showLyricsOffset = false })
             }
             if (showTypography) {
                 com.music.spotui.ui.components.TypographySettingsSheet(onDismiss = { showTypography = false })
@@ -193,10 +199,11 @@ fun SettingsScreen(navController: NavController) {
                 val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsStateWithLifecycle()
                 val connectName = remember(ctx) { com.music.spotui.soloist.SoloistNames.connectName(ctx) }
                 val soloistBadge = when {
-                    soloistState.active || soloistState.playing -> com.music.spotui.soloist.SoloistEngine.qualityLabel(ctx)
-                    soloistState.running && soloistState.loggedIn -> stringResource(R.string.soloist_row_ready)
-                    com.music.spotui.soloist.SoloistEngine.isEnabled(ctx) && com.music.spotui.soloist.SoloistEngine.canStart(ctx) ->
+                    !soloistState.bypassed && (soloistState.active || soloistState.playing) -> com.music.spotui.soloist.SoloistEngine.qualityLabel(ctx)
+                    !soloistState.bypassed && soloistState.running && soloistState.loggedIn -> stringResource(R.string.soloist_row_ready)
+                    (soloistState.enabled || com.music.spotui.soloist.SoloistEngine.isEnabled(ctx)) && com.music.spotui.soloist.SoloistEngine.canStart(ctx) ->
                         stringResource(R.string.soloist_row_autostart)
+                    com.music.spotui.soloist.SoloistEngine.isSetupComplete(ctx) -> "Off"
                     else -> stringResource(R.string.soloist_row_setup)
                 }
                 Column(
@@ -374,6 +381,17 @@ fun SettingsScreen(navController: NavController) {
                 Text(stringResource(R.string.lyrics_sources_tier_title), color = AppText, fontSize = 16.sp)
                 Text(com.music.spotui.data.preferences.LyricsSourceOrderPref.summaryTopThree(), color = AppMuted, fontSize = 12.sp)
             }
+            val lyricsOffsetMs by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsStateWithLifecycle()
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                com.music.spotui.soloist.SoloistEngine.loadLyricsOffset(ctx)
+            }
+            Column(
+                Modifier.fillMaxWidth().clickable { showLyricsOffset = true }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text("Lyrics sync offset · ${com.music.spotui.soloist.SoloistEngine.formatLyricsOffset(lyricsOffsetMs)}", color = AppText, fontSize = 16.sp)
+                Text("Fine-tune lyric timing ahead or behind the audio", color = AppMuted, fontSize = 12.sp)
+            }
             var wordSync by remember { mutableStateOf(com.music.spotui.data.preferences.isLyricsWordSync(ctx)) }
             OptionRow(
                 label = stringResource(R.string.lyrics_word_sync_title),
@@ -523,12 +541,66 @@ fun SettingsScreen(navController: NavController) {
                 checked = com.music.spotui.data.preferences.AppleArtworkPref.on,
                 onChecked = { com.music.spotui.data.preferences.AppleArtworkPref.set(ctx, it) },
             )
-            if (com.music.spotui.data.preferences.AppleArtworkPref.on) OptionRow(
-                label = stringResource(R.string.settings_motion_album_covers_title),
-                detail = stringResource(R.string.settings_motion_album_covers_detail),
-                checked = com.music.spotui.data.preferences.FullscreenMotionCoverPref.on,
-                onChecked = { com.music.spotui.data.preferences.FullscreenMotionCoverPref.set(ctx, it) },
-            )
+            run {
+                var styleMenuOpen by remember { mutableStateOf(false) }
+                val activeMode = com.music.spotui.data.preferences.ArtworkDisplayPref.mode
+                androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 64.dp)
+                            .clickable {
+                                com.music.spotui.di.Haptics.menuOpen()
+                                styleMenuOpen = true
+                            }
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                    ) {
+                        androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.settings_artwork_style_title), color = AppText, fontSize = 16.sp)
+                            Text(activeMode.summary, color = AppMuted, fontSize = 12.sp)
+                        }
+                        Text(
+                            text = activeMode.title,
+                            color = com.music.spotui.ui.theme.AppAccent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 12.dp),
+                        )
+                    }
+                    androidx.compose.material3.DropdownMenu(
+                        expanded = styleMenuOpen,
+                        onDismissRequest = { styleMenuOpen = false },
+                        containerColor = tone(0xFF282828),
+                    ) {
+                        com.music.spotui.data.preferences.ArtworkDisplayMode.entries.forEach { option ->
+                            val isSelected = option == activeMode
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = {
+                                    androidx.compose.foundation.layout.Column {
+                                        Text(
+                                            text = option.title,
+                                            color = if (isSelected) com.music.spotui.ui.theme.AppAccent else AppText,
+                                            fontSize = 15.sp,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                        Text(
+                                            text = option.summary,
+                                            color = AppMuted,
+                                            fontSize = 12.sp,
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    com.music.spotui.di.Haptics.toggle(true)
+                                    com.music.spotui.data.preferences.ArtworkDisplayPref.set(ctx, option)
+                                    styleMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
             OptionRow(
                 label = stringResource(R.string.settings_music_video_title),
                 detail = stringResource(R.string.settings_music_video_detail),
@@ -859,15 +931,6 @@ private fun TransitionsRow() {
     val automix = com.music.spotui.automix.AutoMix
     val mode = transition.mode
     var intro by remember { mutableStateOf(false) }
-    @Composable
-    fun Chip(label: String, selected: Boolean, onClick: () -> Unit) = Text(
-        label,
-        color = if (selected) Color.Black else AppText, fontSize = 14.sp,
-        modifier = Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
-            .background(if (selected) com.music.spotui.ui.theme.AppAccent else tone(0xFF2A2A2A))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-    )
     androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
         Text(stringResource(R.string.settings_transitions_title), color = AppText, fontSize = 16.sp)
         Text(
@@ -879,9 +942,9 @@ private fun TransitionsRow() {
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(top = 10.dp),
         ) {
-            Chip(stringResource(R.string.settings_crossfade_off), mode == TransitionMode.OFF) { transition.set(ctx, TransitionMode.OFF) }
-            Chip(stringResource(R.string.settings_crossfade_title), mode == TransitionMode.CROSSFADE) { transition.set(ctx, TransitionMode.CROSSFADE) }
-            Chip(stringResource(R.string.settings_automix_title), mode == TransitionMode.AUTOMIX) {
+            TransitionChip(stringResource(R.string.settings_crossfade_off), mode == TransitionMode.OFF) { transition.set(ctx, TransitionMode.OFF) }
+            TransitionChip(stringResource(R.string.settings_crossfade_title), mode == TransitionMode.CROSSFADE) { transition.set(ctx, TransitionMode.CROSSFADE) }
+            TransitionChip(stringResource(R.string.settings_automix_title), mode == TransitionMode.AUTOMIX) {
                 transition.set(ctx, TransitionMode.AUTOMIX)
                 if (!com.music.spotui.ui.components.AutoMixIntro.seen) intro = true
             }
@@ -935,34 +998,22 @@ private fun TransitionsRow() {
             checked = automix.showInPlayer, onChecked = automix::changeShowInPlayer)
         OptionRow(stringResource(R.string.settings_automix_mobile_data), stringResource(R.string.settings_automix_mobile_data_detail),
             checked = automix.analyzeOnMobileData, onChecked = automix::changeAnalyzeOnMobileData)
-        // Chips wrap: the style's labels do not fit one line in every language.
-        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-        @Composable
-        fun Choices(title: Int, detail: Int?, labels: List<Int>, selected: Int, pick: (Int) -> Unit) =
-            androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-                Text(stringResource(title), color = AppText, fontSize = 16.sp)
-                detail?.let { Text(stringResource(it), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp)) }
-                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
-                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
-                    labels.forEachIndexed { i, l -> Chip(stringResource(l), selected == i) { pick(i) } }
-                }
-            }
-        Choices(R.string.settings_automix_on_next, R.string.settings_automix_on_next_detail,
+        AutoMixChoices(R.string.settings_automix_on_next, R.string.settings_automix_on_next_detail,
             listOf(R.string.settings_automix_next_cut, R.string.settings_automix_next_quick, R.string.settings_automix_next_full),
             automix.nextStyle, automix::changeNextStyle)
-        Choices(R.string.settings_automix_style, R.string.settings_automix_style_detail,
+        AutoMixChoices(R.string.settings_automix_style, R.string.settings_automix_style_detail,
             listOf(R.string.settings_automix_style_blend, R.string.settings_automix_style_cut, R.string.settings_automix_style_fade),
             automix.style, automix::changeStyle)
-        Choices(R.string.settings_automix_length, R.string.settings_automix_length_detail,
+        AutoMixChoices(R.string.settings_automix_length, R.string.settings_automix_length_detail,
             listOf(R.string.settings_automix_length_short, R.string.settings_automix_length_auto, R.string.settings_automix_length_long),
             automix.mixLength, automix::changeMixLength)
         AutoMixDurationBoundsRow()
         OptionRow(stringResource(R.string.settings_automix_performance), stringResource(R.string.settings_automix_performance_detail),
             checked = automix.performancePriority, onChecked = automix::changePerformancePriority)
-        Choices(R.string.settings_automix_tempo, R.string.settings_automix_tempo_detail,
+        AutoMixChoices(R.string.settings_automix_tempo, R.string.settings_automix_tempo_detail,
             listOf(R.string.settings_automix_tempo_strict, R.string.settings_automix_tempo_normal, R.string.settings_automix_tempo_wide),
             automix.tempoRange, automix::changeTempoRange)
-        if (automix.showInPlayer) Choices(R.string.settings_automix_pulse, null,
+        if (automix.showInPlayer) AutoMixChoices(R.string.settings_automix_pulse, null,
             listOf(R.string.settings_crossfade_off, R.string.settings_automix_pulse_subtle, R.string.settings_automix_pulse_strong),
             automix.pulseLevel, automix::changePulseLevel)
         AutoMixDiagnosticsPanel()
@@ -980,6 +1031,28 @@ private fun TransitionsRow() {
         },
     )
 }
+
+@Composable
+private fun TransitionChip(label: String, selected: Boolean, onClick: () -> Unit) = Text(
+    label,
+    color = if (selected) Color.Black else AppText, fontSize = 14.sp,
+    modifier = Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+        .background(if (selected) com.music.spotui.ui.theme.AppAccent else tone(0xFF2A2A2A))
+        .clickable(onClick = onClick)
+        .padding(horizontal = 14.dp, vertical = 8.dp),
+)
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun AutoMixChoices(title: Int, detail: Int?, labels: List<Int>, selected: Int, pick: (Int) -> Unit) =
+    androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+        Text(stringResource(title), color = AppText, fontSize = 16.sp)
+        detail?.let { Text(stringResource(it), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp)) }
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
+            labels.forEachIndexed { i, l -> TransitionChip(stringResource(l), selected == i) { pick(i) } }
+        }
+    }
 
 @Composable
 private fun AutoMixDurationBoundsRow() {
@@ -1291,6 +1364,141 @@ internal fun StorageRows() {
     var refresh by remember { mutableStateOf(0) }
     var clearing by remember { mutableStateOf(false) }
     val usage by androidx.compose.runtime.produceState<com.music.spotui.data.AppStorage.Usage?>(null, refresh) { value = storage.usage(ctx) }
+    val formattedTotal = usage?.let { android.text.format.Formatter.formatShortFileSize(ctx, it.totalUsed) } ?: "…"
+    val formattedCanvas = usage?.let { android.text.format.Formatter.formatShortFileSize(ctx, it.canvasAndMotion) } ?: "…"
+    val formattedAudio = usage?.let { android.text.format.Formatter.formatShortFileSize(ctx, it.cachedAudio) } ?: "…"
+    val formattedOther = usage?.let { android.text.format.Formatter.formatShortFileSize(ctx, it.otherAppData) } ?: "…"
+    val formattedAllCache = usage?.let { android.text.format.Formatter.formatShortFileSize(ctx, it.caches) } ?: "…"
+
+    androidx.compose.foundation.layout.Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+            .background(tone(0xFF1E1E1E))
+            .padding(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(R.string.settings_storage_total_used), color = AppMuted, fontSize = 13.sp)
+            Text(formattedTotal, color = AppText, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        }
+        androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
+        val total = (usage?.totalUsed ?: 0L).coerceAtLeast(1L)
+        val canvasFrac = ((usage?.canvasAndMotion ?: 0L).toFloat() / total.toFloat()).coerceIn(0f, 1f)
+        val audioFrac = ((usage?.cachedAudio ?: 0L).toFloat() / total.toFloat()).coerceIn(0f, 1f)
+        val otherFrac = ((usage?.otherAppData ?: 0L).toFloat() / total.toFloat()).coerceIn(0f, 1f)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
+                .background(tone(0xFF2D2D2D)),
+        ) {
+            if (canvasFrac > 0.005f) {
+                androidx.compose.foundation.layout.Box(Modifier.weight(canvasFrac.coerceAtLeast(0.02f)).fillMaxHeight().background(com.music.spotui.ui.theme.AppAccent))
+            }
+            if (audioFrac > 0.005f) {
+                androidx.compose.foundation.layout.Box(Modifier.weight(audioFrac.coerceAtLeast(0.02f)).fillMaxHeight().background(Color(0xFF32ADE6)))
+            }
+            if (otherFrac > 0.005f) {
+                androidx.compose.foundation.layout.Box(Modifier.weight(otherFrac.coerceAtLeast(0.02f)).fillMaxHeight().background(AppMuted))
+            }
+            val rem = (1f - canvasFrac - audioFrac - otherFrac).coerceAtLeast(0f)
+            if (rem > 0.005f) {
+                androidx.compose.foundation.layout.Box(Modifier.weight(rem).fillMaxHeight())
+            }
+        }
+        androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.settings_storage_cat_canvas_motion), color = AppText, fontSize = 14.sp)
+                Text(formattedCanvas, color = AppMuted, fontSize = 12.sp)
+            }
+            androidx.compose.material3.TextButton(
+                enabled = !clearing && (usage?.canvasAndMotion ?: 0L) > 0L,
+                onClick = {
+                    clearing = true
+                    scope.launch {
+                        storage.clearCanvasAndMotion(ctx)
+                        clearing = false
+                        refresh++
+                        android.widget.Toast.makeText(ctx, ctx.getString(R.string.settings_storage_cleared), android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
+            ) {
+                Text(stringResource(R.string.settings_storage_clear_action), color = com.music.spotui.ui.theme.AppAccent)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.settings_storage_cat_cached_audio), color = AppText, fontSize = 14.sp)
+                Text(formattedAudio, color = AppMuted, fontSize = 12.sp)
+            }
+            androidx.compose.material3.TextButton(
+                enabled = !clearing && (usage?.cachedAudio ?: 0L) > 0L,
+                onClick = {
+                    clearing = true
+                    scope.launch {
+                        storage.clearCachedAudio(ctx)
+                        clearing = false
+                        refresh++
+                        android.widget.Toast.makeText(ctx, ctx.getString(R.string.settings_storage_cleared), android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
+            ) {
+                Text(stringResource(R.string.settings_storage_clear_action), color = Color(0xFF32ADE6))
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.settings_storage_cat_other_data), color = AppText, fontSize = 14.sp)
+                Text(formattedOther, color = AppMuted, fontSize = 12.sp)
+            }
+            androidx.compose.material3.TextButton(
+                enabled = !clearing && (usage?.clearableOtherCache ?: 0L) > 0L,
+                onClick = {
+                    clearing = true
+                    scope.launch {
+                        storage.clearOtherCaches(ctx)
+                        clearing = false
+                        refresh++
+                        android.widget.Toast.makeText(ctx, ctx.getString(R.string.settings_storage_cleared), android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
+            ) {
+                Text(stringResource(R.string.settings_storage_clear_action), color = AppMuted)
+            }
+        }
+        Text(
+            stringResource(R.string.settings_storage_clear_safe_note),
+            color = AppMuted,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+
+    OptionRow(
+        label = stringResource(R.string.settings_storage_cache_tracks),
+        detail = stringResource(R.string.settings_storage_cache_tracks_detail),
+        checked = storage.cacheTracks,
+        onChecked = storage::chooseCacheTracks,
+    )
     OptionRow(
         label = stringResource(R.string.settings_storage_clear_on_start),
         detail = stringResource(R.string.settings_storage_clear_on_start_detail),
@@ -1304,7 +1512,10 @@ internal fun StorageRows() {
             stringResource(if (open != null && open != storage.mediaCacheMb) R.string.settings_storage_media_cache_restart else R.string.settings_storage_media_cache_detail),
             color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp),
         )
-        Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
+        Row(
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(top = 10.dp).horizontalScroll(rememberScrollState()),
+        ) {
             for (mb in storage.MEDIA_CACHE_CHOICES) {
                 val selected = storage.mediaCacheMb == mb
                 Text(
@@ -1319,7 +1530,7 @@ internal fun StorageRows() {
         }
     }
     androidx.compose.foundation.layout.Column(
-        Modifier.fillMaxWidth().clickable(enabled = !clearing) {
+        Modifier.fillMaxWidth().clickable(enabled = !clearing && (usage?.caches ?: 0L) > 0L) {
             clearing = true
             scope.launch {
                 storage.clearCaches(ctx)
@@ -1331,7 +1542,7 @@ internal fun StorageRows() {
     ) {
         Text(stringResource(R.string.settings_storage_clear_cache), color = AppText, fontSize = 16.sp)
         Text(
-            usage?.let { stringResource(R.string.settings_storage_clear_cache_detail, android.text.format.Formatter.formatShortFileSize(ctx, it.caches)) }.orEmpty(),
+            stringResource(R.string.settings_storage_clear_cache_detail, formattedAllCache),
             color = AppMuted, fontSize = 12.sp,
         )
     }

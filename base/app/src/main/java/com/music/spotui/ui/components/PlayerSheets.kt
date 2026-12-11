@@ -9,6 +9,7 @@ import androidx.compose.ui.res.stringResource
 import app.myspoti.engine.R
 
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -59,10 +61,18 @@ import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -89,8 +99,12 @@ import androidx.compose.ui.unit.sp
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.preferences.OutputLabelPref
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.ui.immersive.player.rememberPlayerVolume
+import com.music.spotui.ui.immersive.sheets.ImmersiveSheet
+import com.music.spotui.ui.immersive.sheets.LocalImmersiveSheetLight
 import com.music.spotui.ui.screens.ExplicitBadge
 
 private val Green: Color get() = com.music.spotui.ui.theme.AppAccent
@@ -113,12 +127,11 @@ fun activeDeviceLabel(): String {
     SongPlayer.activeDevice.value?.let { return it.name }
     val route = rememberAudioRoute()
     return when (route.kind) {
-        // "This phone", in the player as in the official app. Spotify Connect still lists it under
-        // the device's own name (the engine registers that name); only this label says "this phone".
-        AudioRoute.Kind.SPEAKER -> stringResource(R.string.connect_phone_is_self)
-        AudioRoute.Kind.BLUETOOTH -> route.name.ifBlank { stringResource(R.string.label_bluetooth) }
-        AudioRoute.Kind.WIRED -> stringResource(R.string.headphones)
-        AudioRoute.Kind.USB_DAC -> route.name.ifBlank { stringResource(R.string.nerd_output_usb) }
+        AudioRoute.Kind.SPEAKER -> OutputLabelPref.speakerLabel(stringResource(R.string.connect_phone_is_self))
+        AudioRoute.Kind.BLUETOOTH -> OutputLabelPref.headphonesLabel(route.name, stringResource(R.string.label_bluetooth))
+        AudioRoute.Kind.WIRED -> OutputLabelPref.headphonesLabel("", stringResource(R.string.headphones))
+        AudioRoute.Kind.USB_DAC -> OutputLabelPref.headphonesLabel(route.name, stringResource(R.string.nerd_output_usb))
+        AudioRoute.Kind.CAR -> OutputLabelPref.headphonesLabel(route.name, "Car Audio")
     }
 }
 
@@ -132,6 +145,7 @@ fun activeDeviceIcon(): ImageVector {
         AudioRoute.Kind.BLUETOOTH -> Icons.Default.Bluetooth
         AudioRoute.Kind.WIRED -> Icons.Default.Headphones
         AudioRoute.Kind.USB_DAC -> Icons.Default.Headphones
+        AudioRoute.Kind.CAR -> Icons.Default.DirectionsCar
     }
 }
 
@@ -149,8 +163,8 @@ fun playingSourceLabel(): String {
     val temporary = com.music.spotui.extensions.Extensions.sessionSource.collectAsState().value?.let { stringResource(R.string.source_pick_tag) }
     if (SongPlayer.routing) return ""
     val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
-    if (!com.music.spotui.di.LocalPlayer.active.value &&
-        SongPlayer.activeDevice.value == null &&
+    if (!soloistState.bypassed &&
+        SongPlayer.isUsingSoloistNow() &&
         soloistState.running && soloistState.loggedIn && (soloistState.active || soloistState.playing)
     ) {
         return "SOLOIST"
@@ -206,17 +220,190 @@ private fun deviceIcon(type: String): ImageVector = when (type.uppercase()) {
 
 // ── Connect: where the music plays ──
 
+private sealed class OutputRenameTarget {
+    data class Speaker(val defaultLabel: String) : OutputRenameTarget()
+    data class Headphones(val rawName: String, val defaultLabel: String) : OutputRenameTarget()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DevicesSheet(onDismiss: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var devices by remember { mutableStateOf<List<SongPlayer.ConnectDevice>?>(null) }
     var quality by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<OutputRenameTarget?>(null) }
     LaunchedEffect(Unit) { devices = SongPlayer.devices() }
     val remote = SongPlayer.activeDevice.value
+    val casting = com.music.spotui.cast.CastPlayback.device.value
     val route = rememberAudioRoute()
-    val headphones = remote == null && route.kind != AudioRoute.Kind.SPEAKER
+    val headphones = remote == null && casting == null && route.kind != AudioRoute.Kind.SPEAKER
+    val speakerActive = remote == null && casting == null && route.kind == AudioRoute.Kind.SPEAKER
+    val speakerFallback = stringResource(R.string.connect_phone_is_self)
+    val speakerName = OutputLabelPref.speakerLabel(speakerFallback)
+    val speakerDefault = OutputLabelPref.defaultSpeakerName(speakerFallback)
+    val rawHpName = if (route.kind == AudioRoute.Kind.WIRED) "" else route.name
+    val hpFallback = when (route.kind) {
+        AudioRoute.Kind.BLUETOOTH -> stringResource(R.string.label_bluetooth)
+        AudioRoute.Kind.USB_DAC -> stringResource(R.string.nerd_output_usb)
+        AudioRoute.Kind.CAR -> "Car Audio"
+        else -> stringResource(R.string.headphones)
+    }
+    val hpName = OutputLabelPref.headphonesLabel(rawHpName, hpFallback)
+    val hpDefault = rawHpName.trim().ifBlank { hpFallback }
+
     if (quality) QualitySheet(onDismiss = { quality = false })
+    renameTarget?.let { target ->
+        OutputLabelRenameDialog(
+            target = target,
+            onDismiss = { renameTarget = null },
+        )
+    }
+
+    if (isImmersive()) {
+        val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
+        val soloistActive = !com.music.spotui.di.LocalPlayer.active.value &&
+            remote == null &&
+            !soloistState.bypassed &&
+            soloistState.running && soloistState.loggedIn && (soloistState.active || soloistState.playing)
+        val volume = rememberPlayerVolume()
+        val pipelineSubtitle = remember(soloistActive, soloistState.codec, soloistState.bitrateBps, soloistState.sampleRateHz, soloistState.isFloatPcm) {
+            val rate = soloistState.sampleRateHz.takeIf { it > 0 } ?: com.music.spotui.soloist.SoloistAudio.sampleRateHz
+            val isFloat = if (soloistState.sampleRateHz > 0) soloistState.isFloatPcm else com.music.spotui.soloist.SoloistAudio.isFloatPcm
+            when {
+                soloistActive && rate > 0 -> {
+                    val pcm = if (isFloat) "32-bit float" else "16-bit PCM"
+                    val khz = "%.1f kHz".format(java.util.Locale.US, rate / 1000.0)
+                    "$pcm · $khz"
+                }
+                soloistActive -> com.music.spotui.soloist.SoloistEngine.compactQualityLabel(context)
+                else -> null
+            }
+        } ?: stringResource(streamingLabel(com.music.spotui.data.preferences.getStreamingQuality(context, com.music.spotui.data.DataSaver.metered)))
+
+        ImmersiveSheet(
+            onDismiss = onDismiss,
+            imageUrl = Graph.currentSongState.coverUri.value,
+            maxHeightFraction = 0.88f,
+        ) {
+            val sheetLight = LocalImmersiveSheetLight.current
+            val ink = if (sheetLight) Color(0xFF111114) else Color.White
+            val muted = ink.copy(alpha = 0.58f)
+            val list = devices
+            val self = list?.firstOrNull { it.isSelf }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 18.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.audio_output_title),
+                    color = ink,
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                )
+
+                // Phone speaker card (tappable + rename pencil)
+                BitChordOutputCard(
+                    icon = Icons.Default.Smartphone,
+                    title = speakerName,
+                    subtitle = if (speakerActive) stringResource(R.string.audio_output_playing_here) else null,
+                    active = speakerActive,
+                    ink = ink,
+                    onEdit = { renameTarget = OutputRenameTarget.Speaker(speakerDefault) },
+                    onClick = {
+                        when {
+                            casting != null -> com.music.spotui.cast.CastPlayback.stop(back = true)
+                            remote != null -> self?.let { SongPlayer.transferTo(it) }
+                            headphones -> AudioRoute.pickOutput(context)
+                        }
+                        if (!speakerActive) onDismiss()
+                    },
+                )
+
+                // Connected headphones / Bluetooth / USB DAC card (tappable + rename pencil)
+                if (route.kind != AudioRoute.Kind.SPEAKER) {
+                    BitChordOutputCard(
+                        icon = Icons.Default.Headphones,
+                        title = hpName,
+                        subtitle = if (headphones) stringResource(R.string.audio_output_playing_here)
+                            else if (route.kind == AudioRoute.Kind.BLUETOOTH) stringResource(R.string.label_bluetooth) else null,
+                        active = headphones,
+                        ink = ink,
+                        onEdit = { renameTarget = OutputRenameTarget.Headphones(rawHpName, hpDefault) },
+                        onClick = {
+                            when {
+                                casting != null -> com.music.spotui.cast.CastPlayback.stop(back = true)
+                                remote != null -> self?.let { SongPlayer.transferTo(it) }
+                                else -> AudioRoute.pickOutput(context)
+                            }
+                            if (!headphones) onDismiss()
+                        },
+                    )
+                }
+
+                // Spotify Connect devices
+                if (list == null) {
+                    Box(Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = ink.copy(alpha = 0.7f), strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                    }
+                } else {
+                    list.filter { !it.isSelf }.forEach { d ->
+                        val active = d.isActive && casting == null
+                        BitChordOutputCard(
+                            icon = deviceIcon(d.type),
+                            title = d.name,
+                            subtitle = if (active) stringResource(R.string.audio_output_playing_here) else null,
+                            active = active,
+                            ink = ink,
+                            onClick = {
+                                if (!active) SongPlayer.transferTo(d)
+                                onDismiss()
+                            },
+                        )
+                    }
+                }
+
+                // LAN Connect + Chromecast devices (styled as matching BitChord glass cards)
+                com.music.spotui.connect.LanDeviceRows()
+                com.music.spotui.cast.CastDeviceRows(onDismiss)
+
+                // Bluetooth system output picker card
+                BitChordOutputCard(
+                    icon = Icons.Default.Bluetooth,
+                    title = stringResource(R.string.label_bluetooth),
+                    subtitle = stringResource(R.string.audio_output_bluetooth_subtitle),
+                    active = false,
+                    ink = ink,
+                    onClick = { AudioRoute.openBluetooth(context) },
+                )
+
+                // Inline BitChord volume slider card
+                BitChordVolumeCard(
+                    level = volume.level.value,
+                    ink = ink,
+                    onChange = { volume.drag(it) },
+                    onRelease = { volume.release() },
+                )
+
+                // Audio Pipeline card -> opens QualitySheet
+                BitChordOutputCard(
+                    icon = Icons.Rounded.GraphicEq,
+                    title = stringResource(R.string.audio_output_pipeline_title),
+                    subtitle = pipelineSubtitle,
+                    active = false,
+                    ink = ink,
+                    onClick = { quality = true },
+                )
+
+                // Jam card (monochrome translucent glass)
+                JamSectionImmersive(ink = ink, muted = muted, onDismiss = onDismiss)
+            }
+        }
+        return
+    }
+
     com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = SheetColor) {
         Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp)) {
             Text(
@@ -253,7 +440,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                 }
                 Icon(
                     when {
-                        com.music.spotui.cast.CastPlayback.device.value != null -> Icons.Default.Cast
+                        casting != null -> Icons.Default.Cast
                         remote != null -> deviceIcon(remote.type)
                         headphones -> Icons.Default.Headphones
                         else -> Icons.Default.Smartphone
@@ -264,15 +451,13 @@ fun DevicesSheet(onDismiss: () -> Unit) {
             Spacer(Modifier.height(4.dp))
             val list = devices
             val self = list?.firstOrNull { it.isSelf }
-            // This phone's speaker: from headphones (the system's output picker), or back from a Connect device.
-            if (remote != null || headphones) DeviceRow(Icons.Default.Smartphone, stringResource(R.string.connect_phone_is_self), null) {
+            if (remote != null || headphones) DeviceRow(Icons.Default.Smartphone, speakerName, null) {
                 if (remote != null) self?.let { SongPlayer.transferTo(it) } else AudioRoute.pickOutput(context)
                 onDismiss()
             }
-            // The headphones this phone plays into, while a Connect device has the music.
             if (remote != null && route.kind != AudioRoute.Kind.SPEAKER || headphones) DeviceRow(
                 Icons.Default.Headphones,
-                if (route.kind == AudioRoute.Kind.BLUETOOTH) route.name.ifBlank { stringResource(R.string.label_bluetooth) } else stringResource(R.string.headphones),
+                hpName,
                 if (route.kind == AudioRoute.Kind.BLUETOOTH) stringResource(R.string.label_bluetooth) else null,
                 current = headphones,
             ) {
@@ -288,15 +473,12 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                     DeviceRow(deviceIcon(d.type), d.name, null) { SongPlayer.transferTo(d); onDismiss() }
                 }
                 if (list.none { !it.isSelf } && !headphones && remote == null && com.music.spotui.cast.CastDiscovery.devices.isEmpty() &&
-                    com.music.spotui.connect.LanDiscovery.devices.isEmpty() && com.music.spotui.cast.CastPlayback.device.value == null)
+                    com.music.spotui.connect.LanDiscovery.devices.isEmpty() && casting == null)
                     Text(stringResource(R.string.no_devices), color = AppText.copy(alpha = 0.7f), modifier = Modifier.padding(20.dp))
             }
-            // Spotify Connect devices of the network that are not logged in to the account yet.
             com.music.spotui.connect.LanDeviceRows()
-            // Cast devices, for Myspoti's own songs (Spotify's go through Spotify Connect above).
             com.music.spotui.cast.CastDeviceRows(onDismiss)
             JamSection(onDismiss)
-            // Bluetooth: pair or pick headphones and speakers in the system settings.
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
@@ -308,6 +490,233 @@ fun DevicesSheet(onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun BitChordOutputCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String?,
+    active: Boolean,
+    ink: Color,
+    onEdit: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val cardFill = ink.copy(alpha = if (active) 0.14f else 0.08f)
+    val badgeFill = ink.copy(alpha = if (active) 0.17f else 0.10f)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 5.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(cardFill)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(CircleShape)
+                .background(badgeFill),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = ink,
+                fontSize = 16.5.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = ink.copy(alpha = 0.58f),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (onEdit != null) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onEdit),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = null,
+                    tint = ink.copy(alpha = 0.52f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+        }
+        Icon(
+            imageVector = if (active) Icons.Rounded.Check else Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = ink.copy(alpha = if (active) 0.96f else 0.44f),
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun BitChordVolumeCard(
+    level: Float,
+    ink: Color,
+    onChange: (Float) -> Unit,
+    onRelease: () -> Unit,
+) {
+    val clamped = level.coerceIn(0f, 1f)
+    var barWidthPx by remember { mutableStateOf(1f) }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 5.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(ink.copy(alpha = 0.08f))
+            .padding(horizontal = 18.dp, vertical = 17.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.VolumeUp,
+            contentDescription = null,
+            tint = ink.copy(alpha = 0.72f),
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(14.dp))
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(24.dp)
+                .onSizeChanged { if (it.width > 0) barWidthPx = it.width.toFloat() }
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        onChange((offset.x / barWidthPx).coerceIn(0f, 1f))
+                        onRelease()
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = { onRelease() },
+                        onDragCancel = { onRelease() },
+                    ) { change, _ ->
+                        change.consume()
+                        onChange((change.position.x / barWidthPx).coerceIn(0f, 1f))
+                    }
+                },
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(CircleShape)
+                    .background(ink.copy(alpha = 0.22f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(clamped)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(ink.copy(alpha = 0.94f)),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OutputLabelRenameDialog(
+    target: OutputRenameTarget,
+    onDismiss: () -> Unit,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val immersive = isImmersive()
+    val ink = if (immersive && com.music.spotui.ui.immersive.Immersive.isLight && !com.music.spotui.ui.navigation.PlayerSheet.open.value) {
+        Color(0xFF111114)
+    } else if (immersive) {
+        Color.White
+    } else {
+        AppText
+    }
+    val muted = if (immersive) ink.copy(alpha = 0.62f) else AppMuted
+    val initial = when (target) {
+        is OutputRenameTarget.Speaker -> OutputLabelPref.customSpeakerLabel()
+        is OutputRenameTarget.Headphones -> OutputLabelPref.customHeadphonesLabel(target.rawName)
+    }
+    val defaultName = when (target) {
+        is OutputRenameTarget.Speaker -> target.defaultLabel
+        is OutputRenameTarget.Headphones -> target.defaultLabel
+    }
+    val titleRes = when (target) {
+        is OutputRenameTarget.Speaker -> R.string.audio_output_rename_speaker
+        is OutputRenameTarget.Headphones -> R.string.audio_output_rename_headphones
+    }
+    var draft by remember(target) { mutableStateOf(initial) }
+
+    fun save(value: String) {
+        when (target) {
+            is OutputRenameTarget.Speaker -> OutputLabelPref.setSpeakerLabel(context, value)
+            is OutputRenameTarget.Headphones -> OutputLabelPref.setHeadphonesLabel(context, target.rawName, value)
+        }
+        onDismiss()
+    }
+
+    LookAlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = tone(0xFF282828),
+        title = { Text(stringResource(titleRes), color = ink, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.audio_output_rename_hint, defaultName),
+                    color = muted,
+                    fontSize = 13.sp,
+                )
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { if (it.length <= 42) draft = it },
+                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.audio_output_rename_placeholder), color = muted) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = ink.copy(alpha = 0.72f),
+                        unfocusedBorderColor = ink.copy(alpha = 0.25f),
+                        focusedTextColor = ink,
+                        unfocusedTextColor = ink,
+                    ),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { save(draft) }) {
+                Text(stringResource(R.string.audio_output_rename_save), color = ink, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            Row {
+                if (initial.isNotBlank()) {
+                    TextButton(onClick = { save("") }) {
+                        Text(stringResource(R.string.audio_output_rename_reset), color = muted)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.add_to_playlist_button_cancel), color = muted)
+                }
+            }
+        },
+    )
 }
 
 @Composable
@@ -342,19 +751,18 @@ fun QualitySheet(onDismiss: () -> Unit) {
     val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
     val soloistActive = !local &&
         SongPlayer.activeDevice.value == null &&
+        !soloistState.bypassed &&
         soloistState.running && soloistState.loggedIn &&
         (soloistState.active || soloistState.playing)
     val sourceLabel = if (local && com.music.spotui.di.LocalPlayer.current()?.uri?.scheme == "file") playingSourceLabel() else ""
-    // Read again when another source plays the song (picked below, see SourcePicker).
     val answers = com.music.spotui.extensions.ExtensionAudio.answers.intValue
-    val now by androidx.compose.runtime.produceState<String?>(null, local, answers, soloistActive, soloistState.codec, soloistState.bitrateBps) {
+    val now by androidx.compose.runtime.produceState<String?>(null, local, answers, soloistActive, soloistState.codec, soloistState.bitrateBps, soloistState.sampleRateHz) {
         value = when {
             soloistActive -> com.music.spotui.soloist.SoloistEngine.detailedQualityLabel(context)
             local -> {
                 val t = com.music.spotui.di.LocalPlayer.current()
                 val file = t?.let { com.music.spotui.data.offline.OfflineStore.byLocalId(it.id) }
                 file?.let { "${it.file.substringAfterLast('.').uppercase()} · ${it.source}" }
-                    // A stream an extension gives: the quality it announced, as it said it.
                     ?: t?.uri?.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }
                         ?.let { com.music.spotui.extensions.ExtensionAudio.qualityOf(it.lastPathSegment.orEmpty()) }
                     ?: ""
@@ -365,10 +773,115 @@ fun QualitySheet(onDismiss: () -> Unit) {
             }
         }
     }
+
+    if (isImmersive()) {
+        ImmersiveSheet(
+            onDismiss = onDismiss,
+            imageUrl = Graph.currentSongState.coverUri.value,
+            maxHeightFraction = 0.85f,
+        ) {
+            val sheetLight = LocalImmersiveSheetLight.current
+            val ink = if (sheetLight) Color(0xFF111114) else Color.White
+            val muted = ink.copy(alpha = 0.58f)
+            Column(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = if (soloistActive) "Soloist (Beta) Quality" else stringResource(R.string.audio_output_pipeline_title),
+                        color = ink,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (soloistActive) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFFFFB74D).copy(alpha = 0.18f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text("BETA", color = if (sheetLight) Color(0xFFB26A00) else Color(0xFFFFC168), fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                // Live audio pipeline summary card
+                val text = now
+                val summary = when {
+                    text == null -> "…"
+                    text.isBlank() -> stringResource(R.string.quality_now_unknown)
+                    else -> text
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 5.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(ink.copy(alpha = 0.10f))
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                ) {
+                    Box(
+                        modifier = Modifier.size(42.dp).clip(CircleShape).background(ink.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = ink, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(summary, color = ink, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                        val detailLine = when {
+                            soloistActive -> stringResource(R.string.soloist_premium_only_note)
+                            sourceLabel.isNotBlank() -> sourceLabel
+                            else -> activeDeviceLabel()
+                        }
+                        Text(detailLine, color = muted, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+
+                val extId = if (local) com.music.spotui.di.LocalPlayer.current()?.uri
+                    ?.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }?.lastPathSegment else null
+                var why by remember { androidx.compose.runtime.mutableStateOf(false) }
+                if (extId != null) {
+                    BitChordOutputCard(
+                        icon = Icons.Default.Equalizer,
+                        title = stringResource(R.string.why_source_title),
+                        subtitle = null,
+                        active = false,
+                        ink = ink,
+                        onClick = { why = true },
+                    )
+                    if (why) WhySourceSheet(extId, detectedLabel(com.music.spotui.di.LocalPlayer.audioFormat())) { why = false }
+                }
+
+                SourcePicker(Modifier.padding(top = 10.dp))
+                if (soloistActive) {
+                    SoloistQualityPickerImmersive(ink = ink, muted = muted, modifier = Modifier.padding(top = 10.dp))
+                    Text(
+                        text = stringResource(R.string.soloist_lyrics_disclaimer),
+                        color = muted,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                    )
+                } else if (!local) {
+                    StreamingQualityPicker(
+                        Modifier.padding(top = 12.dp),
+                        cellular = com.music.spotui.data.DataSaver.metered,
+                        title = if (com.music.spotui.data.DataSaver.metered) R.string.quality_streaming_cell_title else R.string.quality_streaming_wifi_title,
+                    )
+                }
+            }
+        }
+        return
+    }
+
     com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = SheetColor) {
         Column(Modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
             Text(
-                if (soloistActive) "Soloist Quality" else stringResource(R.string.quality_sheet_title),
+                if (soloistActive) "Soloist (Beta) Quality" else stringResource(R.string.quality_sheet_title),
                 color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             )
@@ -382,11 +895,9 @@ fun QualitySheet(onDismiss: () -> Unit) {
                 color = Green, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
             )
             if (sourceLabel.isNotBlank()) {
-                // The player may ellipsize the source; the sheet shows the complete label.
                 Text(sourceLabel, color = AppText, fontSize = 15.sp,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
             }
-            // A song an extension gives: the sources asked for it, and why this one plays.
             val extId = if (local) com.music.spotui.di.LocalPlayer.current()?.uri
                 ?.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }?.lastPathSegment else null
             var why by remember { androidx.compose.runtime.mutableStateOf(false) }
@@ -395,14 +906,68 @@ fun QualitySheet(onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().clickable { why = true }.padding(horizontal = 20.dp, vertical = 12.dp))
                 if (why) WhySourceSheet(extId, detectedLabel(com.music.spotui.di.LocalPlayer.audioFormat())) { why = false }
             }
-            // Another audio source for this song and the next ones, until the app restarts.
             SourcePicker(Modifier.padding(top = 12.dp))
             if (soloistActive) {
                 SoloistQualityPicker(Modifier.padding(top = 12.dp))
             } else if (!local) {
-                // The level of the network in use now (Wi-Fi and mobile data each keep their own).
                 StreamingQualityPicker(Modifier.padding(top = 12.dp), cellular = com.music.spotui.data.DataSaver.metered,
                     title = if (com.music.spotui.data.DataSaver.metered) R.string.quality_streaming_cell_title else R.string.quality_streaming_wifi_title)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SoloistQualityPickerImmersive(ink: Color, muted: Color, modifier: Modifier = Modifier) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var selected by remember { mutableStateOf(com.music.spotui.soloist.SoloistEngine.quality(context)) }
+    val tiers = listOf(
+        Triple(com.music.spotui.soloist.SoloistEngine.QUALITY_LOSSLESS, "Lossless", "FLAC · up to 24-bit / 44.1 kHz"),
+        Triple(com.music.spotui.soloist.SoloistEngine.QUALITY_VERY_HIGH, "Very High", "Ogg Vorbis · 320 kbit/s"),
+        Triple(com.music.spotui.soloist.SoloistEngine.QUALITY_HIGH, "High", "Ogg Vorbis · 160 kbit/s"),
+        Triple(com.music.spotui.soloist.SoloistEngine.QUALITY_NORMAL, "Normal", "Ogg Vorbis · 96 kbit/s"),
+    )
+    Column(modifier.fillMaxWidth()) {
+        Text(
+            "SOLOIST (BETA) STREAMING QUALITY",
+            color = muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+        )
+        tiers.forEach { (level, title, detail) ->
+            val current = selected == level
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(ink.copy(alpha = if (current) 0.14f else 0.07f))
+                    .clickable {
+                        if (!current) {
+                            com.music.spotui.di.Haptics.light()
+                            selected = level
+                            com.music.spotui.soloist.SoloistEngine.setQuality(context, level)
+                        }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        color = ink,
+                        fontSize = 15.5.sp,
+                        fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
+                    )
+                    Text(detail, color = muted, fontSize = 12.5.sp)
+                }
+                if (current) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = ink.copy(alpha = 0.95f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }
@@ -420,7 +985,7 @@ private fun SoloistQualityPicker(modifier: Modifier = Modifier) {
     )
     Column(modifier.fillMaxWidth()) {
         Text(
-            "SOLOIST STREAMING QUALITY",
+            "SOLOIST (BETA) STREAMING QUALITY",
             color = AppMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
         )
@@ -468,6 +1033,108 @@ internal fun codecName(mime: String): String = when {
     else -> mime.substringBefore(';').substringAfter('/').uppercase()
 }
 
+@Composable
+private fun JamSectionImmersive(ink: Color, muted: Color, onDismiss: () -> Unit) {
+    val jam = app.myspoti.host.android.MyspotiRuntime.api.jam
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val session by jam.session.collectAsState()
+    val availability by androidx.compose.runtime.produceState<app.myspoti.api.JamAvailability?>(null) {
+        value = runCatching { jam.refresh(); jam.availability() }.getOrDefault(app.myspoti.api.JamAvailability.UNKNOWN)
+    }
+    fun failed() = android.widget.Toast.makeText(context, context.getString(R.string.jam_failed), android.widget.Toast.LENGTH_SHORT).show()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(ink.copy(alpha = 0.08f))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(stringResource(R.string.jam_title), color = ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        val s = session
+        if (s != null) {
+            Text(stringResource(R.string.jam_members, s.members.size), color = ink.copy(alpha = 0.85f), fontSize = 13.sp)
+            if (!s.isHost) Text(
+                stringResource(if (s.listensHere) R.string.jam_plays_here else R.string.jam_plays_on_host),
+                color = muted, fontSize = 12.5.sp,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ink.copy(alpha = 0.14f))
+                        .clickable {
+                            scope.launch {
+                                val url = runCatching { jam.inviteLink() }.getOrNull() ?: return@launch failed()
+                                val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, url)
+                                context.startActivity(android.content.Intent.createChooser(send, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }
+                        .padding(vertical = 10.dp),
+                ) { Text(stringResource(R.string.jam_invite), color = ink, fontSize = 13.5.sp, fontWeight = FontWeight.Medium) }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ink.copy(alpha = 0.10f))
+                        .clickable {
+                            scope.launch { runCatching { if (s.isHost) jam.end() else jam.leave() }; onDismiss() }
+                        }
+                        .padding(vertical = 10.dp),
+                ) { Text(stringResource(R.string.jam_leave), color = ink, fontSize = 13.5.sp, fontWeight = FontWeight.Medium) }
+            }
+            return@Column
+        }
+        if (availability == app.myspoti.api.JamAvailability.RESTRICTED) {
+            Text(stringResource(R.string.jam_start_premium), color = muted, fontSize = 12.5.sp, lineHeight = 16.sp)
+        }
+        if (availability == app.myspoti.api.JamAvailability.AVAILABLE) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(ink.copy(alpha = 0.15f))
+                    .clickable { scope.launch { if (runCatching { jam.start() }.isFailure) failed() } }
+                    .padding(vertical = 10.dp),
+            ) { Text(stringResource(R.string.jam_start), color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(ink.copy(alpha = 0.10f))
+                    .clickable {
+                        com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(context).startScan()
+                            .addOnSuccessListener { code -> joinJam(context, code.rawValue.orEmpty(), onDismiss) }
+                            .addOnFailureListener { failed() }
+                    }
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+            ) { Text(stringResource(R.string.jam_scan), color = ink, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(ink.copy(alpha = 0.10f))
+                    .clickable {
+                        val clip = context.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
+                        val raw = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                        joinJam(context, raw, onDismiss)
+                    }
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+            ) { Text(stringResource(R.string.jam_paste_link), color = ink, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        }
+    }
+}
+
 /** Spotify Jam: listen together. Free accounts can join (Spotify keeps starting one to Premium). */
 @Composable
 private fun JamSection(onDismiss: () -> Unit) {
@@ -484,7 +1151,6 @@ private fun JamSection(onDismiss: () -> Unit) {
         val s = session
         if (s != null) {
             Text(stringResource(R.string.jam_members, s.members.size), color = Green, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
-            // A member: where the music plays, as Spotify let this phone in (see JamSession.listensHere).
             if (!s.isHost) Text(stringResource(if (s.listensHere) R.string.jam_plays_here else R.string.jam_plays_on_host),
                 color = AppMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
             Text(stringResource(R.string.jam_invite), color = AppText, fontSize = 15.sp,
@@ -505,10 +1171,8 @@ private fun JamSection(onDismiss: () -> Unit) {
             modifier = Modifier.fillMaxWidth().clickable {
                 scope.launch { if (runCatching { jam.start() }.isFailure) failed() }
             }.padding(vertical = 10.dp))
-        // Spotify refuses to start a Jam on a free account (FREE_USER_NOT_ALLOWED); joining one works.
         if (availability == app.myspoti.api.JamAvailability.RESTRICTED && session == null) Text(stringResource(R.string.jam_start_premium),
             color = AppMuted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
-        // Join: scan the QR code another phone shows in its Jam.
         Text(stringResource(R.string.jam_scan), color = Green, fontSize = 15.sp,
             modifier = Modifier.fillMaxWidth().clickable {
                 com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(context).startScan()
@@ -516,10 +1180,8 @@ private fun JamSection(onDismiss: () -> Unit) {
                         val raw = code.rawValue.orEmpty()
                         joinJam(context, raw, onDismiss)
                     }
-                    // No scanner on this phone (Play services missing or too old): say so.
                     .addOnFailureListener { failed() }
             }.padding(vertical = 10.dp))
-        // Join: an invite link copied from a message.
         Text(stringResource(R.string.jam_paste_link), color = Green, fontSize = 15.sp,
             modifier = Modifier.fillMaxWidth().clickable {
                 val clip = context.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip

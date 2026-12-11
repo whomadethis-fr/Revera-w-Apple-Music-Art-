@@ -8,19 +8,22 @@
     <string name="album_bio_more">More</string>
     <string name="album_bio_less">Less</string>
 
-    <!-- Spotify Soloist (Experimental in-app Connect playback) -->
+    <!-- Spotify Soloist (Beta in-app Connect playback — Premium only) -->
     <string name="soloist_section_header">Experimental Audio</string>
-    <string name="soloist_title">Soloist Mode (Experimental)</string>
-    <string name="soloist_settings_detail">Experimental in-app Spotify Connect player (%1$s). Lossless FLAC is not guaranteed on all tracks or devices.</string>
-    <string name="soloist_search_detail">Experimental in-app Spotify Connect audio engine with optional FLAC when available.</string>
-    <string name="soloist_experimental_badge">EXPERIMENTAL</string>
-    <string name="soloist_experimental_notice">Soloist is an experimental Spotify Connect engine. True lossless FLAC playback depends on Spotify account tier, track availability, and region and is not guaranteed. Turn this off at any time to return to standard Spotify playback.</string>
+    <string name="soloist_title">Soloist (Beta)</string>
+    <string name="soloist_settings_detail">Spotify Premium only · Beta in-app Connect player (%1$s). Lossless FLAC depends on track availability.</string>
+    <string name="soloist_search_detail">Beta in-app Spotify Connect audio engine (Spotify Premium only) with optional lossless FLAC.</string>
+    <string name="soloist_experimental_badge">BETA</string>
+    <string name="soloist_premium_only_badge">PREMIUM ONLY</string>
+    <string name="soloist_premium_only_note">Requires a Spotify Premium account.</string>
+    <string name="soloist_lyrics_disclaimer">Disclaimer: Lyrics may not stay in sync while using Soloist due to its audio buffering pipeline. Use Lyrics Sync offset to adjust timing manually.</string>
+    <string name="soloist_experimental_notice">Soloist (Beta) is for Spotify Premium users only. True lossless FLAC depends on track availability and region, and lyrics may drift slightly due to hardware audio buffering (adjustable in Lyrics Sync). Turn this off anytime to return to standard playback.</string>
     <string name="soloist_row_ready">Ready</string>
     <string name="soloist_row_autostart">Auto-start on</string>
     <string name="soloist_row_setup">Set up</string>
     <string name="soloist_arm64_only">Soloist requires a 64-bit ARM (arm64-v8a) device.</string>
-    <string name="soloist_enable_title">Enable Experimental Soloist</string>
-    <string name="soloist_enable_detail">Route Spotify playback through %1$s inside Revera (off by default).</string>
+    <string name="soloist_enable_title">Enable Soloist (Beta)</string>
+    <string name="soloist_enable_detail">Spotify Premium only · Route Spotify playback through %1$s inside Revera (off by default).</string>
     <string name="soloist_autostart_title">Auto-start when Revera opens</string>
     <string name="soloist_autostart_detail">Start the Soloist engine automatically on launch once paired.</string>
     <string name="soloist_normalise_title">Volume normalisation</string>
@@ -182,5 +185,40 @@
     <string name="settings_appearance_light">Light</string>
     <string name="settings_appearance_dark">Dark</string>
     <string name="settings_motion_album_covers_title">Full-screen motion album covers</string>
-    <string name="settings_motion_album_covers_detail">On: full-screen edge-to-edge motion covers. Off: animated inside the square album cover on Now Playing and album pages.</string>
+    <string name="settings_motion_album_covers_detail">On: full-screen edge-to-edge motion covers (when full-screen cover art is on). Off: animated inside the square album cover on Now Playing and album pages.</string>
+    <string name="settings_square_motion_before_canvas_title">Prefer square motion cover over Canvas</string>
+    <string name="settings_square_motion_before_canvas_detail">When using a non-full-screen cover, show Apple Music\'s square motion cover before Spotify Canvas whenever available.</string>
+    <string name="settings_storage_cache_tracks">Cache played tracks</string>
+    <string name="settings_storage_cache_tracks_detail">Keep streamed tracks in the media cache for instant replay and smooth playback through signal drops.</string>
+    <string name="player_cover_size_percent">%1$d%%</string>
+
+    <!-- BitChord-style Audio Output & custom speaker/headphones labels -->
+    <string name="audio_output_title">Audio output</string>
+    <string name="audio_output_playing_here">Playing here</string>
+    <string name="audio_output_pipeline_title">Audio Pipeline</string>
+    <string name="audio_output_bluetooth_subtitle">Pair or switch headphones and speakers</string>
+    <string name="audio_output_rename_speaker">Custom speaker label</string>
+    <string name="audio_output_rename_headphones">Custom headphones label</string>
+    <string name="audio_output_rename_hint">Leave blank to use default (%1$s)</string>
+    <string name="audio_output_rename_placeholder">Device name</string>
+    <string name="audio_output_rename_save">Save</string>
+    <string name="audio_output_rename_reset">Reset</string>
+
+    <!-- Unified Artwork & Motion Style & Storage Breakdown -->
+    <string name="settings_artwork_style_title">Artwork &amp; motion style</string>
+    <string name="settings_artwork_style_detail">Choose between square motion artwork, edge-to-edge full-screen cover art, or classic framed covers.</string>
+    <string name="settings_storage_total_used">Total storage used</string>
+    <string name="settings_storage_cat_canvas_motion">Canvas &amp; motion artwork</string>
+    <string name="settings_storage_cat_cached_audio">Cached music &amp; audio</string>
+    <string name="settings_storage_cat_other_data">Other app data</string>
+    <string name="settings_storage_clear_safe_note">Clearing cache frees space safely without touching your saved settings, account, or library.</string>
+    <string name="settings_storage_clear_action">Clear</string>
+
+    <!-- Music Videos (Mode A: True Switch to Video via YouTube) -->
+    <string name="music_video_song">Song</string>
+    <string name="music_video_video">Video</string>
+    <string name="music_video_switch_to_video">Switch to video</string>
+    <string name="music_video_switch_to_audio">Switch to audio</string>
+    <string name="music_video_fullscreen">Full screen video</string>
+    <string name="music_video_exit_fullscreen">Exit full screen</string>
 </resources>

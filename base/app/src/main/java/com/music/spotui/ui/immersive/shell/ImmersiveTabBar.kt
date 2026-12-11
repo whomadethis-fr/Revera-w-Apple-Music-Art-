@@ -97,6 +97,7 @@ internal fun rememberTabNavigation(navController: NavController): TabNavigation 
     if (currentRoute in TabRoutes) selectedTab = currentRoute!!
 
     val onTabClick: (Routes) -> Unit = { item ->
+        com.music.spotui.di.Haptics.navTab()
         // Standard bottom-tab navigation: each tab keeps its state (no reload, scroll kept).
         if (item.route == selectedTab) {
             if (currentRoute == item.route) {

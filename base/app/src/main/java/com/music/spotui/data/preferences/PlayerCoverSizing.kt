@@ -6,7 +6,8 @@ internal object PlayerCoverSizing {
     fun expansion(size: Float, fullScreen: Boolean, largeWindow: Boolean): Float = when {
         largeWindow -> 0f
         fullScreen -> 1f
-        else -> size.coerceIn(0f, 1f) * MAX_EXPANSION
+        else -> 0f
     }
+    fun squareScale(size: Float): Float = 0.52f + 0.48f * size.coerceIn(0f, 1f)
     fun migrateSize(oldExpansion: Float): Float = (oldExpansion / MAX_EXPANSION).coerceIn(0f, 1f)
 }

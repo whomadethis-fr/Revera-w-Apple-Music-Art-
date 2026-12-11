@@ -59,6 +59,7 @@ import com.music.spotui.data.entity.HomeSection
 import com.music.spotui.data.entity.providerUri
 import com.music.spotui.data.entity.homeShortcuts
 import com.music.spotui.data.entity.withoutDj
+import com.music.spotui.data.entity.withoutNewReleases
 import com.music.spotui.data.entity.withoutPodcastShows
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SongPlayer
@@ -146,8 +147,9 @@ fun ImmersiveHomeScreen(navController: NavController) {
             homeViewModel.selectFacet("")
         }
     }
-    val sections = remember(feed, hideDj, podcastsShown, audiobooksShown) {
-        val all = feed?.sections.orEmpty().withoutPodcastShows()
+    val newReleasesHeading = stringResource(R.string.browse_new_releases)
+    val sections = remember(feed, hideDj, podcastsShown, audiobooksShown, newReleasesHeading) {
+        val all = feed?.sections.orEmpty().withoutPodcastShows().withoutNewReleases(newReleasesHeading)
         if (hideDj && feed?.provider == "spotify") all.withoutDj() else all
     }
     // Only the untitled section the web home starts with is a shortcut grid; a titled lead
@@ -210,9 +212,11 @@ fun ImmersiveHomeScreen(navController: NavController) {
                         }
                     }
                     carousels.forEachIndexed { index, section ->
-                        item(key = "home:section:$index:${section.title}") {
-                            // The lead carousel gets the big cards, unless it is a row of artists.
-                            val hero = index == 0 && section.items.none { it is HomeItem.Artist }
+                        val hero = index == 0 && section.items.none { it is HomeItem.Artist }
+                        item(
+                            key = "home:section:$index:${section.title}",
+                            contentType = if (feed.provider == "ytmusic") "ytm_list" else if (hero) "hero" else "shelf",
+                        ) {
                             Box(arrivingRow()) {
                                 if (feed.provider == "ytmusic") ImmersiveYtmListSection(navController, section, playingContext, onMenu, seeAll(section))
                                 else if (hero) HeroSection(navController, section, playingContext, onMenu, seeAll(section))
@@ -344,7 +348,7 @@ private fun HeroSection(navController: NavController, section: HomeSection, play
             val cardWidth = immersiveHeroCardWidth(maxWidth)
             val keys = remember(section.items) { homeItemKeys(section.items) }
             ImmersiveShelfRow {
-                items(section.items.size, key = { keys[it] }) { i ->
+                items(section.items.size, key = { keys[it] }, contentType = { "hero_card" }) { i ->
                     val item = section.items[i]
                     // One lambda per card, so the press hint's pointer input is not restarted by a recomposition.
                     val hint = remember(item) { { prefetchHomeItem(item) } }
@@ -368,7 +372,7 @@ private fun HeroSection(navController: NavController, section: HomeSection, play
 private fun ShelfSection(navController: NavController, section: HomeSection, playingContext: State<String>, onMenu: (HomeItem) -> Unit, onSeeAll: (() -> Unit)?) {
     val keys = remember(section.items) { homeItemKeys(section.items) }
     ImmersiveShelf(title = section.title, onSeeAll = onSeeAll, subtitle = section.subtitle) {
-        items(section.items.size, key = { keys[it] }) { i ->
+        items(section.items.size, key = { keys[it] }, contentType = { "shelf_card" }) { i ->
             val item = section.items[i]
             val hint = remember(item) { { prefetchHomeItem(item) } }
             ImmersiveShelfCard(

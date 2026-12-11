@@ -55,6 +55,7 @@ object CanvasPlayer {
      * song comes (the player still loads it then, but from the phone, not the network).
      */
     suspend fun warm(context: android.content.Context, url: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        if (url.startsWith("file:")) return@withContext
         runCatching {
             val source = androidx.media3.datasource.cache.CacheDataSource.Factory()
                 .setCache(SongPlayer.mediaCache(context.applicationContext))
@@ -66,10 +67,11 @@ object CanvasPlayer {
 
     fun get(context: android.content.Context, url: String): androidx.media3.exoplayer.ExoPlayer {
         val player = exo ?: run {
+            val appCtx = context.applicationContext
             val cached = androidx.media3.datasource.cache.CacheDataSource.Factory()
-                .setCache(SongPlayer.mediaCache(context.applicationContext))
-                .setUpstreamDataSourceFactory(androidx.media3.datasource.DefaultHttpDataSource.Factory())
-            androidx.media3.exoplayer.ExoPlayer.Builder(context.applicationContext)
+                .setCache(SongPlayer.mediaCache(appCtx))
+                .setUpstreamDataSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(appCtx))
+            androidx.media3.exoplayer.ExoPlayer.Builder(appCtx)
                 .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(cached))
                 .build().apply {
                     repeatMode = androidx.media3.common.Player.REPEAT_MODE_ALL

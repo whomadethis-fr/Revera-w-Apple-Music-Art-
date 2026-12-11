@@ -1,6 +1,8 @@
 package com.music.spotui.ui.screens
 
 import com.music.spotui.ui.components.animatedRow
+import com.music.spotui.ui.theme.AppAccent
+import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 
 import androidx.compose.ui.res.stringResource
@@ -130,10 +132,13 @@ fun QueueScreen(navController: NavController) {
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
+            val ctx = SongPlayer.nowPlaying.value.contextUri
+            val smartOn = com.music.spotui.ui.screens.SmartShuffle.on.value != null &&
+                com.music.spotui.ui.screens.SmartShuffle.on.value == ctx
             Icon(
                 imageVector = Icons.Rounded.AutoAwesome,
-                contentDescription = stringResource(R.string.queue_surprise_me),
-                tint = AppText,
+                contentDescription = stringResource(R.string.smart_shuffle_title),
+                tint = if (smartOn) AppAccent else AppText,
                 modifier = Modifier
                     .size(24.dp)
                     .clickable(
@@ -141,12 +146,40 @@ fun QueueScreen(navController: NavController) {
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                     ) {
-                        moodBusy = true
-                        discoveryScope.launch {
-                            try {
-                                com.music.spotui.ui.components.QueueDiscovery.surpriseMe(context, recProvider)
-                            } finally {
-                                moodBusy = false
+                        when {
+                            smartOn -> {
+                                com.music.spotui.ui.screens.SmartShuffle.on.value = null
+                                SongPlayer.setShuffle(false)
+                            }
+                            com.music.spotui.ui.screens.SmartShuffle.canPlay(ctx) -> {
+                                moodBusy = true
+                                com.music.spotui.ui.screens.SmartShuffle.on.value = ctx
+                                android.widget.Toast.makeText(
+                                    context,
+                                    context.getString(R.string.smart_shuffle_on),
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                                discoveryScope.launch {
+                                    try {
+                                        if (!com.music.spotui.ui.screens.SmartShuffle.startFor(ctx)) {
+                                            com.music.spotui.ui.screens.SmartShuffle.on.value = null
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                context.getString(R.string.page_load_failed),
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    } finally {
+                                        moodBusy = false
+                                    }
+                                }
+                            }
+                            else -> {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    context.getString(R.string.smart_shuffle_title),
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
                             }
                         }
                     }
@@ -281,7 +314,7 @@ private fun SwipeRemove(item: SongPlayer.QueueItem, content: @Composable () -> U
                     .background(Color(0xFF7A1F1F))
                     .padding(horizontal = 24.dp),
             ) {
-                Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.aligned_curation_first_save_default_row_remove_action_description), tint = AppText)
+                Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.aligned_curation_first_save_default_row_remove_action_description), tint = Color.White)
             }
         },
         content = { content() }
@@ -306,7 +339,7 @@ private fun QueueRow(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer { translationY = dragOffsetY }
-            .background(if (isDragging) com.music.spotui.ui.theme.headerTint(Color(0xFF1E1E24), 0f) else com.music.spotui.ui.theme.AppBackground)
+            .background(if (isDragging) com.music.spotui.ui.theme.tone(0xFF1E1E24) else com.music.spotui.ui.theme.AppBackground)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -335,7 +368,7 @@ private fun QueueRow(
             )
             Text(
                 text = song.singer,
-                color = Color.Gray,
+                color = AppMuted,
                 fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

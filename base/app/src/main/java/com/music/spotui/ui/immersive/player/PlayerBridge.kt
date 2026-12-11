@@ -160,16 +160,25 @@ fun rememberImmersivePlayer(navController: NavController): ImmersivePlayerBridge
     val outgoing = blend?.takeIf { it.outgoingWords }
     val mixCue = com.music.spotui.ui.components.rememberMixCue()
     val mixPulse = com.music.spotui.ui.components.rememberMixPulse(mixCue)
+    val videoActive = com.music.spotui.video.ReveraMusicVideoController.active.value
+    val videoPlaying = com.music.spotui.video.ReveraMusicVideoController.videoPlaying.value
+    val videoDuration = com.music.spotui.video.ReveraMusicVideoController.videoDurationMs.longValue
+    val confirmedTrackId = com.music.spotui.ui.viewmodel.confirmedTrackIdForDisplay(np.uri, songId)
+    val resolvedCoverUrl = com.music.spotui.data.offline.OfflineStore.localCoverUri(confirmedTrackId)
+        ?: app.myspoti.host.android.Covers.large(cover)
     val state = ImmersivePlayerState(
         title = outgoing?.song?.title ?: title,
         artist = outgoing?.song?.artist ?: singer,
-        trackId = com.music.spotui.ui.viewmodel.confirmedTrackIdForDisplay(np.uri, songId),
+        trackId = confirmedTrackId,
         album = album,
-        coverUrl = app.myspoti.host.android.Covers.large(cover),
-        playing = playing,
-        buffering = buffering,
-        positionMs = remember(outgoing) { outgoing?.let { o -> { o.positionMs() } } ?: { SongPlayer.getCurrentPosition() } },
-        durationMs = outgoing?.song?.durationMs ?: duration,
+        coverUrl = resolvedCoverUrl,
+        playing = if (videoActive) videoPlaying else playing,
+        buffering = if (videoActive) !com.music.spotui.video.ReveraMusicVideoController.videoReady.value else buffering,
+        positionMs = remember(outgoing, videoActive) {
+            if (videoActive) ({ com.music.spotui.video.ReveraMusicVideoController.currentPositionMs() })
+            else outgoing?.let { o -> { o.positionMs() } } ?: { SongPlayer.getCurrentPosition() }
+        },
+        durationMs = if (videoActive && videoDuration > 0L) videoDuration else (outgoing?.song?.durationMs ?: duration),
         seekLengthMs = SongPlayer::getDuration,
         shuffle = shuffle,
         smart = smart,
@@ -191,18 +200,22 @@ fun rememberImmersivePlayer(navController: NavController): ImmersivePlayerBridge
     val actions = remember(vm, navController) {
         ImmersivePlayerActions(
             playPause = {
-                // The same optimistic update as the Classic player: the glyph flips at once.
-                val nowPlaying = vm.currentSongPlayingState.value
-                if (nowPlaying) SongPlayer.pause() else SongPlayer.play()
-                vm.updateSongState(
-                    vm.currentSongCoverUri.value,
-                    vm.currentSongTitle.value,
-                    vm.currentSongSinger.value,
-                    !nowPlaying,
-                    vm.currentSongId.value,
-                    vm.currentSongIndex.value,
-                    vm.currentSongAlbum.value,
-                )
+                if (com.music.spotui.video.ReveraMusicVideoController.active.value) {
+                    com.music.spotui.video.ReveraMusicVideoController.togglePlayPause()
+                } else {
+                    // The same optimistic update as the Classic player: the glyph flips at once.
+                    val nowPlaying = vm.currentSongPlayingState.value
+                    if (nowPlaying) SongPlayer.pause() else SongPlayer.play()
+                    vm.updateSongState(
+                        vm.currentSongCoverUri.value,
+                        vm.currentSongTitle.value,
+                        vm.currentSongSinger.value,
+                        !nowPlaying,
+                        vm.currentSongId.value,
+                        vm.currentSongIndex.value,
+                        vm.currentSongAlbum.value,
+                    )
+                }
             },
             next = { SongPlayer.swipeNext() },
             previous = { SongPlayer.previous() },
