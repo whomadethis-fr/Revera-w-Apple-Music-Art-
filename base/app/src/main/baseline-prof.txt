@@ -2,30 +2,30 @@
 # Precompiles cold-start, hot playback/queue, and primary UI scroll/player paths via ProfileInstaller.
 
 # Startup & DI
-Lapp/myspoti/MyspotiApplication;->*(*)
-Lapp/myspoti/MainActivity;->*(*)
-Lcom/music/spotui/di/Graph;->*(*)
-Lcom/music/spotui/di/PerfTrace;->*(*)
-Lcom/music/spotui/data/offline/OfflineStore;->*(*)
+HSPLapp/myspoti/MyspotiApplication;->**(**)**
+HSPLapp/myspoti/MainActivity;->**(**)**
+HSPLcom/music/spotui/di/Graph;->**(**)**
+HSPLcom/music/spotui/di/PerfTrace;->**(**)**
+HSPLcom/music/spotui/data/offline/OfflineStore;->**(**)**
 
 # Playback engine, Soloist & queue ownership
-Lcom/music/spotui/di/SongPlayer;->*(*)
-Lcom/music/spotui/di/SongPlayer$*;->*(*)
-Lcom/music/spotui/di/AppShuffle;->*(*)
-Lcom/music/spotui/di/SoloistQueueController;->*(*)
-Lcom/music/spotui/di/SoloistQueueController**;->*(*)
-Lcom/music/spotui/di/CurrentSongState;->*(*)
-Lcom/music/spotui/di/LocalPlayer;->*(*)
-Lapp/myspoti/extensions/QueueLookahead;->*(*)
-Lcom/music/spotui/soloist/**;->*(*)
-Lapp/myspoti/host/android/PlaybackService;->*(*)
-Lcom/music/spotui/widget/NowPlayingWidget;->*(*)
+HSPLcom/music/spotui/di/SongPlayer;->**(**)**
+HSPLcom/music/spotui/di/SongPlayer$*;->**(**)**
+HSPLcom/music/spotui/di/AppShuffle;->**(**)**
+HSPLcom/music/spotui/di/SoloistQueueController;->**(**)**
+HSPLcom/music/spotui/di/SoloistQueueController**;->**(**)**
+HSPLcom/music/spotui/di/CurrentSongState;->**(**)**
+HSPLcom/music/spotui/di/LocalPlayer;->**(**)**
+HSPLapp/myspoti/extensions/QueueLookahead;->**(**)**
+HSPLcom/music/spotui/soloist/**;->**(**)**
+HSPLapp/myspoti/host/android/PlaybackService;->**(**)**
+HSPLcom/music/spotui/widget/NowPlayingWidget;->**(**)**
 
 # Primary Compose UI & Immersive Player
-Lcom/music/spotui/ui/screens/HomeScreenKt;->*(*)
-Lcom/music/spotui/ui/screens/ContextScreenKt;->*(*)
-Lcom/music/spotui/ui/screens/ContextViewModel;->*(*)
-Lcom/music/spotui/ui/screens/QueueScreenKt;->*(*)
-Lcom/music/spotui/ui/immersive/player/**;->*(*)
-Lcom/music/spotui/ui/components/**;->*(*)
-Lcom/music/spotui/data/entity/SongsModel;->*(*)
+HSPLcom/music/spotui/ui/screens/HomeScreenKt;->**(**)**
+HSPLcom/music/spotui/ui/screens/ContextScreenKt;->**(**)**
+HSPLcom/music/spotui/ui/screens/ContextViewModel;->**(**)**
+HSPLcom/music/spotui/ui/screens/QueueScreenKt;->**(**)**
+HSPLcom/music/spotui/ui/immersive/player/**;->**(**)**
+HSPLcom/music/spotui/ui/components/**;->**(**)**
+HSPLcom/music/spotui/data/entity/SongsModel;->**(**)**
