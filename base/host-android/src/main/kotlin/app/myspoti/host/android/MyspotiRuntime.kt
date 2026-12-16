@@ -20,6 +20,7 @@ import java.util.Locale
 object MyspotiRuntime {
     lateinit var host: WebPlayerHost
     private var appContext: Context? = null
+    internal fun appContextOrNull(): Context? = appContext
     lateinit var spotify: SpotifyApi
         private set
     /**
@@ -31,6 +32,8 @@ object MyspotiRuntime {
 
     /** The app's wrapper over [spotify], set once [start] made it. */
     fun useApi(api: MyspotiApi) { wrapped = api }
+    /** Notified when the Spotify Connect cluster state updates over ControlRelay. */
+    @Volatile var onConnectCluster: (() -> Unit)? = null
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     /** A plan not known yet is asked again after this (a failed or unclear answer). */
@@ -83,6 +86,7 @@ object MyspotiRuntime {
         spotify.bridge.onCallUnready = { loadOnDemand() }
         host.onPageLoaded = { scope.launch { spotify.onPageLoaded() } }
         host.onPageStarting = { spotify.onPageStarting() }
+        host.onClusterUpdated = { onConnectCluster?.invoke() }
         spotify.player.reloadHost = { host.reload() }
         // Repairs wait while Spotify limits playback, and while a Spotify sign-in page is open:
         // the player is not there to answer, and the "page not answering" reload threw the user

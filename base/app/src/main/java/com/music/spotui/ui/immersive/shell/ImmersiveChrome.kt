@@ -170,9 +170,12 @@ fun ImmersiveBottomChrome(
 ) {
     val tabs = rememberTabNavigation(navController)
     if (tabs.fullScreen) return
-    // The keyboard is up (a search, a name to type): the bar and the mini player would sit on it or
-    // over the results right above it, so they step aside until it goes.
-    if (WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0) return
+    val density = LocalDensity.current
+    val imeInsets = WindowInsets.ime
+    val imeOpen by remember(imeInsets, density) {
+        derivedStateOf { imeInsets.getBottom(density) > 0 }
+    }
+    if (imeOpen) return
     // Windows 840 dp and wider (tablets, DeX) and a phone on its side: the tab bar and the mini
     // player side by side in one floating row, centred, each at its own capped width; there is
     // room, so it never folds. Narrower large windows (a foldable, a portrait tablet) stack them
@@ -213,7 +216,6 @@ fun ImmersiveBottomChrome(
     val showTabs by remember { derivedStateOf { progress.value < 0.999f } }
     val showPill by remember { derivedStateOf { progress.value > 0.001f } }
 
-    val density = LocalDensity.current
     val pillPx = with(density) { PILL_SIZE.roundToPx() }
     val gapPx = with(density) { CHROME_GAP.roundToPx() }
     val insetPx = with(density) { TAB_INSET.roundToPx() }

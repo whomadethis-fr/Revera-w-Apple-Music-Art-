@@ -282,12 +282,15 @@ object TransitionPref {
     }
 }
 
-/**
- * Apple Music artwork (artist logos/photos, motion covers) is always on now that the settings
- * toggle is gone; this stays so a previously saved "off" cannot leave it stuck disabled.
- */
 object AppleArtworkPref {
-    val on: Boolean get() = true
+    private const val KEY = "apple_artwork_enabled"
+    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+        private set
+
+    fun set(c: Context, value: Boolean) {
+        on = value
+        prefs(c).edit().putBoolean(KEY, value).apply()
+    }
 }
 
 /**
@@ -481,21 +484,18 @@ object MusicVideoPref {
     fun set(c: Context, value: Boolean) {
         on = value
         prefs(c).edit().putBoolean(KEY, value).apply()
-        if (!value) com.music.spotui.video.MusicVideoController.setOn(false)
+        if (!value) {
+            com.music.spotui.video.MusicVideoController.setOn(false)
+        }
     }
 }
 
-/**
- * The Music-Video-Only Queue menu (queue mode, no-video fallback, Wi-Fi only) was removed from
- * Settings and the song sheet. The mode stays permanently off, so a value saved by an earlier
- * build can never leave it stuck on with no way to turn it off. Mode A (Song | Video toggle) is
- * unaffected.
- */
+/** Video-queue-only mode removed; kept as a disabled compatibility stub for controller references. */
 object VideoQueuePref {
     val enabled: Boolean get() = false
-    val wifiOnly: Boolean get() = false
     val fallbackMode: com.music.spotui.video.MusicVideoFallbackMode
         get() = com.music.spotui.video.MusicVideoFallbackMode.SKIP_TO_NEXT
+    val wifiOnly: Boolean get() = false
 }
 
 /**
@@ -549,10 +549,17 @@ fun getCrossfadeSeconds(c: Context): Int =
 fun applyCrossfade(seconds: Int) {
     // The local player: its audio offload is allowed only without a crossfade, its fade timer follows.
     com.music.spotui.di.LocalPlayer.crossfadeChanged()
+    val albumInOrder = com.music.spotui.di.SongPlayer.isInOrderAlbumPlaying()
+    val effSeconds = if (albumInOrder) 0 else seconds
+    val effAutoMix = com.music.spotui.automix.AutoMix.on && !albumInOrder
+    com.music.spotui.soloist.SoloistEngine.syncCrossfadeConfig(
+        seconds = effSeconds,
+        autoMixOn = effAutoMix,
+    )
     val runtime = app.myspoti.host.android.MyspotiRuntime
     if (!runtime.isStarted) return
     // AutoMix on: the crossfade length is only kept for later, the Spotify songs get a short fade.
-    runtime.spotify.player.crossfadeSeconds = if (com.music.spotui.automix.AutoMix.on) TransitionPref.SPOTIFY_FADE_SECONDS else seconds
+    runtime.spotify.player.crossfadeSeconds = if (effAutoMix) TransitionPref.SPOTIFY_FADE_SECONDS else effSeconds
 }
 
 fun getLyricTranslateLang(c: Context): String =

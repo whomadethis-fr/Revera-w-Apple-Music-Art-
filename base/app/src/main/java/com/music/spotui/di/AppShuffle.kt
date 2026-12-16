@@ -107,7 +107,14 @@ object AppShuffle {
         val songsByUri: Map<String, SongsModel>,
     )
 
+    internal const val SYNTHETIC_CTX_PUBLIC = SYNTHETIC_CTX
+
+    fun canonicalContextUri(raw: String?): String = com.music.spotui.di.canonicalContextUri(raw)
+
     @Volatile private var pendingUnshuffle: PendingUnshuffle? = null
+
+    /** True when the active order was armed by SmartShuffle rather than regular shuffle. */
+    @Volatile private var smartOwned: Boolean = false
 
     /** Lists Spotify keeps on its own shuffle for this account, this session. */
     private val imposed = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
@@ -160,7 +167,7 @@ object AppShuffle {
 
     /** Myspoti's order may play [contextUri] now (works on Spotify Web, NativeAudio, and Soloist). */
     private fun usable(contextUri: String): Boolean =
-        AppShufflePref.on && contextUri.isNotBlank() && contextUri !in imposed && SmartShuffle.on.value != contextUri &&
+        AppShufflePref.on && contextUri.isNotBlank() && contextUri !in imposed && !SmartShuffle.matchesContext(contextUri) &&
             SongPlayer.activeDevice.value == null
 
     /** A list Myspoti reads in full: a playlist, an album, Liked Songs. */
@@ -229,7 +236,7 @@ object AppShuffle {
         val uris = songs.keys.toList()
         if (uris.isEmpty()) return false
         val ctx = contextUri?.takeIf { it.isNotBlank() } ?: SYNTHETIC_CTX
-        if (ctx != SYNTHETIC_CTX && (ctx in imposed || SmartShuffle.on.value == ctx)) return false
+        if (ctx != SYNTHETIC_CTX && (ctx in imposed || SmartShuffle.matchesContext(ctx))) return false
 
         val dealt = ShuffleOrder.drawFresh(uris, first = null, previous = lastDealtOrder)
         val idxMap = indexMapOf(dealt)
@@ -237,6 +244,7 @@ object AppShuffle {
         synchronized(this) {
             gen.incrementAndGet()
             list = ctx
+            smartOwned = false
             installAliasesLocked(ctx, uris)
             order = dealt
             orderIndex = idxMap
@@ -263,7 +271,7 @@ object AppShuffle {
         val window = dealt.take(SoloistQueueController.WINDOW_DEFAULT_SIZE)
         AppLog.d("[SOLOIST] queue_build startShuffledList ctx=$ctx total=${dealt.size} window=${window.size} first=${firstSong.title}")
         val state = Graph.currentSongState
-        SongPlayer.setPageShuffle(false)
+        SongPlayer.setPageShuffle(false, syncLocalQueue = false)
         state.shuffle.value = true
         state.updateQueue(fullSongs)
         SongPlayer.previewQueueOrder(firstSong, emptyList(), upcomingItemsAfterIndex(dealt, songs, 0))
@@ -375,7 +383,7 @@ object AppShuffle {
         }
         if (preservedDecision != null) {
             val state = Graph.currentSongState
-            SongPlayer.setPageShuffle(false)
+            SongPlayer.setPageShuffle(false, syncLocalQueue = false)
             state.shuffle.value = true
             val curAt = synchronized(this) { at.coerceIn(0, order.lastIndex) }
             val liveQ = SongPlayer.engineQueue.value
@@ -395,6 +403,7 @@ object AppShuffle {
         synchronized(this) {
             gen.incrementAndGet()
             list = ctx
+            smartOwned = false
             installAliasesLocked(ctx, uris)
             order = dealt
             orderIndex = idxMap
@@ -418,7 +427,7 @@ object AppShuffle {
             dispatchingUntilMs = if (alreadyPlayingThis) 0L else nowMs + DISPATCH_GUARD_MS
         }
         val state = Graph.currentSongState
-        SongPlayer.setPageShuffle(false)
+        SongPlayer.setPageShuffle(false, syncLocalQueue = false)
         state.shuffle.value = true
         state.updateQueue(fullSongs)
         val liveQ = SongPlayer.engineQueue.value
@@ -455,6 +464,7 @@ object AppShuffle {
         synchronized(this) {
             gen.incrementAndGet()
             list = contextUri
+            smartOwned = true
             installAliasesLocked(contextUri, uris)
             order = uris
             orderIndex = idxMap
@@ -472,6 +482,14 @@ object AppShuffle {
             startedAt = SystemClock.elapsedRealtime()
             retried = false
             lastDealtOrder = uris
+        }
+    }
+
+    /** Clears SmartShuffle ownership while keeping plain restoration metadata intact for callers. */
+    fun clearSmartOrder() = synchronized(this) {
+        if (smartOwned) {
+            clearLocked()
+            pendingUnshuffle = null
         }
     }
 
@@ -556,27 +574,35 @@ object AppShuffle {
      */
     fun toggle(on: Boolean): Boolean {
         if (!AppShufflePref.on) return false
+        if (SongPlayer.activeDevice.value != null) return false
         val np = SongPlayer.nowPlaying.value
         val ctx = np.contextUri
         val curQueue = SongPlayer.engineQueue.value
         if (!on) {
             val was = list ?: return false
-            val matches = synchronized(this) { matchesContextLocked(ctx) || ctx.isBlank() }
+            val (matches, wasSmart) = synchronized(this) { (matchesContextLocked(ctx) || ctx.isBlank()) to smartOwned }
             val back = plain
             val prevOrder = order
             val dealt = prevOrder.isNotEmpty()
-            val savedTracks = savedUnshuffledTracks ?: noted?.takeIf { matchesContextLocked(it.uri) }?.tracks
+            val savedTracks = savedUnshuffledTracks
+                ?: noted?.takeIf { matchesContextLocked(it.uri) }?.tracks
+                ?: SongPlayer.preservedSongsFor(was).takeIf { it.isNotEmpty() }
             val savedNextUp = if (savedUnshuffledCtx == was || matchesContextLocked(savedUnshuffledCtx)) savedUnshuffledNextUp else emptyList()
             val knownSongs = songsByUri
             if (dealt) lastDealtOrder = prevOrder
             clear()
             if (was != SYNTHETIC_CTX && !matches) return false
-            if (SmartShuffle.on.value == was || !np.uri.startsWith(TRACK)) return false
+            if ((!wasSmart && SmartShuffle.matchesContext(was)) || !np.uri.startsWith(TRACK)) return false
+            if (wasSmart) {
+                SmartShuffle.on.value = null
+                SmartShuffle.recommended.value = emptySet()
+            }
             Graph.currentSongState.shuffle.value = false
 
-            // Immediately restore the original unshuffled playlist order in the visible queue.
+            // Immediately restore the original unshuffled playlist/album order in the visible queue.
             val plainUris = back
                 ?: savedTracks?.mapNotNull(::trackUriOf)
+                ?: SongPlayer.preservedUrisFor(was).takeIf { it.isNotEmpty() }
                 ?: savedNextUp.map { it.uri }.takeIf { it.isNotEmpty() }
             val byUri = buildMap<String, SongsModel> {
                 putAll(knownSongs)
@@ -597,16 +623,26 @@ object AppShuffle {
                 }
                 if (SongPlayer.activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
                     val uris = restoredNextUp.map { it.uri }
+                    if (!plainUris.isNullOrEmpty()) {
+                        SongPlayer.syncSoloistPlainOrder(was, np.uri, plainUris, curQueue.queued.map { it.uri })
+                    }
                     MyspotiRuntime.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        com.music.spotui.soloist.SoloistEngine.setShuffle(false)
                         com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(uris)
                     }
                 }
             } else {
                 SongPlayer.clearShuffleQueueHold()
+                if (SongPlayer.activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
+                    com.music.spotui.soloist.SoloistEngine.setShuffle(false)
+                }
+            }
+            if ((back == null && savedTracks == null) && dealable(was)) {
+                restoreOriginalOrderAsync(was, np.uri)
             }
 
             if (!dealt) return true
-            // Keep current song playing cleanly; restore normal playlist order on the next advance.
+            // Keep current song playing cleanly; restore normal playlist/album order on the next advance.
             if (!plainUris.isNullOrEmpty() && plainIdxMap != null) {
                 pendingUnshuffle = PendingUnshuffle(
                     contextUri = was,
@@ -617,7 +653,7 @@ object AppShuffle {
                     songsByUri = byUri,
                 )
             }
-            SongPlayer.setPageShuffle(false)
+            SongPlayer.setPageShuffle(false, syncLocalQueue = false)
             return true
         }
 
@@ -673,6 +709,7 @@ object AppShuffle {
                 }
                 val full = dealt.mapNotNull(songs::get)
                 list = effectiveCtx
+                smartOwned = false
                 installAliasesLocked(effectiveCtx, uris)
                 order = dealt
                 orderIndex = indexMapOf(dealt)
@@ -699,6 +736,7 @@ object AppShuffle {
             if (SongPlayer.activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
                 val upcomingUris = upcoming.map { it.uri }
                 MyspotiRuntime.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    com.music.spotui.soloist.SoloistEngine.setShuffle(false)
                     com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(upcomingUris)
                 }
             }
@@ -721,7 +759,7 @@ object AppShuffle {
         }
         // Keep Spotify/Soloist's own shuffle OFF so our persistent sequence owns track advancement
         // while keeping the currently playing song completely uninterrupted.
-        SongPlayer.setPageShuffle(false)
+        SongPlayer.setPageShuffle(false, syncLocalQueue = false)
         Graph.currentSongState.shuffle.value = true
 
         // Fast path: full tracks already cached -> deal & show immediately with zero wait.
@@ -816,7 +854,7 @@ object AppShuffle {
             if (nextIdx >= 0) {
                 val nextUri = unshuf.plainUris[nextIdx]
                 AppLog.d("shuffle: unshuffled advance ${unshuf.contextUri} -> $nextUri (#${nextIdx + 1})")
-                SongPlayer.setPageShuffle(false)
+                SongPlayer.setPageShuffle(false, syncLocalQueue = false)
                 val nextSong = unshuf.songsByUri[nextUri]
                 val upcoming = upcomingItemsAfterIndex(unshuf.plainUris, unshuf.songsByUri, nextIdx)
                 SongPlayer.previewQueueOrder(nextSong, emptyList(), upcoming)
@@ -1060,7 +1098,7 @@ object AppShuffle {
 
         AppLog.d("[SOLOIST] queue_build shuffle advance $ctx -> #${targetIdx + 1}/${seq.size} ($targetUri) window=${remainingWindow.size}")
         val state = Graph.currentSongState
-        SongPlayer.setPageShuffle(false)
+        SongPlayer.setPageShuffle(false, syncLocalQueue = false)
         state.shuffle.value = true
         if (fullSongs.isNotEmpty() && state.queue.value !== fullSongs) {
             state.updateQueue(fullSongs)
@@ -1140,7 +1178,7 @@ object AppShuffle {
             val song = songs.getValue(first)
             AppLog.d("[SOLOIST] queue_build preserved shuffle in start() ctx=$uri track=${song.title} total=${seq.size} inPlace=$inPlace")
             val state = Graph.currentSongState
-            SongPlayer.setPageShuffle(false)
+            SongPlayer.setPageShuffle(false, syncLocalQueue = false)
             state.shuffle.value = true
             if (fullSongs.isNotEmpty() && state.queue.value !== fullSongs) state.updateQueue(fullSongs)
             val liveQ = SongPlayer.engineQueue.value
@@ -1192,7 +1230,7 @@ object AppShuffle {
         val window = dealt.take(SoloistQueueController.WINDOW_DEFAULT_SIZE)
         AppLog.d("[SOLOIST] queue_build persistent order for $uri (${dealt.size} songs, window=${window.size}), starting at ${song.title} (inPlace=$alreadyPlayingThis)")
         val state = Graph.currentSongState
-        SongPlayer.setPageShuffle(false)
+        SongPlayer.setPageShuffle(false, syncLocalQueue = false)
         state.shuffle.value = true
         state.updateQueue(fullSongs)
         val liveQ = SongPlayer.engineQueue.value
@@ -1218,6 +1256,11 @@ object AppShuffle {
      * order owns the list (the player shows shuffle on).
      */
     fun onPage(contextUri: String, uri: String, shuffle: Boolean, trusted: Boolean): Boolean {
+        if (SongPlayer.activeDevice.value != null) {
+            // Remote Connect owns playback & shuffle completely: never override a speaker/desktop.
+            synchronized(this) { clearLocked() }
+            return false
+        }
         var told: String? = null
         var restore = false
         val mine = synchronized(this) {
@@ -1225,7 +1268,7 @@ object AppShuffle {
             val inOrder = uri in orderIndex
             val sameCtx = matchesContextLocked(contextUri)
             when {
-                !AppShufflePref.on || SmartShuffle.on.value == l -> { clearLocked(); false }
+                !AppShufflePref.on || (!smartOwned && SmartShuffle.matchesContext(l)) -> { clearLocked(); false }
                 l == SYNTHETIC_CTX || (contextUri.isBlank() && inOrder) -> {
                     if (inOrder) {
                         landed = true
@@ -1259,7 +1302,7 @@ object AppShuffle {
                         clearLocked(); false
                     } else if (!retried) {
                         retried = true
-                        SongPlayer.setPageShuffle(false)
+                        SongPlayer.setPageShuffle(false, syncLocalQueue = false)
                         true
                     } else {
                         imposed += l; told = l; clearLocked(); false
@@ -1305,6 +1348,32 @@ object AppShuffle {
     fun containsUri(uri: String): Boolean = synchronized(this) { list != null && uri in orderIndex }
 
     fun findSong(uri: String): SongsModel? = synchronized(this) { songsByUri[uri] }
+
+    /** Best-effort lookup of the song immediately preceding [currentUri] for smooth Previous cover caching. */
+    fun peekPreviousSong(currentUri: String): SongsModel? = synchronized(this) {
+        val prevHistUri = if (history.size >= 2) {
+            if (history.last() == currentUri) history[history.size - 2] else history.last()
+        } else null
+        prevHistUri?.let(songsByUri::get)?.let { return@synchronized it }
+        if (list != null && order.isNotEmpty()) {
+            val idx = orderIndex[currentUri] ?: at
+            if (idx > 0) return@synchronized songsByUri[order[idx - 1]]
+        }
+        null
+    }
+
+    /** Loads the full original list for [contextUri] in background and restores plain upcoming queue around [currentUri]. */
+    fun restoreOriginalOrderAsync(contextUri: String, currentUri: String) {
+        if (contextUri.isBlank() || !dealable(contextUri)) return
+        MyspotiRuntime.scope.launch {
+            val tracks = load(contextUri) ?: return@launch
+            if (SongPlayer.nowPlaying.value.contextUri != contextUri && canonicalContextUri(SongPlayer.nowPlaying.value.contextUri) != canonicalContextUri(contextUri)) {
+                return@launch
+            }
+            if (SongPlayer.isShuffleOn() || SmartShuffle.matchesContext(contextUri)) return@launch
+            SongPlayer.applyRestoredPlainOrder(contextUri, tracks)
+        }
+    }
 
     /**
      * Returns up to [maxSize] upcoming URIs strictly after [currentUri] in the active shuffled order,
@@ -1376,6 +1445,7 @@ object AppShuffle {
     private fun clearLocked() {
         gen.incrementAndGet()
         list = null
+        smartOwned = false
         contextAliases.clear()
         trackSetFp = TrackSetFingerprint(0, 0L, 0L)
         order = emptyList()

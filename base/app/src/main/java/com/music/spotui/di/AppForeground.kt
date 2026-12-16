@@ -6,12 +6,17 @@ package com.music.spotui.di
  */
 object AppForeground {
     @Volatile private var visible = false
+    @Volatile var onForegroundCallback: (() -> Unit)? = null
 
     /** The app is in front. */
     val inForeground: Boolean get() = visible
 
     /** The activity came to the front. */
-    fun onForeground() { visible = true }
+    fun onForeground() {
+        val was = visible
+        visible = true
+        if (!was) onForegroundCallback?.invoke()
+    }
 
     /** The activity went to the background. */
     fun onBackground() { visible = false }

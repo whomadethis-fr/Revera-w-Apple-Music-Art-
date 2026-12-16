@@ -327,9 +327,7 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
             .distinct()
     }
     var saveDialogOpen by remember { mutableStateOf(false) }
-    var activeMood by remember { mutableStateOf<com.music.spotui.ui.components.QueueMood?>(null) }
-    var recProvider by remember { mutableStateOf(com.music.spotui.ui.components.RecProviderPrefs.queue(context)) }
-    var moodBusy by remember { mutableStateOf(false) }
+    var smartBusy by remember { mutableStateOf(false) }
     val discoveryScope = androidx.compose.runtime.rememberCoroutineScope()
 
     if (saveDialogOpen) {
@@ -369,21 +367,20 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
     ) {
         item(key = "header") {
             val ctx = SongPlayer.nowPlaying.value.contextUri
-            val smartOn = com.music.spotui.ui.screens.SmartShuffle.on.value != null &&
-                com.music.spotui.ui.screens.SmartShuffle.on.value == ctx
+            val smartOn = com.music.spotui.ui.screens.SmartShuffle.matchesContext(ctx)
             QueueHeader(
                 onSaveAsPlaylist = if (saveableTrackIds.isNotEmpty()) { { saveDialogOpen = true } } else null,
                 smartOn = smartOn,
                 onSmartShuffle = {
                     when {
                         smartOn -> {
-                            com.music.spotui.ui.screens.SmartShuffle.on.value = null
-                            SongPlayer.setShuffle(false)
+                            SongPlayer.disableSmartShuffle(ctx)
                         }
                         com.music.spotui.ui.screens.SmartShuffle.canPlay(ctx) -> {
-                            if (!moodBusy) {
-                                moodBusy = true
-                                com.music.spotui.ui.screens.SmartShuffle.on.value = ctx
+                            if (!smartBusy) {
+                                smartBusy = true
+                                val targetCtx = ctx.ifBlank { com.music.spotui.di.AppShuffle.SYNTHETIC_CTX_PUBLIC }
+                                com.music.spotui.ui.screens.SmartShuffle.on.value = targetCtx
                                 android.widget.Toast.makeText(
                                     context,
                                     context.getString(R.string.smart_shuffle_on),
@@ -391,7 +388,7 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
                                 ).show()
                                 discoveryScope.launch {
                                     try {
-                                        if (!com.music.spotui.ui.screens.SmartShuffle.startFor(ctx)) {
+                                        if (!com.music.spotui.ui.screens.SmartShuffle.startFor(targetCtx)) {
                                             com.music.spotui.ui.screens.SmartShuffle.on.value = null
                                             android.widget.Toast.makeText(
                                                 context,
@@ -400,7 +397,7 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
                                             ).show()
                                         }
                                     } finally {
-                                        moodBusy = false
+                                        smartBusy = false
                                     }
                                 }
                             }
@@ -416,45 +413,11 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
                 },
             )
         }
-        item(key = "rec-provider") {
-            com.music.spotui.ui.components.RecProviderChipRow(
-                selected = recProvider,
-                onSelect = {
-                    recProvider = it
-                    com.music.spotui.ui.components.RecProviderPrefs.setQueue(context, it)
-                },
-                modifier = Modifier.padding(top = 10.dp),
-            )
-        }
-        item(key = "mood-chips") {
-            if (com.music.spotui.di.YtmRuntime.chosen) com.music.spotui.ui.components.YtmQueueFilters(
-                immersive = true, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
-            else com.music.spotui.ui.components.QueueMoodChipStrip(
-                activeMood = activeMood,
-                busy = moodBusy,
-                immersive = true,
-                onSelect = { mood ->
-                    activeMood = mood
-                    moodBusy = true
-                    discoveryScope.launch {
-                        try {
-                            val added = com.music.spotui.ui.components.QueueDiscovery.reshapeQueue(context, mood, recProvider)
-                            val msg = if (added > 0) context.getString(R.string.queue_mood_added, added, context.getString(mood.labelRes))
-                            else context.getString(R.string.queue_mood_empty)
-                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
-                        } finally {
-                            moodBusy = false
-                        }
-                    }
-                },
-                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-            )
-        }
         if (hasCurrent) {
             item(key = "heading-now") {
                 QueueHeading(
                     title = stringResource(R.string.immersive_queue_now_playing),
-                    modifier = Modifier.padding(top = 12.dp, bottom = 6.dp).then(queueMotion()),
+                    modifier = Modifier.padding(top = 16.dp, bottom = 6.dp).then(queueMotion()),
                 )
             }
             item(key = "now-playing") {
@@ -693,17 +656,28 @@ private fun QueueHeader(
             color = com.music.spotui.ui.immersive.player.LocalPlayerTint.current,
             modifier = Modifier.weight(1f),
         )
-        if (onSmartShuffle != null) {
-            QueueToggle(
-                icon = Icons.Rounded.AutoAwesome,
-                description = stringResource(R.string.smart_shuffle_title),
-                on = smartOn,
-                onClick = onSmartShuffle,
-            )
-        }
-        if (onSaveAsPlaylist != null) {
-            if (onSmartShuffle != null) Spacer(Modifier.width(8.dp))
-            QueueToggle(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.save_queue_as_playlist), false, onSaveAsPlaylist)
+        if (onSmartShuffle != null || onSaveAsPlaylist != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (onSmartShuffle != null) {
+                    QueueToggle(
+                        icon = Icons.Rounded.AutoAwesome,
+                        description = stringResource(R.string.smart_shuffle_title),
+                        on = smartOn,
+                        onClick = onSmartShuffle,
+                    )
+                }
+                if (onSaveAsPlaylist != null) {
+                    QueueToggle(
+                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        description = stringResource(R.string.save_queue_as_playlist),
+                        on = false,
+                        onClick = onSaveAsPlaylist,
+                    )
+                }
+            }
         }
     }
 }

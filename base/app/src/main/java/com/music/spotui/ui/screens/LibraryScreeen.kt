@@ -606,13 +606,23 @@ fun SumUpLibraryScreen(
                         .padding(20.dp, 6.dp)
                         
                 ) {
+                    val artistPx = with(androidx.compose.ui.platform.LocalDensity.current) { 55.dp.roundToPx().coerceAtLeast(1) }
+                    val artistTransform = remember(artistPx) {
+                        { req: com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> ->
+                            req.dontAnimate()
+                                .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.AUTOMATIC)
+                                .downsample(com.bumptech.glide.load.resource.bitmap.DownsampleStrategy.CENTER_OUTSIDE)
+                                .override(artistPx, artistPx)
+                        }
+                    }
                     GlideImage(
                         modifier = Modifier
                             .size(55.dp)
                             .clip(CircleShape),
                         model = artist.coverUri,
                         contentScale = ContentScale.Crop,
-                        contentDescription = ""
+                        contentDescription = "",
+                        requestBuilderTransform = artistTransform,
                     )
                     Column(modifier = Modifier.padding(start = 12.dp)) {
                         Text(text = artist.name, color = AppText, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -630,7 +640,11 @@ fun SumUpLibraryScreen(
 /** An entry's artwork: Spotify's image, or the drawn cover of the app's own folders. */
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-fun LibraryEntryCover(entry: LibraryEntry, modifier: Modifier) {
+fun LibraryEntryCover(
+    entry: LibraryEntry,
+    modifier: Modifier,
+    decodeSize: androidx.compose.ui.unit.Dp = 55.dp,
+) {
     val drawn = when {
         entry.spotifyId == Api.HomeCache.DOWNLOADS_ID -> R.drawable.downloads_cover
         entry.spotifyId == Api.HomeCache.LOCAL_FILES_ID || entry.spotifyId.startsWith(LOCAL_PLAYLIST_PREFIX) -> R.drawable.local_files_cover
@@ -640,7 +654,24 @@ fun LibraryEntryCover(entry: LibraryEntry, modifier: Modifier) {
     }
     // Vector drawables are drawn directly (Glide left them blank).
     if (drawn != 0) androidx.compose.foundation.Image(painterResource(drawn), contentDescription = null, modifier = modifier)
-    else GlideImage(model = entry.coverUri, contentScale = ContentScale.Crop, contentDescription = "", modifier = modifier)
+    else {
+        val decodePx = with(androidx.compose.ui.platform.LocalDensity.current) { decodeSize.roundToPx().coerceAtLeast(1) }
+        val thumbTransform = remember(decodePx) {
+            { req: com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> ->
+                req.dontAnimate()
+                    .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.AUTOMATIC)
+                    .downsample(com.bumptech.glide.load.resource.bitmap.DownsampleStrategy.CENTER_OUTSIDE)
+                    .override(decodePx, decodePx)
+            }
+        }
+        GlideImage(
+            model = entry.coverUri,
+            contentScale = ContentScale.Crop,
+            contentDescription = "",
+            modifier = modifier,
+            requestBuilderTransform = thumbTransform,
+        )
+    }
 }
 
 /** Library ids of the phone's own playlists (see LocalPlaylists). */

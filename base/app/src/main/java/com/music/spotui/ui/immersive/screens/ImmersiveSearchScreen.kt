@@ -31,11 +31,13 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,18 +54,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import app.myspoti.api.MediaCard
 import app.myspoti.engine.R
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.data.api.Features
+import com.music.spotui.data.api.LyricSearchHit
+import com.music.spotui.data.api.LyricsSearch
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.entity.ArtistsModel
@@ -86,9 +98,11 @@ import com.music.spotui.ui.immersive.components.ImmersiveCover
 import com.music.spotui.ui.immersive.components.ImmersiveListRow
 import com.music.spotui.ui.immersive.components.ImmersiveMessageState
 import com.music.spotui.ui.immersive.components.ImmersiveMoreButton
+import com.music.spotui.ui.immersive.components.ImmersivePlayingBars
 import com.music.spotui.ui.immersive.components.ImmersiveRowDividerInset
 import com.music.spotui.ui.immersive.components.ImmersiveSearchField
 import com.music.spotui.ui.immersive.components.ImmersiveSongRow
+import com.music.spotui.ui.immersive.components.ImmersiveSongTitle
 import com.music.spotui.ui.immersive.components.SectionHeader
 import com.music.spotui.ui.immersive.components.immersiveClickable
 import com.music.spotui.ui.immersive.components.immersiveSongListSkeleton
@@ -102,7 +116,10 @@ import com.music.spotui.ui.navigation.categoryRoute
 import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.navigation.profileRoute
 import com.music.spotui.ui.navigation.showRoute
+import com.music.spotui.ui.screens.RankedSearchResults
 import com.music.spotui.ui.screens.SearchFilter
+import com.music.spotui.ui.screens.SearchRanker
+import com.music.spotui.ui.screens.TopSearchResult
 import com.music.spotui.ui.viewmodel.SearchViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -110,21 +127,25 @@ import com.music.spotui.data.preferences.toRecentItem
 import com.music.spotui.data.preferences.toSong
 
 /**
- * Search in the Immersive look: the page's large title over a sticky search field and filter
- * pills; the category tiles and the recent searches while nothing is typed; with a query, the
- * top result then songs, artists, albums, playlists and podcasts as sections. The view model,
- * actions, recents, suggestions and sheets are those of the Classic Search screen.
+ * Search in the Immersive look: the page's large title over a sticky search field and horizontal
+ * filter pills; the category tiles and the recent searches while nothing is typed; with a query,
+ * ranked Top Result, songs, bar-for-bar lyric matches, artists, albums, playlists and podcasts.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ImmersiveSearchScreen(navController: NavController) {
     val vm: SearchViewModel = viewModel()
     val results by vm.results.collectAsState()
-    val data = (results as? Response.Success)?.data ?: SearchResults()
+    val rankedSnap by vm.rankedState.collectAsState()
+    val suggestions by vm.suggestions.collectAsState()
+    val profiles by vm.profiles.collectAsState()
+    val text = vm.query
+    val resolved = remember(rankedSnap, results, text) { vm.resolveSnapshot(results) }
+    val data = resolved.effective
+    val ranked = resolved.ranked
     val loading = results is Response.Loading
     val failed = results is Response.Error
     val context = LocalContext.current
-    val text = vm.query
     val filter = vm.filter
 
     // Recents are the items opened from results, not the typed queries, and show only once the
@@ -159,18 +180,8 @@ fun ImmersiveSearchScreen(navController: NavController) {
         }
     }
 
-    val profiles by produceState(emptyList<MediaCard>(), text, filter) {
-        value = emptyList()
-        if (filter != SearchFilter.Profiles || text.isBlank()) return@produceState
-        delay(250)
-        value = runCatching { MyspotiRuntime.api.search.users(text.trim(), limit = 30).items }.getOrDefault(emptyList())
-    }
-    val suggestions by produceState(emptyList<String>(), text) {
-        value = emptyList()
-        if (text.isBlank()) return@produceState
-        delay(300)
-        value = runCatching { MyspotiRuntime.api.search.suggestions(text.trim(), 6) }.getOrDefault(emptyList())
-            .filter { !it.equals(text.trim(), ignoreCase = true) }
+    LaunchedEffect(text, filter) {
+        vm.ensureProfiles(text, filter)
     }
     val tiles = rememberBrowseTiles()
 
@@ -217,8 +228,11 @@ fun ImmersiveSearchScreen(navController: NavController) {
                         ImmersiveVoiceSearchButton(onClick = { launchVoiceSearch(context) })
                     }
                     if (text.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
                         ImmersiveChipRow {
-                            val filters = SearchFilter.entries.filter { it != SearchFilter.Podcasts || Features.PODCASTS }
+                            val filters = SearchFilter.entries.filter {
+                                it != SearchFilter.Podcasts || Features.PODCASTS
+                            }
                             filters.forEach { f ->
                                 val on = f == filter
                                 ImmersiveChip(stringResource(f.label), selected = on) {
@@ -259,13 +273,14 @@ fun ImmersiveSearchScreen(navController: NavController) {
                 }
             } else {
                 // The completions for what is typed: one tap searches it.
-                if (suggestions.isNotEmpty()) {
-                    items(suggestions, key = { "suggest:$it" }) { term ->
+                if (suggestions.isNotEmpty() && filter != SearchFilter.Lyrics) {
+                    items(suggestions, key = { term -> "suggest:${term.lowercase()}" }) { term ->
                         SuggestionRow(term) { vm.search(term) }
                     }
                 }
                 searchResults(
                     data = data,
+                    ranked = ranked,
                     filter = filter,
                     profiles = profiles,
                     text = text,
@@ -304,7 +319,9 @@ fun ImmersiveSearchScreen(navController: NavController) {
 }
 
 private fun loadRecents(context: Context): List<RecentItem> =
-    getRecentItems(context).filter { Features.PODCASTS || it.type != "show" }
+    getRecentItems(context)
+        .filter { Features.PODCASTS || it.type != "show" }
+        .distinctBy { "${it.type}:${it.key}:${it.name}" }
 
 /** Replays a recent song or opens its album, artist, show or playlist, as the Classic screen does. */
 private fun openRecent(item: RecentItem, navController: NavController, vm: SearchViewModel, context: Context) {
@@ -347,8 +364,7 @@ private fun LazyListScope.recentSearches(
             )
         }
     }
-    items(recents.size, key = { "recent:${recents[it].type}:${recents[it].key}" }) { i ->
-        val item = recents[i]
+    items(recents, key = { item -> "recent:${item.type}:${item.key}:${item.name}" }) { item ->
         val subtitle = when (item.type) {
             "song" -> stringResource(R.string.assisted_curation_search_song) + " • ${item.singer}"
             "artist" -> stringResource(R.string.artist_subtitle)
@@ -437,6 +453,7 @@ private fun RowDivider() {
  */
 private fun LazyListScope.searchResults(
     data: SearchResults,
+    ranked: RankedSearchResults,
     filter: SearchFilter,
     profiles: List<MediaCard>,
     text: String,
@@ -455,21 +472,23 @@ private fun LazyListScope.searchResults(
     onProfile: (MediaCard) -> Unit,
 ) {
     val top = filter == SearchFilter.Top
-    val ranked = com.music.spotui.ui.screens.SearchRanker.rank(text, data)
     val songs = if (top || filter == SearchFilter.Songs) ranked.songs else emptyList()
     val artists = if (top || filter == SearchFilter.Artists) ranked.artists else emptyList()
     val albums = if (top || filter == SearchFilter.Albums) ranked.albums else emptyList()
     val playlists = if (top || filter == SearchFilter.Playlists) ranked.playlists else emptyList()
     val podcasts = Features.PODCASTS && (top || filter == SearchFilter.Podcasts)
-    val shows = if (podcasts) data.shows else emptyList()
-    val episodes = if (podcasts) data.episodes else emptyList()
-    val lyricMatches = if (top || filter == SearchFilter.Songs) data.lyricMatches else emptyList()
+    val shows = if (podcasts) data.shows.distinctBy { it.id.ifBlank { it.name } } else emptyList()
+    val episodes = if (podcasts) data.episodes.distinctBy { it.url.ifBlank { "${it.id}:${it.title}" } } else emptyList()
+    val lyricMatches = if (top || filter == SearchFilter.Songs || filter == SearchFilter.Lyrics) ranked.lyricHits else emptyList()
     val sectioned = top
     val previewLimit = 5
 
-    if (filter != SearchFilter.Profiles &&
+    val emptyForTab = if (filter == SearchFilter.Lyrics) {
+        lyricMatches.isEmpty()
+    } else {
         songs.isEmpty() && artists.isEmpty() && albums.isEmpty() && playlists.isEmpty() && shows.isEmpty() && episodes.isEmpty() && lyricMatches.isEmpty()
-    ) {
+    }
+    if (filter != SearchFilter.Profiles && emptyForTab) {
         when {
             loading -> immersiveSongListSkeleton(keyPrefix = "skeleton:search")
             failed -> item(key = "search:failed") {
@@ -487,8 +506,7 @@ private fun LazyListScope.searchResults(
     }
 
     if (filter == SearchFilter.Profiles) {
-        items(profiles.size, key = { "profile:${profiles[it].uri}" }) { i ->
-            val card = profiles[i]
+        items(profiles, key = { "profile:${it.uri.ifBlank { it.title }}" }) { card ->
             ImmersiveListRow(
                 title = card.title,
                 subtitle = stringResource(R.string.recently_played_user_profile),
@@ -500,11 +518,31 @@ private fun LazyListScope.searchResults(
         return
     }
 
-    // Intent-ranked Top Result: can be an Album/EP (e.g. "Scary Hours"), Artist, Song, or Playlist.
+    if (filter == SearchFilter.Lyrics) {
+        items(lyricMatches.size, key = { n ->
+            val s = lyricMatches[n].song
+            "lyric:tab:${s.spotifyTrackId.ifBlank { "${s.title}|${s.singer}" }}"
+        }) { n ->
+            val hit = lyricMatches[n]
+            LyricSearchRow(
+                hit = hit,
+                query = text,
+                currentSongId = currentSongId,
+                playing = playing,
+                onClick = { onSong(hit.song) },
+                onMore = { onSongMore(hit.song) },
+            )
+            if (n < lyricMatches.lastIndex) RowDivider()
+        }
+        return
+    }
+
+    // Intent-ranked Top Result: can be a Bar-for-Bar Lyric Hit, Album/EP, Artist, Song, or Playlist.
     if (top && ranked.topResult != null) {
         item(key = "search:top-result") {
             TopResultCard(
                 result = ranked.topResult,
+                query = text,
                 onSong = onSong,
                 onSongMore = onSongMore,
                 onAlbum = onAlbum,
@@ -523,12 +561,15 @@ private fun LazyListScope.searchResults(
             count = shown.size,
             onSeeAll = if (sectioned && albums.size > previewLimit) ({ onPickFilter(SearchFilter.Albums) }) else null,
         ) { range ->
-            items(range.count(), key = { "album:${shown[range.first + it].spotifyId}:${range.first + it}" }) { n ->
+            items(range.count(), key = {
+                val a = shown[range.first + it]
+                "album:${a.spotifyId.ifBlank { "${a.name}|${a.artists}" }}"
+            }) { n ->
                 val album = shown[range.first + n]
                 val fallbackKind = stringResource(R.string.album)
                 ImmersiveListRow(
                     title = album.name,
-                    subtitle = com.music.spotui.ui.screens.SearchRanker.albumMetaLine(album, fallbackKind),
+                    subtitle = SearchRanker.albumMetaLine(album, fallbackKind),
                     imageUrl = album.coverUri,
                     round = false,
                     onClick = { onAlbum(album) },
@@ -546,9 +587,12 @@ private fun LazyListScope.searchResults(
             count = shown.size,
             onSeeAll = if (sectioned && songs.size > previewLimit) ({ onPickFilter(SearchFilter.Songs) }) else null,
         ) { range ->
-            items(range.count(), key = { "song:${shown[range.first + it].id}:${range.first + it}" }) { n ->
+            items(range.count(), key = {
+                val s = shown[range.first + it]
+                "song:${s.spotifyTrackId.ifBlank { s.url.ifBlank { "${s.title}|${s.singer}" } }}"
+            }) { n ->
                 val song = shown[range.first + n]
-                SongResultRow(song, currentSongId, playing, onClick = { onSong(song) }, onMore = { onSongMore(song) })
+                SongResultRow(song, ranked.isSaved(song), currentSongId, playing, onClick = { onSong(song) }, onMore = { onSongMore(song) })
                 if (n < range.count() - 1) RowDivider()
             }
         }
@@ -562,7 +606,10 @@ private fun LazyListScope.searchResults(
             count = shown.size,
             onSeeAll = if (sectioned && artists.size > previewLimit) ({ onPickFilter(SearchFilter.Artists) }) else null,
         ) { range ->
-            items(range.count(), key = { "artist:${shown[range.first + it].id}:${range.first + it}" }) { n ->
+            items(range.count(), key = {
+                val ar = shown[range.first + it]
+                "artist:${ar.id.ifBlank { ar.name }}"
+            }) { n ->
                 val artist = shown[range.first + n]
                 ImmersiveListRow(
                     title = artist.name,
@@ -575,43 +622,54 @@ private fun LazyListScope.searchResults(
             }
         }
     }
-
-    if (ranked.promoteAlbumsFirst) {
-        emitAlbums()
-        emitSongs()
-        emitArtists()
-    } else {
-        emitSongs()
-        emitAlbums()
-        emitArtists()
+    val emitLyrics: LazyListScope.() -> Unit = {
+        if (lyricMatches.isNotEmpty()) {
+            val previewCap = if (sectioned) 3 else lyricMatches.size
+            val shown = lyricMatches.take(previewCap)
+            section(
+                id = "lyrics",
+                titled = sectioned,
+                title = title(R.string.search_filter_lyrics),
+                count = shown.size,
+                onSeeAll = if (sectioned && lyricMatches.size > previewCap) ({ onPickFilter(SearchFilter.Lyrics) }) else null,
+            ) { range ->
+                items(range.count(), key = {
+                    val s = shown[range.first + it].song
+                    "lyric:${s.spotifyTrackId.ifBlank { "${s.title}|${s.singer}" }}"
+                }) { n ->
+                    val hit = shown[range.first + n]
+                    LyricSearchRow(
+                        hit = hit,
+                        query = text,
+                        currentSongId = currentSongId,
+                        playing = playing,
+                        onClick = { onSong(hit.song) },
+                        onMore = { onSongMore(hit.song) },
+                    )
+                    if (n < range.count() - 1) RowDivider()
+                }
+            }
+        }
     }
 
-    // Relevant lyric matches (capped at 3) surfaced cleanly without overwhelming primary results.
-    if (lyricMatches.isNotEmpty()) {
-        section(
-            id = "lyrics",
-            titled = true,
-            title = { "Lyrics" },
-            count = lyricMatches.size,
-        ) { range ->
-            items(range.count(), key = { "lyric:${lyricMatches[range.first + it].song.spotifyTrackId}:${range.first + it}" }) { n ->
-                val hit = lyricMatches[range.first + n]
-                val song = hit.song
-                ImmersiveSwipeToQueue(song) {
-                    ImmersiveListRow(
-                        title = song.title,
-                        subtitle = "“${hit.snippet}” · ${song.singer}",
-                        imageUrl = song.coverUri,
-                        round = false,
-                        playing = song.id == currentSongId && playing,
-                        onClick = { onSong(song) },
-                        trailing = {
-                            ImmersiveMoreButton(onClick = { onSongMore(song) }, tint = Immersive.TextSecondary)
-                        },
-                    )
-                }
-                if (n < range.count() - 1) RowDivider()
-            }
+    when {
+        ranked.promoteLyricsFirst -> {
+            emitLyrics()
+            emitSongs()
+            emitAlbums()
+            emitArtists()
+        }
+        ranked.promoteAlbumsFirst -> {
+            emitAlbums()
+            emitSongs()
+            emitLyrics()
+            emitArtists()
+        }
+        else -> {
+            emitSongs()
+            emitLyrics()
+            emitAlbums()
+            emitArtists()
         }
     }
 
@@ -623,7 +681,10 @@ private fun LazyListScope.searchResults(
         count = shownPlaylists.size,
         onSeeAll = if (sectioned && playlists.size > previewLimit) ({ onPickFilter(SearchFilter.Playlists) }) else null,
     ) { range ->
-        items(range.count(), key = { "playlist:${shownPlaylists[range.first + it].spotifyId}:${range.first + it}" }) { n ->
+        items(range.count(), key = {
+            val p = shownPlaylists[range.first + it]
+            "playlist:${p.spotifyId.ifBlank { p.uri.ifBlank { "${p.name}|${p.subtitle}" } }}"
+        }) { n ->
             val playlist = shownPlaylists[range.first + n]
             ImmersiveListRow(
                 title = playlist.name,
@@ -638,7 +699,10 @@ private fun LazyListScope.searchResults(
     }
     // Podcasts: shows (open their page) then individual episodes (play).
     section("shows", sectioned, title(R.string.assisted_curation_search_filter_podcasts), shows.size) { range ->
-        items(range.count(), key = { "show:${shows[range.first + it].id}:${range.first + it}" }) { n ->
+        items(range.count(), key = {
+            val sh = shows[range.first + it]
+            "show:${sh.id.ifBlank { sh.name }}"
+        }) { n ->
             val show = shows[range.first + n]
             ImmersiveListRow(
                 title = show.name,
@@ -651,9 +715,12 @@ private fun LazyListScope.searchResults(
         }
     }
     section("episodes", sectioned, title(R.string.assisted_curation_search_filter_episodes), episodes.size) { range ->
-        items(range.count(), key = { "episode:${episodes[range.first + it].id}:${range.first + it}" }) { n ->
+        items(range.count(), key = {
+            val ep = episodes[range.first + it]
+            "episode:${ep.url.ifBlank { "${ep.id}:${ep.title}" }}"
+        }) { n ->
             val ep = episodes[range.first + n]
-            SongResultRow(ep, currentSongId, playing, onClick = { onSong(ep) }, onMore = { onSongMore(ep) })
+            SongResultRow(ep, ranked.isSaved(ep), currentSongId, playing, onClick = { onSong(ep) }, onMore = { onSongMore(ep) })
             if (n < range.count() - 1) RowDivider()
         }
     }
@@ -702,10 +769,11 @@ private fun LazyListScope.section(
     rows(0 until count)
 }
 
-/** A song hit: the shared song row, swipe-to-queue as in the Classic list. */
+/** A song hit: the shared song row with Library star indicator & swipe-to-queue. */
 @Composable
 private fun SongResultRow(
     song: SongsModel,
+    inLibrary: Boolean,
     currentSongId: Int,
     playing: Boolean,
     onClick: () -> Unit,
@@ -717,6 +785,7 @@ private fun SongResultRow(
             song = song,
             playing = current && playing,
             current = current,
+            liked = inLibrary,
             onClick = onClick,
             onMore = onMore,
             modifier = Modifier.background(Immersive.Page),
@@ -726,12 +795,169 @@ private fun SongResultRow(
 }
 
 /**
- * Promoted Top Result card supporting Albums/EPs, Artists, Songs, and Playlists with Apple Music
- * artwork prominence and clear metadata.
+ * Lyric search row modeled after Screenshot 1: album cover, title + Explicit E badge, artist, and a
+ * 2-line bar-for-bar lyric snippet with the matched phrase bolded.
+ */
+@Composable
+private fun LyricSearchRow(
+    hit: LyricSearchHit,
+    query: String,
+    currentSongId: Int,
+    playing: Boolean,
+    onClick: () -> Unit,
+    onMore: () -> Unit,
+) {
+    val song = hit.song
+    val current = song.id == currentSongId
+    val isPlayingHere = current && playing
+    val highlighted = remember(hit.snippet, query, Immersive.Text, Immersive.TextSecondary) {
+        buildHighlightedLyricSnippet(
+            snippet = hit.snippet,
+            query = query,
+            highlightColor = Immersive.Text,
+            baseColor = Immersive.TextSecondary,
+        )
+    }
+    ImmersiveSwipeToQueue(song) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Immersive.Page)
+                .immersiveClickable(onClick = onClick, onLongClick = onMore)
+                .padding(horizontal = Immersive.Gutter, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(52.dp)) {
+                ImmersiveCover(song.coverUri, Modifier.matchParentSize(), Immersive.CoverSmall, decodeSize = 52.dp)
+                if (isPlayingHere) ImmersivePlayingBars(Modifier.align(Alignment.Center))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                ImmersiveSongTitle(
+                    title = song.title,
+                    explicit = song.explicit,
+                    style = Immersive.Body.copy(fontWeight = FontWeight.Medium),
+                    color = if (current) Immersive.Accent else Immersive.Text,
+                )
+                if (song.singer.isNotBlank()) {
+                    Spacer(Modifier.height(1.dp))
+                    Text(
+                        text = song.singer,
+                        style = Immersive.Subhead.copy(color = Immersive.TextSecondary),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (hit.snippet.isNotBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = highlighted,
+                        style = Immersive.Subhead.copy(fontSize = 13.5.sp, lineHeight = 18.sp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (hit.isLibrary) {
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.Rounded.Star,
+                    contentDescription = stringResource(R.string.search_in_library),
+                    tint = Immersive.Accent,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            ImmersiveMoreButton(onClick = onMore, tint = Immersive.TextSecondary)
+        }
+    }
+}
+
+private data class WordSpan(val start: Int, val end: Int, val canon: String)
+
+private val WORD_SPAN_RE = Regex("[A-Za-z0-9'\\u2019]+")
+
+private fun buildHighlightedLyricSnippet(
+    snippet: String,
+    query: String,
+    highlightColor: Color,
+    baseColor: Color,
+): AnnotatedString {
+    val cleanSnippet = snippet.trim()
+    val qWords = LyricsSearch.canonicalWords(query)
+    if (cleanSnippet.isBlank() || qWords.isEmpty()) {
+        return AnnotatedString(cleanSnippet)
+    }
+    val spans = WORD_SPAN_RE.findAll(cleanSnippet).mapNotNull { m ->
+        val c = LyricsSearch.canonicalWords(m.value).firstOrNull() ?: return@mapNotNull null
+        WordSpan(m.range.first, m.range.last + 1, c)
+    }.toList()
+    if (spans.isEmpty()) return AnnotatedString(cleanSnippet)
+
+    // Find the longest contiguous phrase match in the snippet (bar-for-bar highlight).
+    var bestStart = -1
+    var bestLen = 0
+    for (si in spans.indices) {
+        for (qi in qWords.indices) {
+            if (spans[si].canon != qWords[qi]) continue
+            var len = 0
+            while (si + len < spans.size && qi + len < qWords.size && spans[si + len].canon == qWords[qi + len]) {
+                len++
+            }
+            if (len > bestLen) {
+                bestLen = len
+                bestStart = si
+            }
+        }
+    }
+
+    val highlightRanges = ArrayList<IntRange>()
+    if (bestStart >= 0 && bestLen >= minOf(2, qWords.size)) {
+        highlightRanges += spans[bestStart].start until spans[bestStart + bestLen - 1].end
+    } else {
+        val meaningful = qWords.filter { it.length >= 3 }.toHashSet()
+        for (s in spans) {
+            if (s.canon in meaningful) {
+                highlightRanges += s.start until s.end
+            }
+        }
+    }
+
+    if (highlightRanges.isEmpty()) {
+        return buildAnnotatedString {
+            withStyle(SpanStyle(color = baseColor)) { append(cleanSnippet) }
+        }
+    }
+
+    return buildAnnotatedString {
+        var cursor = 0
+        for (r in highlightRanges) {
+            if (r.first > cursor) {
+                withStyle(SpanStyle(color = baseColor)) {
+                    append(cleanSnippet.substring(cursor, r.first))
+                }
+            }
+            val safeEnd = (r.last + 1).coerceAtMost(cleanSnippet.length)
+            withStyle(SpanStyle(color = highlightColor, fontWeight = FontWeight.SemiBold)) {
+                append(cleanSnippet.substring(r.first, safeEnd))
+            }
+            cursor = safeEnd
+        }
+        if (cursor < cleanSnippet.length) {
+            withStyle(SpanStyle(color = baseColor)) {
+                append(cleanSnippet.substring(cursor))
+            }
+        }
+    }
+}
+
+/**
+ * Promoted Top Result card supporting Bar-for-Bar Lyric Hits, Albums/EPs, Artists, Songs, and
+ * Playlists with Apple Music artwork prominence and clear metadata.
  */
 @Composable
 private fun TopResultCard(
-    result: com.music.spotui.ui.screens.TopSearchResult,
+    result: TopSearchResult,
+    query: String,
     onSong: (SongsModel) -> Unit,
     onSongMore: (SongsModel) -> Unit,
     onAlbum: (AlbumsModel) -> Unit,
@@ -740,34 +966,44 @@ private fun TopResultCard(
 ) {
     val albumFallback = stringResource(R.string.album)
     val coverUrl = when (result) {
-        is com.music.spotui.ui.screens.TopSearchResult.Album -> result.album.coverUri
-        is com.music.spotui.ui.screens.TopSearchResult.Artist -> result.artist.coverUri
-        is com.music.spotui.ui.screens.TopSearchResult.Song -> result.song.coverUri
-        is com.music.spotui.ui.screens.TopSearchResult.Playlist -> result.playlist.coverUri
+        is TopSearchResult.Album -> result.album.coverUri
+        is TopSearchResult.Artist -> result.artist.coverUri
+        is TopSearchResult.Song -> result.song.coverUri
+        is TopSearchResult.Playlist -> result.playlist.coverUri
+        is TopSearchResult.LyricHit -> result.hit.song.coverUri
     }
     val heading = when (result) {
-        is com.music.spotui.ui.screens.TopSearchResult.Album -> result.album.name
-        is com.music.spotui.ui.screens.TopSearchResult.Artist -> result.artist.name
-        is com.music.spotui.ui.screens.TopSearchResult.Song -> result.song.title
-        is com.music.spotui.ui.screens.TopSearchResult.Playlist -> result.playlist.name
+        is TopSearchResult.Album -> result.album.name
+        is TopSearchResult.Artist -> result.artist.name
+        is TopSearchResult.Song -> result.song.title
+        is TopSearchResult.Playlist -> result.playlist.name
+        is TopSearchResult.LyricHit -> result.hit.song.title
+    }
+    val songForAction = when (result) {
+        is TopSearchResult.Song -> result.song
+        is TopSearchResult.LyricHit -> result.hit.song
+        else -> null
     }
     val subtitle = when (result) {
-        is com.music.spotui.ui.screens.TopSearchResult.Album ->
-            com.music.spotui.ui.screens.SearchRanker.albumMetaLine(result.album, albumFallback)
-        is com.music.spotui.ui.screens.TopSearchResult.Artist -> stringResource(R.string.artist_subtitle)
-        is com.music.spotui.ui.screens.TopSearchResult.Song ->
+        is TopSearchResult.Album ->
+            SearchRanker.albumMetaLine(result.album, albumFallback)
+        is TopSearchResult.Artist -> stringResource(R.string.artist_subtitle)
+        is TopSearchResult.Song ->
             stringResource(R.string.assisted_curation_search_song) + " · ${result.song.singer}"
-        is com.music.spotui.ui.screens.TopSearchResult.Playlist ->
+        is TopSearchResult.Playlist ->
             stringResource(R.string.assisted_curation_search_playlist) +
                 (if (result.playlist.subtitle.isNotBlank()) " · ${result.playlist.subtitle}" else "")
+        is TopSearchResult.LyricHit ->
+            stringResource(R.string.search_filter_lyrics) + " · ${result.hit.song.singer}"
     }
-    val isArtist = result is com.music.spotui.ui.screens.TopSearchResult.Artist
+    val isArtist = result is TopSearchResult.Artist
     val onOpen: () -> Unit = {
         when (result) {
-            is com.music.spotui.ui.screens.TopSearchResult.Album -> onAlbum(result.album)
-            is com.music.spotui.ui.screens.TopSearchResult.Artist -> onArtist(result.artist)
-            is com.music.spotui.ui.screens.TopSearchResult.Song -> onSong(result.song)
-            is com.music.spotui.ui.screens.TopSearchResult.Playlist -> onPlaylist(result.playlist)
+            is TopSearchResult.Album -> onAlbum(result.album)
+            is TopSearchResult.Artist -> onArtist(result.artist)
+            is TopSearchResult.Song -> onSong(result.song)
+            is TopSearchResult.Playlist -> onPlaylist(result.playlist)
+            is TopSearchResult.LyricHit -> onSong(result.hit.song)
         }
     }
 
@@ -783,11 +1019,11 @@ private fun TopResultCard(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(Immersive.Raised.copy(alpha = 0.72f))
                 .immersiveClickable(
                     onClick = onOpen,
-                    onLongClick = if (result is com.music.spotui.ui.screens.TopSearchResult.Song) ({ onSongMore(result.song) }) else null,
+                    onLongClick = songForAction?.let { s -> { onSongMore(s) } },
                 )
                 .padding(12.dp),
         ) {
@@ -795,23 +1031,50 @@ private fun TopResultCard(
                 url = coverUrl,
                 modifier = Modifier.size(80.dp),
                 shape = if (isArtist) CircleShape else Immersive.CoverMedium,
+                decodeSize = 80.dp,
             )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(text = heading, style = Immersive.Headline, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (songForAction != null) {
+                    ImmersiveSongTitle(
+                        title = heading,
+                        explicit = songForAction.explicit,
+                        style = Immersive.Headline,
+                        color = Immersive.Text,
+                    )
+                } else {
+                    Text(text = heading, style = Immersive.Headline, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
                 Spacer(Modifier.height(4.dp))
-                Text(text = subtitle, style = Immersive.Subhead, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(text = subtitle, style = Immersive.Subhead, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (result is TopSearchResult.LyricHit && result.hit.snippet.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    val highlighted = remember(result.hit.snippet, query, Immersive.Text, Immersive.TextSecondary) {
+                        buildHighlightedLyricSnippet(
+                            snippet = result.hit.snippet,
+                            query = query,
+                            highlightColor = Immersive.Text,
+                            baseColor = Immersive.TextSecondary,
+                        )
+                    }
+                    Text(
+                        text = highlighted,
+                        style = Immersive.Subhead.copy(fontSize = 13.sp, lineHeight = 17.sp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            if (result is com.music.spotui.ui.screens.TopSearchResult.Song) {
-                ImmersiveMoreButton(onClick = { onSongMore(result.song) }, tint = Immersive.Text, iconSize = 24.dp)
+            if (songForAction != null) {
+                ImmersiveMoreButton(onClick = { onSongMore(songForAction) }, tint = Immersive.Text, iconSize = 24.dp)
             }
         }
-        if (result is com.music.spotui.ui.screens.TopSearchResult.Song) {
+        if (songForAction != null) {
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ImmersiveButton(
                     text = stringResource(R.string.immersive_shell_play),
-                    onClick = { onSong(result.song) },
+                    onClick = { onSong(songForAction) },
                     icon = Icons.Rounded.PlayArrow,
                 )
             }

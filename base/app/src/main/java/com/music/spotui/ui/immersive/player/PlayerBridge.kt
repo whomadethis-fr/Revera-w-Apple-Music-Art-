@@ -132,7 +132,7 @@ fun rememberImmersivePlayer(navController: NavController): ImmersivePlayerBridge
     val songId = vm.currentSongId.value
     val liked = com.music.spotui.radio.RadioPlayer.likedOr(vm.likeState.value)
     val shuffle = vm.shuffleState.value
-    val smart = SmartShuffle.on.value != null && SmartShuffle.on.value == np.contextUri
+    val smart = SmartShuffle.matchesContext(np.contextUri)
     val smartScope = rememberCoroutineScope()
     val repeat = SongPlayer.repeatMode.value
     val buffering = SongPlayer.isBuffering
@@ -203,40 +203,21 @@ fun rememberImmersivePlayer(navController: NavController): ImmersivePlayerBridge
                 if (com.music.spotui.video.ReveraMusicVideoController.active.value) {
                     com.music.spotui.video.ReveraMusicVideoController.togglePlayPause()
                 } else {
-                    // The same optimistic update as the Classic player: the glyph flips at once.
                     val nowPlaying = vm.currentSongPlayingState.value
                     if (nowPlaying) SongPlayer.pause() else SongPlayer.play()
-                    vm.updateSongState(
-                        vm.currentSongCoverUri.value,
-                        vm.currentSongTitle.value,
-                        vm.currentSongSinger.value,
-                        !nowPlaying,
-                        vm.currentSongId.value,
-                        vm.currentSongIndex.value,
-                        vm.currentSongAlbum.value,
-                    )
+                    com.music.spotui.di.Graph.currentSongState.updatePlayingState(!nowPlaying)
                 }
             },
             next = { SongPlayer.swipeNext() },
             previous = { SongPlayer.previous() },
             swipePrevious = { SongPlayer.swipePrevious() },
             seekTo = { SongPlayer.seekTo(it) },
-            // As in the Classic player: off → shuffle → smart shuffle (playlists, Liked Songs) → off.
             toggleShuffle = {
                 val ctx = SongPlayer.nowPlaying.value.contextUri
-                when {
-                    SmartShuffle.on.value != null && SmartShuffle.on.value == ctx -> { SmartShuffle.on.value = null; vm.updateShuffleState(false) }
-                    vm.shuffleState.value && SmartShuffle.canPlay(ctx) -> {
-                        SmartShuffle.on.value = ctx
-                        Toast.makeText(context, context.getString(R.string.smart_shuffle_on), Toast.LENGTH_SHORT).show()
-                        smartScope.launch {
-                            if (!SmartShuffle.startFor(ctx)) {
-                                SmartShuffle.on.value = null
-                                Toast.makeText(context, context.getString(R.string.page_load_failed), Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                    else -> vm.updateShuffleState(!vm.shuffleState.value)
+                if (SmartShuffle.matchesContext(ctx)) {
+                    SongPlayer.disableSmartShuffle(ctx)
+                } else {
+                    vm.updateShuffleState(!vm.shuffleState.value)
                 }
             },
             cycleRepeat = { SongPlayer.cycleRepeat() },

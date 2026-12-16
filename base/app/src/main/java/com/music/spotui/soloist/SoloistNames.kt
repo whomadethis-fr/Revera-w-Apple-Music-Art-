@@ -24,11 +24,14 @@ object SoloistNames {
         val cr = context.contentResolver
         val fromGlobal = runCatching { Settings.Global.getString(cr, "device_name") }.getOrNull().cleanDeviceName()
         if (fromGlobal != null) return fromGlobal
-        val fromBluetooth = runCatching { Settings.Secure.getString(cr, "bluetooth_name") }.getOrNull().cleanDeviceName()
+        val fromBluetooth = runCatching {
+            Settings.Global.getString(cr, "bluetooth_name").cleanDeviceName()
+                ?: Settings.Secure.getString(cr, "bluetooth_name").cleanDeviceName()
+        }.getOrNull()
         if (fromBluetooth != null) return fromBluetooth
         val model = Build.MODEL.cleanDeviceName()
         if (model != null) return model
-        val manufacturer = Build.MANUFACTURER?.trim()?.replaceFirstChar { it.uppercase() }.orEmpty()
+        val manufacturer = Build.MANUFACTURER?.cleanDeviceName()?.replaceFirstChar { it.uppercase() }.orEmpty()
         return manufacturer.ifEmpty { "Android" }
     }
 

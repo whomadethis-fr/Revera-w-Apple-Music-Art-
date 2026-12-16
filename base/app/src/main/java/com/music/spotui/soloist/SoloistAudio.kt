@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -14,6 +16,7 @@ import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.media.PlaybackParams
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
@@ -27,7 +30,10 @@ import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Plays Soloist's decoded PCM audio directly inside Revera via Android's [AudioTrack].
@@ -46,17 +52,20 @@ import java.util.concurrent.atomic.AtomicLong
 object SoloistAudio {
     private const val TAG = "SoloistAudio"
     private const val CHANGE_CORK_MS = 1_600L
-    private const val F_SETPIPE_SZ = 1031
-    private const val F_GETPIPE_SZ = 1032
-    /**
-     * The FIFO's size. Sound the engine got ahead waits in it, and the pause byte comes behind that
-     * sound: it only lands once the sound has played (1 MiB of float stereo is about 3 s).
-     */
-    private const val PIPE_BYTES = 128 * 1024
     private const val FLUSH_AFTER_PAUSE_MS = 750L
+    private const val PREFILL_MS = 32L
+    private const val PREFILL_MAX_WAIT_MS = 80L
 
     private val gate = Any()
+    private val tsLock = Any()
+    private val pauseLock = ReentrantLock()
+    private val pauseCondition = pauseLock.newCondition()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val controlThread = HandlerThread("soloist-audio-ctrl", Process.THREAD_PRIORITY_URGENT_AUDIO).apply {
+        isDaemon = true
+        start()
+    }
+    private val controlHandler = Handler(controlThread.looper)
     private val openGen = AtomicLong(0L)
 
     @Volatile private var appContext: Context? = null
@@ -67,10 +76,19 @@ object SoloistAudio {
     @Volatile private var downmixFloatTo16 = false
     @Volatile private var reader: Thread? = null
     @Volatile private var activeFifo: File? = null
-    @Volatile private var pipeFd: java.io.FileDescriptor? = null
     @Volatile private var closing = false
 
     @Volatile private var stopped = true
+    /** Set by a pause the user asked for: the sound stops at once, whatever the engine has still queued. */
+    @Volatile private var userPaused = false
+    @Volatile private var userPausedAt = 0L
+    @Volatile private var discardUntil = 0L
+    @Volatile private var awaitingPrefill = false
+    @Volatile private var prefillDeadlineAt = 0L
+    @Volatile private var prefillFramesTarget = 0L
+    @Volatile private var appliedSpeed = 1f
+    @Volatile private var appliedPitch = 1f
+    @Volatile private var fadeGen = 0
     @Volatile private var duckFactor = 1f
     @Volatile private var currentGain = 1f
     @Volatile private var flushedAt = 0L
@@ -98,6 +116,7 @@ object SoloistAudio {
     private val lastRawHead = AtomicLong(0L)
     private val hwTimestamp = AudioTimestamp()
     private var delayedPauseFlush: Runnable? = null
+    private var prefillTimeoutRunnable: Runnable? = null
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -105,6 +124,22 @@ object SoloistAudio {
                 Log.i(TAG, "audio becoming noisy: pausing Soloist")
                 SoloistEngine.pause()
             }
+        }
+    }
+
+    @Volatile private var deviceCallbackRegistered = false
+    private val deviceCallback = object : AudioDeviceCallback() {
+        private fun isOutputSink(devices: Array<out AudioDeviceInfo>): Boolean =
+            devices.any { it.isSink }
+
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            if (!isOutputSink(addedDevices) || track == null) return
+            SoloistEngine.onAudioRouteChanged()
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            if (!isOutputSink(removedDevices) || track == null) return
+            SoloistEngine.onAudioRouteChanged()
         }
     }
 
@@ -127,43 +162,69 @@ object SoloistAudio {
 
     fun playedMs(): Double = playedUs.get() / 1000.0
 
+    /** Total PCM frames written to the current AudioTrack since creation/last flush. */
+    fun totalWrittenFrames(): Long = writtenFrames.get()
+
+    private fun signalPauseLock() {
+        pauseLock.withLock {
+            pauseCondition.signalAll()
+        }
+    }
+
     /**
      * Total PCM frames actually consumed by the Android AudioTrack hardware DAC since the last
-     * flush/track creation. Automatically reflects AudioTrack PlaybackParams speed changes and
-     * pauses cleanly on underrun or cork.
+     * flush/track creation. Lock-free relative to [gate] so 120 Hz UI/lyrics polling never stalls
+     * on PCM writes or track re-creation.
      */
-    fun playbackHeadFrames(): Long = synchronized(gate) {
-        val t = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED } ?: return@synchronized 0L
+    fun playbackHeadFrames(): Long {
+        val t = track?.takeIf { runCatching { it.state == AudioTrack.STATE_INITIALIZED }.getOrDefault(false) } ?: return 0L
         val raw = runCatching { t.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
         val prev = lastRawHead.get()
         if (raw < prev && (prev - raw) > 0x7FFFFFFFL) {
             headWrapHigh.addAndGet(1L shl 32)
         }
         lastRawHead.set(raw)
-        headWrapHigh.get() + raw
+        return headWrapHigh.get() + raw
+    }
+
+    private fun queuedFramesLocked(): Long =
+        (writtenFrames.get() - playbackHeadFrames()).coerceAtLeast(0L)
+
+    /** True when AudioTrack holds intact paused PCM frames ready for instant 0ms-gap resume. */
+    fun hasWarmPauseBuffer(): Boolean = synchronized(gate) {
+        val t = track?.takeIf { runCatching { it.state == AudioTrack.STATE_INITIALIZED }.getOrDefault(false) }
+        t != null && queuedFramesLocked() > 0L
     }
 
     /**
      * Live end-to-end AudioTrack hardware latency in milliseconds, measured via [AudioTimestamp]
      * with a deterministic queued-frame fallback before the first hardware timestamp locks.
      */
-    fun hardwareLatencyMs(): Long = synchronized(gate) {
-        val rate = configuredRate
-        if (rate <= 0) return@synchronized 120L
-        val t = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED } ?: return@synchronized 120L
+    fun hardwareLatencyMs(): Long {
         val written = writtenFrames.get()
-        val gotTs = runCatching { t.getTimestamp(hwTimestamp) }.getOrDefault(false)
-        if (gotTs && hwTimestamp.framePosition >= 0L) {
-            val queuedFrames = (written - hwTimestamp.framePosition).coerceAtLeast(0L)
-            val ageMs = ((System.nanoTime() - hwTimestamp.nanoTime) / 1_000_000L).coerceIn(0L, 400L)
+        if (written <= 0L) return 0L
+        val rate = configuredRate
+        if (rate <= 0) return 0L
+        val t = track?.takeIf { runCatching { it.state == AudioTrack.STATE_INITIALIZED }.getOrDefault(false) } ?: return 0L
+        val gotTs: Boolean
+        val framePos: Long
+        val nanoTime: Long
+        synchronized(tsLock) {
+            gotTs = runCatching { t.getTimestamp(hwTimestamp) }.getOrDefault(false)
+            framePos = hwTimestamp.framePosition
+            nanoTime = hwTimestamp.nanoTime
+        }
+        if (gotTs && framePos >= 0L) {
+            val queuedFrames = (written - framePos).coerceAtLeast(0L)
+            val ageMs = ((System.nanoTime() - nanoTime) / 1_000_000L).coerceIn(0L, 400L)
             val queuedMs = (queuedFrames * 1000L) / rate
-            val est = (queuedMs - ageMs).coerceIn(20L, 1_500L)
-            return@synchronized est
+            return (queuedMs - ageMs).coerceIn(0L, 1_500L)
         }
         val head = playbackHeadFrames()
         val queuedFrames = (written - head).coerceAtLeast(0L)
+        if (queuedFrames <= 0L && stopped) return 0L
         val queuedMs = (queuedFrames * 1000L) / rate
-        (queuedMs + 75L).coerceIn(40L, 1_500L)
+        return (queuedMs + if (stopped) 0L else 40L).coerceIn(0L, 1_500L)
     }
 
     /**
@@ -171,10 +232,17 @@ object SoloistAudio {
      * switching playback to another audio source never produces duplicate or overlapping sound.
      */
     fun stopAndSilence() {
+        userPaused = false
+        discardUntil = 0L
+        signalPauseLock()
         cancelPendingPause()
+        cancelPrefillTimeout()
+        controlHandler.removeCallbacksAndMessages(null)
         synchronized(gate) {
             stopped = true
+            awaitingPrefill = false
             isOutputPlaying = false
+            fadeGen++
             aheadMs = 0
             track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }?.let { t ->
                 runCatching {
@@ -191,6 +259,44 @@ object SoloistAudio {
         unregisterNoisy()
     }
 
+    /**
+     * Smoothly attenuates AudioTrack over ~12 ms on the audio-control thread and immediately
+     * silences + flushes buffers so handing playback off never stalls the UI thread.
+     */
+    fun fadeOutAndSilence() {
+        val activeTrack: AudioTrack?
+        val baseVol: Float
+        val gen: Int
+        val needsFade: Boolean
+        synchronized(gate) {
+            activeTrack = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }
+            baseVol = (currentGain * duckFactor).coerceIn(0f, 1f)
+            needsFade = !stopped && activeTrack != null && activeTrack.playState == AudioTrack.PLAYSTATE_PLAYING && baseVol > 0.02f
+            gen = ++fadeGen
+            if (needsFade && activeTrack != null) {
+                runCatching { activeTrack.setVolume((baseVol * 0.40f).coerceIn(0f, 1f)) }
+            }
+        }
+        if (needsFade && activeTrack != null) {
+            controlHandler.postDelayed({
+                synchronized(gate) {
+                    if (fadeGen == gen && track === activeTrack && activeTrack.state == AudioTrack.STATE_INITIALIZED) {
+                        runCatching { activeTrack.setVolume((baseVol * 0.10f).coerceIn(0f, 1f)) }
+                    }
+                }
+            }, 6L)
+            controlHandler.postDelayed({
+                synchronized(gate) {
+                    if (fadeGen == gen) {
+                        stopAndSilence()
+                    }
+                }
+            }, 12L)
+        } else {
+            stopAndSilence()
+        }
+    }
+
     fun setRelaxCallFocus(relax: Boolean) {
         relaxCallFocus = relax
         if (relax) abandonAudioFocus()
@@ -202,18 +308,23 @@ object SoloistAudio {
         val pit = com.music.spotui.data.preferences.EqualizerPref.pitch.coerceIn(0.5f, 2f)
         synchronized(gate) {
             val t = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED } ?: return
-            applyPlaybackParamsLocked(t, spd, pit)
+            applyPlaybackParamsIfChangedLocked(t, spd, pit)
         }
         SoloistEngine.onAudioSpeedChanged()
     }
 
-    private fun applyPlaybackParamsLocked(t: AudioTrack, spd: Float, pit: Float) {
+    private fun applyPlaybackParamsIfChangedLocked(t: AudioTrack, spd: Float, pit: Float) {
+        val targetSpd = spd.coerceIn(0.5f, 2f)
+        val targetPit = pit.coerceIn(0.5f, 2f)
+        if (targetSpd == appliedSpeed && targetPit == appliedPitch) return
         runCatching {
             val params = PlaybackParams()
-                .setSpeed(spd.coerceIn(0.5f, 2f))
-                .setPitch(pit.coerceIn(0.5f, 2f))
+                .setSpeed(targetSpd)
+                .setPitch(targetPit)
             t.playbackParams = params
-        }.onFailure { Log.w(TAG, "AudioTrack playbackParams ($spd/$pit) failed: $it") }
+            appliedSpeed = targetSpd
+            appliedPitch = targetPit
+        }.onFailure { Log.w(TAG, "AudioTrack playbackParams ($targetSpd/$targetPit) failed: $it") }
     }
 
     @Synchronized
@@ -226,18 +337,16 @@ object SoloistAudio {
         downmixFloatTo16 = false
         playedUs.set(0L)
         aheadMs = 0
+        registerDeviceCallback(context.applicationContext)
         runCatching { fifo.delete() }
         runCatching { Os.mkfifo(fifo.path, "600".toInt(8)) }
             .onFailure { Log.w(TAG, "mkfifo failed for ${fifo.name}: $it") }
         val t = Thread({
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
             try {
-                FileInputStream(fifo).use { stream ->
-                    pipeFd = stream.fd
-                    DataInputStream(BufferedInputStream(stream, 1 shl 16)).use { input ->
-                        if (openGen.get() == gen && !closing) {
-                            pump(input, gen)
-                        }
+                DataInputStream(BufferedInputStream(FileInputStream(fifo), 1 shl 16)).use { input ->
+                    if (openGen.get() == gen && !closing) {
+                        pump(input, gen)
                     }
                 }
             } catch (_: EOFException) {
@@ -246,10 +355,10 @@ object SoloistAudio {
                 if (openGen.get() == gen && !closing) Log.e(TAG, "PCM reader failed", e)
             } finally {
                 if (openGen.get() == gen) {
-                    pipeFd = null
                     releaseTrack()
                     abandonAudioFocus()
                     unregisterNoisy()
+                    unregisterDeviceCallback()
                     isOutputPlaying = false
                     if (reader === Thread.currentThread()) reader = null
                 }
@@ -265,7 +374,12 @@ object SoloistAudio {
     fun close() {
         openGen.incrementAndGet()
         closing = true
+        userPaused = false
+        discardUntil = 0L
+        signalPauseLock()
         cancelPendingPause()
+        cancelPrefillTimeout()
+        controlHandler.removeCallbacksAndMessages(null)
         val old = reader
         reader = null
         val fifo = activeFifo
@@ -273,6 +387,7 @@ object SoloistAudio {
         releaseTrack()
         abandonAudioFocus()
         unregisterNoisy()
+        unregisterDeviceCallback()
         if (fifo != null) {
             // Unblock a reader stuck inside open(fifo, O_RDONLY) if Soloist never opened the write end.
             runCatching {
@@ -286,25 +401,12 @@ object SoloistAudio {
             runCatching { old.join(500) }
         }
         isOutputPlaying = false
+        awaitingPrefill = false
         sampleRateHz = 0
         channelCount = 0
         isFloatPcm = false
         downmixFloatTo16 = false
         aheadMs = 0
-    }
-
-    /** Shrinks the FIFO to [PIPE_BYTES] (at the stream's start, while it holds little): a pause then waits a fraction of a second, not seconds. */
-    private fun shrinkPipe() {
-        val fd = pipeFd ?: return
-        runCatching {
-            val before = Os.fcntlInt(fd, F_GETPIPE_SZ, 0)
-            if (before > PIPE_BYTES) {
-                val after = Os.fcntlInt(fd, F_SETPIPE_SZ, PIPE_BYTES)
-                Log.i(TAG, "pipe $before -> $after bytes")
-            } else {
-                Log.i(TAG, "pipe already $before bytes")
-            }
-        }.onFailure { Log.w(TAG, "pipe resize failed: $it") }
     }
 
     private fun pump(input: DataInputStream, gen: Long) {
@@ -316,7 +418,10 @@ object SoloistAudio {
         var channels = 2
         var isFloat = false
 
-        synchronized(gate) { stopped = true }
+        synchronized(gate) {
+            stopped = true
+            awaitingPrefill = false
+        }
 
         while (!closing && openGen.get() == gen) {
             input.readFully(head)
@@ -343,7 +448,6 @@ object SoloistAudio {
                     channelCount = channels
                     isFloatPcm = isFloat
                     Log.i(TAG, "stream format: $rate Hz, $channels ch, ${if (isFloat) "32-bit float" else "16-bit PCM"}")
-                    shrinkPipe()
                 }
                 'A' -> {
                     if (length == 0) continue
@@ -353,7 +457,27 @@ object SoloistAudio {
                     }
                     input.readFully(bytes, 0, length)
                     val out = ensureTrack(rate, channels, isFloat) ?: continue
-                    if (stopped) {
+                    // Sound arriving long after the user's pause, with the engine playing, is a new play (a skip).
+                    if (discardUntil > SystemClock.elapsedRealtime()) continue
+                    if (userPaused) {
+                        pauseLock.withLock {
+                            while (userPaused && !closing && openGen.get() == gen) {
+                                if (SoloistEngine.state.value.playing &&
+                                    SystemClock.elapsedRealtime() - userPausedAt > 1_500L
+                                ) {
+                                    userPaused = false
+                                    break
+                                }
+                                try {
+                                    pauseCondition.await(150L, TimeUnit.MILLISECONDS)
+                                } catch (_: InterruptedException) {
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    if (discardUntil > SystemClock.elapsedRealtime()) continue
+                    if (stopped && !userPaused) {
                         resumeNow()
                     }
                     val writtenBytes: Int
@@ -384,17 +508,30 @@ object SoloistAudio {
                         if (bytesPerSec > 0L) {
                             playedUs.addAndGet(writtenBytes * 1_000_000L / bytesPerSec)
                         }
+                        if (awaitingPrefill && !stopped) {
+                            synchronized(gate) {
+                                if (awaitingPrefill && !stopped) {
+                                    val t = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }
+                                    if (t != null && (queuedFramesLocked() >= prefillFramesTarget || SystemClock.elapsedRealtime() >= prefillDeadlineAt)) {
+                                        startTrackWithFadeLocked(t)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 'R' -> {
-                    Log.d(TAG, "resume")
-                    resumeNow()
+                    if (discardUntil > SystemClock.elapsedRealtime()) {
+                        Log.d(TAG, "resume deferred while waiting for seek flush")
+                    } else {
+                        Log.d(TAG, "resume")
+                        resumeNow()
+                    }
                 }
                 'P' -> {
                     val enginePlaying = SoloistEngine.state.value.playing
-                    val changing = SystemClock.elapsedRealtime() - flushedAt < CHANGE_CORK_MS
-                    if (enginePlaying && (changing || aheadMs > 0)) {
-                        Log.d(TAG, "cork during track transition, keeping AudioTrack warm for gapless handoff")
+                    if ((enginePlaying && !userPaused) || SoloistEngine.isResumingTransientCork(flushedAt)) {
+                        Log.d(TAG, "cork during playback/transition/resume, keeping AudioTrack warm")
                     } else {
                         Log.d(TAG, "pause")
                         pauseNow()
@@ -402,24 +539,35 @@ object SoloistAudio {
                 }
                 'F' -> {
                     Log.d(TAG, "flush")
+                    discardUntil = 0L
                     aheadMs = 0
                     flushedAt = SystemClock.elapsedRealtime()
+                    cancelPrefillTimeout()
                     synchronized(gate) {
+                        fadeGen++
                         writtenFrames.set(0L)
                         headWrapHigh.set(0L)
                         lastRawHead.set(0L)
                         track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }?.let { t ->
                             runCatching {
-                                val wasPlaying = t.playState == AudioTrack.PLAYSTATE_PLAYING
-                                if (wasPlaying) t.pause()
+                                val wasPlaying = !stopped || t.playState == AudioTrack.PLAYSTATE_PLAYING
+                                if (t.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                                    t.setVolume(0f)
+                                    t.pause()
+                                }
                                 t.flush()
-                                if (wasPlaying && !stopped) t.play()
+                                if (wasPlaying && !stopped) {
+                                    armPrefillLocked(t, configuredRate)
+                                } else {
+                                    awaitingPrefill = false
+                                }
                             }
                         }
                     }
                     SoloistEngine.onAudioFlushed()
                 }
                 'N' -> {
+                    discardUntil = 0L
                     SoloistEngine.onAudioBegan()
                 }
                 'L' -> {
@@ -468,7 +616,7 @@ object SoloistAudio {
         val minBuf = AudioTrack.getMinBufferSize(rate, channelMask, encoding)
         if (minBuf <= 0) return null
         val bytesPerFrame = channels * (if (encoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2)
-        // ~180 ms hardware buffer: smooth lossless playback without dropouts on screen off.
+        // ~200 ms hardware buffer: smooth lossless playback without dropouts on screen off.
         val targetBuf = ((rate * bytesPerFrame) / 5).coerceAtLeast(minBuf.coerceAtLeast(4096) * 2)
         val alignedBuf = (targetBuf + bytesPerFrame - 1) / bytesPerFrame * bytesPerFrame
 
@@ -528,48 +676,192 @@ object SoloistAudio {
         configuredChannels = channels
         configuredEncoding = actualEncoding
         audioSessionId = ready.audioSessionId
+        appliedSpeed = 1f
+        appliedPitch = 1f
         currentGain = 1f
-        runCatching { ready.setVolume(currentGain * duckFactor) }
+        runCatching { ready.setVolume(0f) }
         val spd = com.music.spotui.data.preferences.EqualizerPref.speed
         val pit = com.music.spotui.data.preferences.EqualizerPref.pitch
-        if (spd != 1f || pit != 1f) applyPlaybackParamsLocked(ready, spd, pit)
+        if (spd != 1f || pit != 1f) applyPlaybackParamsIfChangedLocked(ready, spd, pit)
         track = ready
         if (!stopped) {
-            runCatching { ready.play() }
+            armPrefillLocked(ready, rate)
         }
         ready
     }
 
+    private fun armPrefillLocked(t: AudioTrack, rate: Int) {
+        fadeGen++
+        val effRate = rate.coerceAtLeast(8000)
+        prefillFramesTarget = ((effRate * PREFILL_MS) / 1000L).coerceAtLeast(1L)
+        if (queuedFramesLocked() >= prefillFramesTarget) {
+            startTrackWithFadeLocked(t)
+            return
+        }
+        awaitingPrefill = true
+        prefillDeadlineAt = SystemClock.elapsedRealtime() + PREFILL_MAX_WAIT_MS
+        cancelPrefillTimeout()
+        val task = Runnable {
+            synchronized(gate) {
+                if (!stopped && awaitingPrefill && track === t && t.state == AudioTrack.STATE_INITIALIZED) {
+                    if (queuedFramesLocked() > 0L) {
+                        startTrackWithFadeLocked(t)
+                    } else {
+                        // Still no PCM yet: let subsequent 'A' write unblock immediately once any frame arrives.
+                        prefillDeadlineAt = SystemClock.elapsedRealtime()
+                        prefillFramesTarget = 1L
+                    }
+                }
+            }
+        }
+        prefillTimeoutRunnable = task
+        controlHandler.postDelayed(task, PREFILL_MAX_WAIT_MS)
+    }
+
+    private fun startTrackWithFadeLocked(t: AudioTrack) {
+        awaitingPrefill = false
+        cancelPrefillTimeout()
+        val spd = com.music.spotui.data.preferences.EqualizerPref.speed
+        val pit = com.music.spotui.data.preferences.EqualizerPref.pitch
+        applyPlaybackParamsIfChangedLocked(t, spd, pit)
+        currentGain = 1f
+        val targetVol = (currentGain * duckFactor).coerceIn(0f, 1f)
+        val gen = ++fadeGen
+        runCatching {
+            t.setVolume((targetVol * 0.15f).coerceIn(0f, 1f))
+            if (t.playState != AudioTrack.PLAYSTATE_PLAYING) t.play()
+        }
+        val fractions = floatArrayOf(0.45f, 0.80f, 1.0f)
+        fractions.forEachIndexed { idx, frac ->
+            controlHandler.postDelayed({
+                synchronized(gate) {
+                    if (!stopped && fadeGen == gen && track === t && t.state == AudioTrack.STATE_INITIALIZED) {
+                        runCatching { t.setVolume((currentGain * duckFactor * frac).coerceIn(0f, 1f)) }
+                    }
+                }
+            }, (idx + 1) * 8L)
+        }
+    }
+
+    private fun cancelPrefillTimeout() {
+        prefillTimeoutRunnable?.let { controlHandler.removeCallbacks(it) }
+        prefillTimeoutRunnable = null
+    }
+
     private fun resumeNow() {
+        userPaused = false
+        signalPauseLock()
         cancelPendingPause()
         ensureForegroundService()
         requestAudioFocus()
         registerNoisy()
         synchronized(gate) {
+            // Invalidate any in-flight pause/fadeOut callbacks before resuming output.
+            fadeGen++
             stopped = false
             isOutputPlaying = true
-            track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }?.let { t ->
-                currentGain = 1f
-                runCatching {
-                    t.setVolume(currentGain * duckFactor)
-                    val spd = com.music.spotui.data.preferences.EqualizerPref.speed
-                    val pit = com.music.spotui.data.preferences.EqualizerPref.pitch
-                    if (spd != 1f || pit != 1f) applyPlaybackParamsLocked(t, spd, pit)
-                    if (t.playState != AudioTrack.PLAYSTATE_PLAYING) t.play()
-                }
+            val t = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED } ?: return@synchronized
+            if (queuedFramesLocked() > 0L) {
+                // Warm pause buffer already sits at the exact pause point: unpause immediately with smooth fade-in.
+                startTrackWithFadeLocked(t)
+            } else {
+                // Track is empty (after paused seek flush or new track): prefill before calling play() to avoid underrun stutter.
+                armPrefillLocked(t, configuredRate)
             }
         }
     }
 
+    /**
+     * Releases any prior user-pause gate before starting a newly picked or skipped track so new
+     * PCM packets start immediately instead of blocking for 1.5 s behind [userPaused].
+     */
+    fun prepareForTrackStart() {
+        userPaused = false
+        discardUntil = 0L
+        cancelPendingPause()
+        signalPauseLock()
+    }
+
+    /**
+     * The user's pause: the AudioTrack stops now. The engine's own pause byte comes behind the sound
+     * it had already sent (seconds of it) and would be heard late. The queued sound is kept, not dropped,
+     * so a resume continues exactly where the pause was.
+     */
+    fun pauseOutputNow() {
+        userPaused = true
+        userPausedAt = SystemClock.elapsedRealtime()
+        pauseNow()
+    }
+
+    /**
+     * Called when Soloist's WebSocket confirms a remote/external pause so AudioTrack halts cleanly
+     * even if the PulseAudio `'P'` packet arrived just before the WS state update.
+     */
+    fun pauseFromEngine() {
+        if (stopped || userPaused) return
+        pauseNow()
+    }
+
+    /**
+     * Before a resume that seeks the engine back to the spot the user paused at: the sound still queued
+     * is from before the engine's own jump ahead, so it is dropped up to the flush the seek brings.
+     */
+    fun discardUntilFlush() {
+        discardUntil = SystemClock.elapsedRealtime() + 3_000L
+        userPaused = false
+        signalPauseLock()
+    }
+
+    /** The user's resume: the sound restarts at once, without waiting for the engine's resume byte. */
+    fun resumeOutputNow() {
+        if (!userPaused && !stopped) return
+        resumeNow()
+    }
+
     private fun pauseNow() {
+        cancelPrefillTimeout()
+        val gen: Int
+        val activeTrack: AudioTrack?
+        val baseVol: Float
+        val needsFade: Boolean
         synchronized(gate) {
             stopped = true
+            awaitingPrefill = false
             isOutputPlaying = false
-            track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }?.let { t ->
-                runCatching {
-                    if (t.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                        t.setVolume(0f)
-                        t.pause()
+            gen = ++fadeGen
+            activeTrack = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }
+            baseVol = (currentGain * duckFactor).coerceIn(0f, 1f)
+            needsFade = activeTrack != null && activeTrack.playState == AudioTrack.PLAYSTATE_PLAYING && baseVol > 0.02f
+            if (needsFade && activeTrack != null) {
+                runCatching { activeTrack.setVolume((baseVol * 0.45f).coerceIn(0f, 1f)) }
+            }
+        }
+        if (needsFade && activeTrack != null) {
+            controlHandler.postDelayed({
+                synchronized(gate) {
+                    if (stopped && fadeGen == gen && track === activeTrack && activeTrack.state == AudioTrack.STATE_INITIALIZED) {
+                        runCatching { activeTrack.setVolume((baseVol * 0.12f).coerceIn(0f, 1f)) }
+                    }
+                }
+            }, 6L)
+            controlHandler.postDelayed({
+                synchronized(gate) {
+                    if (stopped && fadeGen == gen && track === activeTrack && activeTrack.state == AudioTrack.STATE_INITIALIZED) {
+                        runCatching {
+                            activeTrack.setVolume(0f)
+                            if (activeTrack.playState == AudioTrack.PLAYSTATE_PLAYING) activeTrack.pause()
+                        }
+                    }
+                }
+            }, 12L)
+        } else if (activeTrack != null) {
+            controlHandler.post {
+                synchronized(gate) {
+                    if (stopped && fadeGen == gen && track === activeTrack && activeTrack.state == AudioTrack.STATE_INITIALIZED) {
+                        runCatching {
+                            activeTrack.setVolume(0f)
+                            if (activeTrack.playState == AudioTrack.PLAYSTATE_PLAYING) activeTrack.pause()
+                        }
                     }
                 }
             }
@@ -578,19 +870,18 @@ object SoloistAudio {
         val task = Runnable {
             synchronized(gate) {
                 if (stopped) {
-                    track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }?.let { t ->
-                        runCatching { t.flush() }
-                    }
+                    // Keep the paused PCM buffer intact inside AudioTrack so resuming continues
+                    // cleanly from the exact pause sample without losing frames or corrupting head tracking.
                     abandonAudioFocus()
                 }
             }
         }
         delayedPauseFlush = task
-        mainHandler.postDelayed(task, FLUSH_AFTER_PAUSE_MS)
+        controlHandler.postDelayed(task, FLUSH_AFTER_PAUSE_MS)
     }
 
     private fun cancelPendingPause() {
-        delayedPauseFlush?.let { mainHandler.removeCallbacks(it) }
+        delayedPauseFlush?.let { controlHandler.removeCallbacks(it) }
         delayedPauseFlush = null
     }
 
@@ -618,6 +909,11 @@ object SoloistAudio {
     private fun releaseTrack() = synchronized(gate) { releaseTrackLocked() }
 
     private fun releaseTrackLocked() {
+        cancelPrefillTimeout()
+        awaitingPrefill = false
+        fadeGen++
+        appliedSpeed = 1f
+        appliedPitch = 1f
         val old = track ?: return
         track = null
         configuredRate = 0
@@ -681,5 +977,22 @@ object SoloistAudio {
         val ctx = appContext ?: return
         noisyRegistered = false
         runCatching { ctx.unregisterReceiver(noisyReceiver) }
+    }
+
+    private fun registerDeviceCallback(ctx: Context) {
+        if (deviceCallbackRegistered) return
+        val am = ctx.getSystemService(AudioManager::class.java) ?: return
+        runCatching {
+            am.registerAudioDeviceCallback(deviceCallback, mainHandler)
+            deviceCallbackRegistered = true
+        }
+    }
+
+    private fun unregisterDeviceCallback() {
+        if (!deviceCallbackRegistered) return
+        val ctx = appContext ?: return
+        deviceCallbackRegistered = false
+        val am = ctx.getSystemService(AudioManager::class.java) ?: return
+        runCatching { am.unregisterAudioDeviceCallback(deviceCallback) }
     }
 }

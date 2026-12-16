@@ -715,10 +715,7 @@ class Api constructor(
         return hits.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: hits.firstOrNull()
     }
 
-    /**
-     * The full artist page; [knownArtistId] avoids the fuzzy name lookup. [warmOnly]: a background
-     * prefetch: it fills [ArtistCache] and stops, leaving the playback context alone.
-     */
+    /** The full artist page; [knownArtistId] avoids the fuzzy name lookup. */
     suspend fun getArtistOverview(artistName: String, knownArtistId: String = "", warmOnly: Boolean = false): Flow<Response<ArtistOverviewModel>> = flow {
         emit(Response.Loading())
         if (artistName.isBlank() && knownArtistId.isBlank()) { emit(Response.Success(ArtistOverviewModel(name = artistName))); return@flow }
@@ -755,7 +752,7 @@ class Api constructor(
         val page = firstReleases.first
         val avatar = big(page.artist.images)
         val top = page.topTracks.map { t -> songOf(t.track).let { if (it.coverUri.isBlank()) it.copy(coverUri = avatar) else it } to t.playcount }
-        if (!warmOnly) SongPlayer.registerContext(top.map { it.first.url }, uri)
+        SongPlayer.registerContext(top.map { it.first.url }, uri)
         val model = ArtistOverviewModel(
             id = idOf(uri),
             name = page.artist.name.ifBlank { artistName },

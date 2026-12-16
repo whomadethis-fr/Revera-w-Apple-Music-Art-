@@ -123,8 +123,16 @@ private val RowGround: androidx.compose.ui.graphics.Color
  */
 @Composable
 fun activeDeviceLabel(): String {
-    com.music.spotui.cast.CastPlayback.device.value?.let { return it.name }
-    SongPlayer.activeDevice.value?.let { return it.name }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    com.music.spotui.connect.ConnectDeviceCache.revision // subscribe Compose readers
+    com.music.spotui.cast.CastPlayback.device.value?.let { dev ->
+        val n = dev.name.trim()
+        if (n.isNotEmpty() && !n.contains("searching", ignoreCase = true) && n != "..." && !n.equals("unknown", ignoreCase = true)) return n
+    }
+    SongPlayer.activeDevice.value?.let { dev ->
+        val resolved = com.music.spotui.connect.ConnectDeviceCache.resolveName(context, dev.id, dev.name, dev.type)
+        if (resolved.isNotBlank()) return resolved
+    }
     val route = rememberAudioRoute()
     return when (route.kind) {
         AudioRoute.Kind.SPEAKER -> OutputLabelPref.speakerLabel(stringResource(R.string.connect_phone_is_self))
@@ -223,16 +231,79 @@ private fun deviceIcon(type: String): ImageVector = when (type.uppercase()) {
 private sealed class OutputRenameTarget {
     data class Speaker(val defaultLabel: String) : OutputRenameTarget()
     data class Headphones(val rawName: String, val defaultLabel: String) : OutputRenameTarget()
+    data class ConnectDevice(val deviceId: String, val type: String, val detectedLabel: String) : OutputRenameTarget()
+}
+
+private fun friendlyConnectSubtitle(type: String): String = when (type.uppercase()) {
+    "COMPUTER" -> "Spotify Connect · Computer"
+    "SPEAKER" -> "Spotify Connect · Speaker"
+    "TV" -> "Spotify Connect · TV"
+    "SMARTPHONE" -> "Spotify Connect · Phone"
+    "TABLET" -> "Spotify Connect · Tablet"
+    "AVR" -> "Spotify Connect · Receiver"
+    "AUDIO_DONGLE" -> "Spotify Connect · Audio"
+    "CAST_VIDEO", "CAST_AUDIO" -> "Spotify Connect · Cast"
+    "AUTOMOBILE" -> "Spotify Connect · Car"
+    else -> "Spotify Connect"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DevicesSheet(onDismiss: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var devices by remember { mutableStateOf<List<SongPlayer.ConnectDevice>?>(null) }
+    val connectRev = com.music.spotui.connect.ConnectDeviceCache.revision
+    val liveDevices = if (app.myspoti.host.android.MyspotiRuntime.isStarted) {
+        app.myspoti.host.android.MyspotiRuntime.spotify.devices.devices.collectAsState().value
+    } else emptyList()
+    var refreshedDevices by remember { mutableStateOf<List<SongPlayer.ConnectDevice>?>(null) }
     var quality by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<OutputRenameTarget?>(null) }
-    LaunchedEffect(Unit) { devices = SongPlayer.devices() }
+    val spotifyReady by app.myspoti.host.android.MyspotiRuntime.spotify.ready.collectAsState()
+    LaunchedEffect(Unit, spotifyReady) { refreshedDevices = SongPlayer.devices() }
+    val devices = remember(liveDevices, refreshedDevices, connectRev) {
+        when {
+            liveDevices.isNotEmpty() -> liveDevices.map {
+                val own = it.local || com.music.spotui.soloist.SoloistEngine.isOwnDevice(it.id, it.name)
+                val resolvedName = if (own) {
+                    it.name
+                } else {
+                    com.music.spotui.connect.ConnectDeviceCache.observeAndResolve(
+                        context = context,
+                        id = it.id,
+                        rawName = it.name,
+                        type = it.type,
+                        isActive = it.active,
+                        isSelf = false,
+                    )
+                }
+                SongPlayer.ConnectDevice(it.id, resolvedName, it.type, own, it.active)
+            }.sortedWith(compareByDescending<SongPlayer.ConnectDevice> { it.isSelf }.thenBy { it.name })
+            refreshedDevices != null -> refreshedDevices!!.map { d ->
+                if (d.isSelf) d else d.copy(
+                    name = com.music.spotui.connect.ConnectDeviceCache.resolveName(context, d.id, d.name, d.type),
+                )
+            }
+            else -> emptyList()
+        }
+    }
+    val cachedRemoteDevices = remember(devices, connectRev) {
+        val liveIds = devices.mapTo(HashSet()) { it.id }
+        com.music.spotui.connect.ConnectDeviceCache.recentConnectedRemote(
+            context = context,
+            excludingIds = liveIds,
+            limit = 5,
+        ).filterNot { saved ->
+            com.music.spotui.soloist.SoloistEngine.isOwnDevice(saved.id, saved.displayName())
+        }.map { saved ->
+            SongPlayer.ConnectDevice(
+                id = saved.id,
+                name = saved.displayName(),
+                type = saved.type,
+                isSelf = false,
+                isActive = false,
+            )
+        }
+    }
     val remote = SongPlayer.activeDevice.value
     val casting = com.music.spotui.cast.CastPlayback.device.value
     val route = rememberAudioRoute()
@@ -289,7 +360,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
             val ink = if (sheetLight) Color(0xFF111114) else Color.White
             val muted = ink.copy(alpha = 0.58f)
             val list = devices
-            val self = list?.firstOrNull { it.isSelf }
+            val self = list.firstOrNull { it.isSelf }
 
             Column(
                 modifier = Modifier
@@ -305,10 +376,11 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                 )
 
                 // Phone speaker card (tappable + rename pencil)
+                val connectSelfHint = self?.name?.takeIf { it.isNotBlank() }?.let { "Spotify Connect · $it" }
                 BitChordOutputCard(
                     icon = Icons.Default.Smartphone,
                     title = speakerName,
-                    subtitle = if (speakerActive) stringResource(R.string.audio_output_playing_here) else null,
+                    subtitle = if (speakerActive) stringResource(R.string.audio_output_playing_here) else connectSelfHint,
                     active = speakerActive,
                     ink = ink,
                     onEdit = { renameTarget = OutputRenameTarget.Speaker(speakerDefault) },
@@ -344,25 +416,48 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                 }
 
                 // Spotify Connect devices
-                if (list == null) {
-                    Box(Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = ink.copy(alpha = 0.7f), strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
-                    }
-                } else {
-                    list.filter { !it.isSelf }.forEach { d ->
-                        val active = d.isActive && casting == null
-                        BitChordOutputCard(
-                            icon = deviceIcon(d.type),
-                            title = d.name,
-                            subtitle = if (active) stringResource(R.string.audio_output_playing_here) else null,
-                            active = active,
-                            ink = ink,
-                            onClick = {
-                                if (!active) SongPlayer.transferTo(d)
-                                onDismiss()
-                            },
-                        )
-                    }
+                list.filter { !it.isSelf }.forEach { d ->
+                    val active = d.isActive && casting == null
+                    BitChordOutputCard(
+                        icon = deviceIcon(d.type),
+                        title = d.name,
+                        subtitle = if (active) stringResource(R.string.audio_output_playing_here) else friendlyConnectSubtitle(d.type),
+                        active = active,
+                        ink = ink,
+                        onEdit = {
+                            renameTarget = OutputRenameTarget.ConnectDevice(
+                                deviceId = d.id,
+                                type = d.type,
+                                detectedLabel = com.music.spotui.connect.ConnectDeviceCache.detectedName(context, d.id, d.name),
+                            )
+                        },
+                        onClick = {
+                            if (!active) SongPlayer.transferTo(d)
+                            onDismiss()
+                        },
+                    )
+                }
+
+                // Recently connected Connect devices preserved with friendly names
+                cachedRemoteDevices.forEach { saved ->
+                    BitChordOutputCard(
+                        icon = deviceIcon(saved.type),
+                        title = saved.name,
+                        subtitle = stringResource(R.string.audio_output_saved_device),
+                        active = false,
+                        ink = ink,
+                        onEdit = {
+                            renameTarget = OutputRenameTarget.ConnectDevice(
+                                deviceId = saved.id,
+                                type = saved.type,
+                                detectedLabel = com.music.spotui.connect.ConnectDeviceCache.detectedName(context, saved.id, saved.name),
+                            )
+                        },
+                        onClick = {
+                            SongPlayer.transferTo(saved)
+                            onDismiss()
+                        },
+                    )
                 }
 
                 // LAN Connect + Chromecast devices (styled as matching BitChord glass cards)
@@ -381,7 +476,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
 
                 // Inline BitChord volume slider card
                 BitChordVolumeCard(
-                    level = volume.level.value,
+                    level = volume.shown,
                     ink = ink,
                     onChange = { volume.drag(it) },
                     onRelease = { volume.release() },
@@ -450,8 +545,8 @@ fun DevicesSheet(onDismiss: () -> Unit) {
             }
             Spacer(Modifier.height(4.dp))
             val list = devices
-            val self = list?.firstOrNull { it.isSelf }
-            if (remote != null || headphones) DeviceRow(Icons.Default.Smartphone, speakerName, null) {
+            val self = list.firstOrNull { it.isSelf }
+            if (remote != null || headphones) DeviceRow(Icons.Default.Smartphone, speakerName, self?.name?.takeIf { it.isNotBlank() }?.let { "Spotify Connect · $it" }) {
                 if (remote != null) self?.let { SongPlayer.transferTo(it) } else AudioRoute.pickOutput(context)
                 onDismiss()
             }
@@ -464,18 +559,37 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                 if (remote != null) self?.let { SongPlayer.transferTo(it) } else AudioRoute.pickOutput(context)
                 onDismiss()
             }
-            if (list == null) {
-                Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Green, modifier = Modifier.size(28.dp))
-                }
-            } else {
-                list.filter { !it.isSelf && !it.isActive }.forEach { d ->
-                    DeviceRow(deviceIcon(d.type), d.name, null) { SongPlayer.transferTo(d); onDismiss() }
-                }
-                if (list.none { !it.isSelf } && !headphones && remote == null && com.music.spotui.cast.CastDiscovery.devices.isEmpty() &&
-                    com.music.spotui.connect.LanDiscovery.devices.isEmpty() && casting == null)
-                    Text(stringResource(R.string.no_devices), color = AppText.copy(alpha = 0.7f), modifier = Modifier.padding(20.dp))
+            list.filter { !it.isSelf && !it.isActive }.forEach { d ->
+                DeviceRow(
+                    icon = deviceIcon(d.type),
+                    name = d.name,
+                    detail = friendlyConnectSubtitle(d.type),
+                    onEdit = {
+                        renameTarget = OutputRenameTarget.ConnectDevice(
+                            deviceId = d.id,
+                            type = d.type,
+                            detectedLabel = com.music.spotui.connect.ConnectDeviceCache.detectedName(context, d.id, d.name),
+                        )
+                    },
+                ) { SongPlayer.transferTo(d); onDismiss() }
             }
+            cachedRemoteDevices.forEach { saved ->
+                DeviceRow(
+                    icon = deviceIcon(saved.type),
+                    name = saved.name,
+                    detail = stringResource(R.string.audio_output_saved_device),
+                    onEdit = {
+                        renameTarget = OutputRenameTarget.ConnectDevice(
+                            deviceId = saved.id,
+                            type = saved.type,
+                            detectedLabel = com.music.spotui.connect.ConnectDeviceCache.detectedName(context, saved.id, saved.name),
+                        )
+                    },
+                ) { SongPlayer.transferTo(saved); onDismiss() }
+            }
+            if (list.none { !it.isSelf } && cachedRemoteDevices.isEmpty() && !headphones && remote == null && com.music.spotui.cast.CastDiscovery.devices.isEmpty() &&
+                com.music.spotui.connect.LanDiscovery.devices.isEmpty() && casting == null)
+                Text(stringResource(R.string.no_devices), color = AppText.copy(alpha = 0.7f), modifier = Modifier.padding(20.dp))
             com.music.spotui.connect.LanDeviceRows()
             com.music.spotui.cast.CastDeviceRows(onDismiss)
             JamSection(onDismiss)
@@ -653,14 +767,17 @@ private fun OutputLabelRenameDialog(
     val initial = when (target) {
         is OutputRenameTarget.Speaker -> OutputLabelPref.customSpeakerLabel()
         is OutputRenameTarget.Headphones -> OutputLabelPref.customHeadphonesLabel(target.rawName)
+        is OutputRenameTarget.ConnectDevice -> com.music.spotui.connect.ConnectDeviceCache.customName(context, target.deviceId)
     }
     val defaultName = when (target) {
         is OutputRenameTarget.Speaker -> target.defaultLabel
         is OutputRenameTarget.Headphones -> target.defaultLabel
+        is OutputRenameTarget.ConnectDevice -> target.detectedLabel
     }
     val titleRes = when (target) {
         is OutputRenameTarget.Speaker -> R.string.audio_output_rename_speaker
         is OutputRenameTarget.Headphones -> R.string.audio_output_rename_headphones
+        is OutputRenameTarget.ConnectDevice -> R.string.audio_output_rename_connect
     }
     var draft by remember(target) { mutableStateOf(initial) }
 
@@ -668,6 +785,13 @@ private fun OutputLabelRenameDialog(
         when (target) {
             is OutputRenameTarget.Speaker -> OutputLabelPref.setSpeakerLabel(context, value)
             is OutputRenameTarget.Headphones -> OutputLabelPref.setHeadphonesLabel(context, target.rawName, value)
+            is OutputRenameTarget.ConnectDevice -> com.music.spotui.connect.ConnectDeviceCache.setCustomName(
+                context = context,
+                id = target.deviceId,
+                customName = value,
+                type = target.type,
+                detectedName = target.detectedLabel,
+            )
         }
         onDismiss()
     }
@@ -720,16 +844,34 @@ private fun OutputLabelRenameDialog(
 }
 
 @Composable
-private fun DeviceRow(icon: ImageVector, name: String, detail: String?, current: Boolean = false, onClick: () -> Unit) {
+private fun DeviceRow(
+    icon: ImageVector,
+    name: String,
+    detail: String?,
+    current: Boolean = false,
+    onEdit: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp),
     ) {
         Icon(icon, contentDescription = null, tint = if (current) Green else AppText, modifier = Modifier.size(28.dp))
         Spacer(Modifier.width(16.dp))
-        Column {
+        Column(Modifier.weight(1f)) {
             Text(name, color = if (current) Green else AppText, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             if (detail != null) Text(detail, color = AppMuted, fontSize = 13.sp)
+        }
+        if (onEdit != null) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onEdit),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Edit, contentDescription = null, tint = AppMuted, modifier = Modifier.size(16.dp))
+            }
         }
     }
 }

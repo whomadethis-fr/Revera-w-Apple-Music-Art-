@@ -108,6 +108,9 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     /** Fires when a Web Player page load starts: the old page and its bridge are gone. */
     var onPageStarting: (() -> Unit)? = null
 
+    /** Fires when the Connect cluster snapshot updates via ControlRelay. */
+    var onClusterUpdated: (() -> Unit)? = null
+
     /** Debug builds: extra logging (a proxy that fails, a device name rewritten…) — and CDP. */
     private val debuggable = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
 
@@ -287,6 +290,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
             // An idle page starting to play by itself (a transfer from another device): awake at
             // once, before its state comes and makes it of use.
             it.onPlaybackReport = { wake(REPORT_AWAKE_MS) }
+            it.onClusterUpdated = { onClusterUpdated?.invoke() }
             it.install()
         }
         LoginTransport(this) { cookies() }.install()

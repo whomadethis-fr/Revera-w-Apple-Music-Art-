@@ -1584,7 +1584,7 @@ fun PlayerFull(
     compact: Boolean = false,
     onStepAnim: (Int) -> Unit = {},
 ) {
-    val smartOn = SmartShuffle.on.value != null && SmartShuffle.on.value == SongPlayer.nowPlaying.value.contextUri
+    val smartOn = SmartShuffle.matchesContext(SongPlayer.nowPlaying.value.contextUri)
     val smartScope = androidx.compose.runtime.rememberCoroutineScope()
     val prevKickX = remember { androidx.compose.animation.core.Animatable(0f) }
     val nextKickX = remember { androidx.compose.animation.core.Animatable(0f) }
@@ -1610,12 +1610,16 @@ fun PlayerFull(
                     // As in Spotify: off → shuffle → smart shuffle (playlists, Liked Songs) → off.
                     val ctx = SongPlayer.nowPlaying.value.contextUri
                     when {
-                        smartOn -> { SmartShuffle.on.value = null; playerViewModel.updateShuffleState(false) }
+                        smartOn -> {
+                            SongPlayer.disableSmartShuffle(ctx)
+                            playerViewModel.updateShuffleState(false)
+                        }
                         shuffle && SmartShuffle.canPlay(ctx) -> {
-                            SmartShuffle.on.value = ctx
+                            val targetCtx = ctx.ifBlank { com.music.spotui.di.AppShuffle.SYNTHETIC_CTX_PUBLIC }
+                            SmartShuffle.on.value = targetCtx
                             android.widget.Toast.makeText(context, context.getString(R.string.smart_shuffle_on), android.widget.Toast.LENGTH_SHORT).show()
                             smartScope.launch {
-                                if (!SmartShuffle.startFor(ctx)) {
+                                if (!SmartShuffle.startFor(targetCtx)) {
                                     SmartShuffle.on.value = null
                                     android.widget.Toast.makeText(context, context.getString(R.string.page_load_failed), android.widget.Toast.LENGTH_SHORT).show()
                                 }

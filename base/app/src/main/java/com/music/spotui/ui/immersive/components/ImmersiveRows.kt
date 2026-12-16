@@ -5,7 +5,6 @@
 package com.music.spotui.ui.immersive.components
 
 import com.music.spotui.ui.components.secondaryClick
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -27,7 +26,8 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -63,6 +63,7 @@ private val TrackNumberWidth = 24.dp
 private val RowMoreOutset = 20.dp
 
 /** The colours of a tinted page's rows (an album, a playlist); null elsewhere: the app's own. */
+@Immutable
 data class ImmersiveRowColors(val secondary: Color, val accent: Color)
 
 val LocalImmersiveRowColors = androidx.compose.runtime.compositionLocalOf<ImmersiveRowColors?> { null }
@@ -106,22 +107,21 @@ fun ImmersiveSongRow(
     val page = LocalImmersiveRowColors.current
     val accent = page?.accent ?: Immersive.Accent
     val secondary = page?.secondary ?: Immersive.TextSecondary
-    val titleColor by animateColorAsState(
-        targetValue = if (current) accent else Immersive.Text,
-        label = "immersive song row title",
-    )
+    val titleColor = if (current) accent else Immersive.Text
     val subtitle = if (showAlbum && song.album.isNotBlank() && song.singer.isNotBlank()) {
         "${song.singer} · ${song.album}"
     } else {
         song.singer.ifBlank { song.album }
     }
+    val trackNumStyle = remember(secondary) { Immersive.Body.copy(color = secondary) }
+    val dimmed = !song.playable || com.music.spotui.data.preferences.HiddenSongs.isHidden(song.spotifyTrackId)
     RowScaffold(
         title = song.title,
         subtitle = subtitle,
         onClick = onClick,
         onLongClick = onMore,
         // Dimmed too when marked "Not interested": lists skip it, a tap still plays it.
-        modifier = modifier.alpha(if (song.playable && !com.music.spotui.data.preferences.HiddenSongs.isHidden(song.spotifyTrackId)) 1f else 0.45f),
+        modifier = if (dimmed) modifier.alpha(0.45f) else modifier,
         titleColor = titleColor,
         explicit = song.explicit,
         leading = {
@@ -135,12 +135,17 @@ fun ImmersiveSongRow(
                             modifier = Modifier.size(22.dp),
                         )
                     } else {
-                        Text(text = "$trackNumber", style = Immersive.Body.copy(color = secondary), maxLines = 1)
+                        Text(text = "$trackNumber", style = trackNumStyle, maxLines = 1)
                     }
                 }
             } else {
                 Box(Modifier.size(RowCover)) {
-                    ImmersiveCover(song.coverUri, Modifier.matchParentSize(), Immersive.CoverSmall)
+                    ImmersiveCover(
+                        url = song.coverUri,
+                        modifier = Modifier.matchParentSize(),
+                        shape = Immersive.CoverSmall,
+                        decodeSize = RowCover,
+                    )
                     if (playing) ImmersivePlayingBars(Modifier.align(Alignment.Center))
                 }
             }
@@ -148,20 +153,10 @@ fun ImmersiveSongRow(
         gapAfterLeading = if (trackNumber == null) 14.dp else Immersive.Gutter,
         trailingText = if (showDuration && song.durationMs > 0) formatDuration(song.durationMs) else null,
         onMore = onMore,
-        subtitleLeading = if (offline != null) ({
-            DownloadBadge(offline, size = 14.dp)
-            Spacer(Modifier.width(6.dp))
-        }) else null,
-        trailing = if (liked) ({
-            trailing?.invoke()
-            Spacer(Modifier.width(8.dp))
-            Icon(
-                Icons.Rounded.Star,
-                contentDescription = stringResource(R.string.liked_song),
-                tint = accent,
-                modifier = Modifier.size(18.dp),
-            )
-        }) else trailing,
+        offline = offline,
+        liked = liked,
+        likedTint = accent,
+        trailing = trailing,
     )
 }
 
@@ -188,10 +183,7 @@ fun ImmersiveListRow(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val accent = LocalImmersiveRowColors.current?.accent ?: Immersive.Accent
-    val titleColor by animateColorAsState(
-        targetValue = if (playing) accent else Immersive.Text,
-        label = "immersive list row title",
-    )
+    val titleColor = if (playing) accent else Immersive.Text
     RowScaffold(
         title = title,
         subtitle = subtitle.orEmpty(),
@@ -203,9 +195,10 @@ fun ImmersiveListRow(
         leading = {
             Box(Modifier.size(RowCover)) {
                 ImmersiveCover(
-                    imageUrl,
-                    Modifier.matchParentSize(),
-                    if (round) CircleShape else Immersive.CoverSmall,
+                    url = imageUrl,
+                    modifier = Modifier.matchParentSize(),
+                    shape = if (round) CircleShape else Immersive.CoverSmall,
+                    decodeSize = RowCover,
                 )
                 if (playing) ImmersivePlayingBars(Modifier.align(Alignment.Center))
             }
@@ -231,11 +224,15 @@ private fun RowScaffold(
     gapAfterLeading: Dp,
     trailingText: String?,
     onMore: (() -> Unit)?,
-    subtitleLeading: (@Composable () -> Unit)? = null,
+    offline: OfflineStatus? = null,
+    liked: Boolean = false,
+    likedTint: Color = Immersive.Accent,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     val page = LocalImmersiveRowColors.current
+    val subtitleStyle = remember(page) { page?.let { Immersive.Subhead.copy(color = it.secondary) } ?: Immersive.Subhead }
+    val captionStyle = remember(page) { page?.let { Immersive.Caption.copy(color = it.secondary) } ?: Immersive.Caption }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -261,10 +258,13 @@ private fun RowScaffold(
             if (subtitle.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    subtitleLeading?.invoke()
+                    if (offline != null) {
+                        DownloadBadge(offline, size = 14.dp)
+                        Spacer(Modifier.width(6.dp))
+                    }
                     Text(
                         text = subtitle,
-                        style = page?.let { Immersive.Subhead.copy(color = it.secondary) } ?: Immersive.Subhead,
+                        style = subtitleStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -272,9 +272,18 @@ private fun RowScaffold(
             }
         }
         trailing?.invoke()
+        if (liked) {
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                Icons.Rounded.Star,
+                contentDescription = stringResource(R.string.liked_song),
+                tint = likedTint,
+                modifier = Modifier.size(18.dp),
+            )
+        }
         if (trailingText != null) {
             Spacer(Modifier.width(8.dp))
-            Text(text = trailingText, style = page?.let { Immersive.Caption.copy(color = it.secondary) } ?: Immersive.Caption)
+            Text(text = trailingText, style = captionStyle)
         }
         if (onMore != null) ImmersiveMoreButton(onClick = onMore)
     }

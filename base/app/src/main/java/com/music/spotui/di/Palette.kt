@@ -28,6 +28,63 @@ class Palette {
         fun cachedSecond(imageUrl: String): Color? = colors["2|$imageUrl"]
         fun cachedFirst(imageUrl: String): Color? = colors["1|$imageUrl"]
 
+        private val prewarmInFlight = java.util.Collections.newSetFromMap(
+            java.util.concurrent.ConcurrentHashMap<String, Boolean>(),
+        )
+        private val prewarmExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "revera-palette-prewarm").apply { isDaemon = true }
+        }
+
+        /**
+         * Best-effort background prewarm for both `"1|$imageUrl"` and `"2|$imageUrl"` so mini-player
+         * and player tints appear on the first frame after skip or auto-advance. Safe from any thread.
+         */
+        fun prewarm(context: Context, imageUrl: String?) {
+            if (imageUrl.isNullOrBlank()) return
+            val key1 = "1|$imageUrl"
+            val key2 = "2|$imageUrl"
+            if (colors[key1] != null && colors[key2] != null) return
+            if (!prewarmInFlight.add(imageUrl)) return
+            val appContext = context.applicationContext
+            prewarmExecutor.execute {
+                try {
+                    val future = Glide.with(appContext)
+                        .asBitmap()
+                        .load(imageUrl)
+                        .disallowHardwareConfig()
+                        .submit(COVER_DECODE_PX, COVER_DECODE_PX)
+                    try {
+                        val resource = future.get()
+                        if (colors[key1] == null) {
+                            val p1 = Palette.from(resource).generate()
+                            val dominant = (p1.darkVibrantSwatch ?: p1.darkMutedSwatch ?: p1.dominantSwatch ?: p1.vibrantSwatch)?.rgb
+                            if (dominant != null) {
+                                colors[key1] = readableUnderWhite(Color(dominant or (0xFF shl 24)))
+                            }
+                        }
+                        if (colors[key2] == null) {
+                            val scaled = Bitmap.createScaledBitmap(resource, 50, 50, true)
+                            try {
+                                val p2 = Palette.from(scaled).generate()
+                                val secondary = (p2.mutedSwatch ?: p2.darkMutedSwatch ?: p2.dominantSwatch ?: p2.vibrantSwatch)?.rgb
+                                if (secondary != null) {
+                                    colors[key2] = Color(secondary or (0xFF shl 24))
+                                }
+                            } finally {
+                                if (scaled !== resource && !scaled.isRecycled) scaled.recycle()
+                            }
+                        }
+                    } finally {
+                        runCatching { Glide.with(appContext).clear(future) }
+                    }
+                } catch (_: Throwable) {
+                    // Best-effort prewarm only.
+                } finally {
+                    prewarmInFlight.remove(imageUrl)
+                }
+            }
+        }
+
         /**
          * The first colour carries white text and icons (the mini player, the player's gradient). A
          * cover with no dark swatch gave its dominant colour, a pale yellow or pink the white text

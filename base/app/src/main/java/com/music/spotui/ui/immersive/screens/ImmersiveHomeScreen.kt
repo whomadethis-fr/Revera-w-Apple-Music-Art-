@@ -421,6 +421,7 @@ internal fun ShortcutGrid(navController: NavController, items: List<HomeItem>, p
                             modifier = Modifier.size(56.dp),
                             shape = Immersive.CoverMedium,
                             border = false,
+                            decodeSize = 56.dp,
                         )
                         Text(
                             text = item.name,

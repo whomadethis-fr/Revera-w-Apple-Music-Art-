@@ -93,6 +93,7 @@ object LanDiscovery {
         scope.launch {
             val info = runCatching { getInfo(host, s.port, cpath) }.getOrNull()
             if (info == null) { log("a device on the network did not answer getInfo"); return@launch }
+            if (com.music.spotui.soloist.SoloistEngine.isOwnDevice(info.deviceId, info.name)) return@launch
             // Brand, model and the kind of login only: no name, id or account.
             log("found ${info.brand.ifBlank { "?" }} ${info.model.ifBlank { "" }} (login ${info.tokenType.ifBlank { "?" }}, zeroconf ${info.version.ifBlank { "?" }}, " +
                 "${if (info.activeUser.isBlank()) "no user" else "a user"} logged in, availability ${info.availability.ifBlank { "-" }}, " +

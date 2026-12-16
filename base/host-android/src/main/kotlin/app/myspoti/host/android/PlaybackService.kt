@@ -236,6 +236,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
     /** A Spotify Connect device plays (the session's volume is that device's). */
     private var playingRemote = false
+    private var remoteVolumeProvider: VolumeProviderCompat? = null
 
     /**
      * The car (Android Auto, Bluetooth) binds to this service without ever starting it. A bound-only
@@ -662,22 +663,37 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
     /** Playback on a Connect device: the volume keys drive that device instead of the phone. */
     private fun setRemote(remote: Boolean, volume: Int) {
+        val clamped = volume.coerceIn(0, 100)
         val changed = remote != playingRemote
         playingRemote = remote
         // A remote holds no lock; the phone taking playback back takes them again.
         if (changed) updateLocks(current)
         if (!remote) {
-            session.setPlaybackToLocal(android.media.AudioManager.STREAM_MUSIC)
+            if (changed) session.setPlaybackToLocal(android.media.AudioManager.STREAM_MUSIC)
             return
         }
-        session.setPlaybackToRemote(object : VolumeProviderCompat(VOLUME_CONTROL_ABSOLUTE, 100, volume) {
-            override fun onSetVolumeTo(volume: Int) { currentVolume = volume; controls?.setRemoteVolume(volume) }
-            override fun onAdjustVolume(direction: Int) {
-                val v = (currentVolume + direction * 5).coerceIn(0, 100)
-                currentVolume = v
-                controls?.setRemoteVolume(v)
+        val existing = remoteVolumeProvider
+        if (existing != null) {
+            if (existing.currentVolume != clamped) {
+                existing.currentVolume = clamped
             }
-        })
+            if (changed) session.setPlaybackToRemote(existing)
+            return
+        }
+        val provider = object : VolumeProviderCompat(VOLUME_CONTROL_ABSOLUTE, 100, clamped) {
+            override fun onSetVolumeTo(volume: Int) {
+                val target = volume.coerceIn(0, 100)
+                currentVolume = target
+                controls?.setRemoteVolume(target)
+            }
+            override fun onAdjustVolume(direction: Int) {
+                val target = (currentVolume + direction * 5).coerceIn(0, 100)
+                currentVolume = target
+                controls?.setRemoteVolume(target)
+            }
+        }
+        remoteVolumeProvider = provider
+        session.setPlaybackToRemote(provider)
     }
 
     // Media browser (Android Auto).

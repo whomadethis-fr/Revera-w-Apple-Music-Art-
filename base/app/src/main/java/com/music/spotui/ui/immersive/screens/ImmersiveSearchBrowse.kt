@@ -44,6 +44,7 @@ import com.music.spotui.data.api.Features
 import com.music.spotui.ui.components.spotifyImageUrl
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.components.immersiveClickable
+import com.music.spotui.ui.viewmodel.SearchBrowseCache
 
 /** Genre key of the "New releases" tile, opened in its own screen (same key as the Classic screen). */
 internal const val ImmersiveNewReleasesGenre = "new-releases"
@@ -51,23 +52,29 @@ internal const val ImmersiveNewReleasesGenre = "new-releases"
 /** One "Browse all" tile: a category's title, colour and artwork. */
 internal data class BrowseTile(val key: String, val title: String, val color: Color, val image: String)
 
-/** The catalogue's categories, "New releases" first. Empty until they have loaded. */
+/** The catalogue's categories, "New releases" first. Cached across navigation so re-opening Search is instant. */
 @Composable
 internal fun rememberBrowseTiles(): List<BrowseTile> {
     val newReleases = stringResource(R.string.browse_new_releases)
-    val tiles by produceState(initialValue = emptyList<BrowseTile>()) {
-        val categories = runCatching { MyspotiRuntime.api.home.categories() }.getOrDefault(emptyList())
-        value = listOf(BrowseTile(ImmersiveNewReleasesGenre, newReleases, Color(0xFFE8115B), "")) +
-            categories
-                .filter { Features.PODCASTS || !it.title.contains("odcast", ignoreCase = true) }
-                .map { c ->
-                    val color = runCatching { Color(android.graphics.Color.parseColor(c.color ?: "#333333")) }
-                        .getOrDefault(Color(0xFF333333))
-                    BrowseTile(c.uri, c.title, color, c.images.firstOrNull()?.url.orEmpty())
-                }
+    val cached = remember(newReleases) {
+        SearchBrowseCache.peek()?.let { mapBrowseTiles(it, newReleases) } ?: emptyList()
+    }
+    val tiles by produceState(initialValue = cached, key1 = newReleases) {
+        val categories = SearchBrowseCache.get()
+        value = mapBrowseTiles(categories, newReleases)
     }
     return tiles
 }
+
+private fun mapBrowseTiles(categories: List<app.myspoti.api.Category>, newReleasesTitle: String): List<BrowseTile> =
+    listOf(BrowseTile(ImmersiveNewReleasesGenre, newReleasesTitle, Color(0xFFE8115B), "")) +
+        categories
+            .filter { Features.PODCASTS || !it.title.contains("odcast", ignoreCase = true) }
+            .map { c ->
+                val color = runCatching { Color(android.graphics.Color.parseColor(c.color ?: "#333333")) }
+                    .getOrDefault(Color(0xFF333333))
+                BrowseTile(c.uri, c.title, color, c.images.firstOrNull()?.url.orEmpty())
+            }
 
 /** A row of [columns] browse tiles; a short last row keeps its tiles the size of a full row's. */
 @Composable
@@ -144,12 +151,14 @@ internal fun BrowseTileCard(tile: BrowseTile, modifier: Modifier = Modifier) {
 
 private class MoodTone(val stripe: Color, val placeholder: Color, val duotone: ColorFilter)
 
-private fun moodTone(base: Color): MoodTone {
+private val moodToneCache = java.util.concurrent.ConcurrentHashMap<Long, MoodTone>()
+
+private fun moodTone(base: Color): MoodTone = moodToneCache.getOrPut(base.value.toLong()) {
     // A touch of black keeps a bright palette from glowing against the black page.
     val stripe = lerp(base, Color.Black, .08f)
     val shadow = lerp(base, Color.Black, .68f)
     val highlight = lerp(base, Color.White, .32f)
-    return MoodTone(
+    MoodTone(
         stripe = stripe,
         placeholder = lerp(shadow, highlight, .45f),
         duotone = duotone(shadow, highlight),

@@ -127,7 +127,8 @@ object AppStorage {
         val mediaIndexOverhead = (mediaDirBytes - visualMediaBytes - audioMediaBytes).coerceAtLeast(0L)
 
         val automixBytes = runCatching { com.music.spotui.automix.AutoMix.cacheBytes() }.getOrDefault(0L)
-        val cachedAudioTotal = audioMediaBytes + automixBytes
+        val soloistAudioCacheBytes = runCatching { com.music.spotui.soloist.SoloistSongCache.diskCacheBytes(appCtx) }.getOrDefault(0L)
+        val cachedAudioTotal = audioMediaBytes + automixBytes + soloistAudioCacheBytes
 
         val glideDir = File(appCtx.cacheDir, com.bumptech.glide.load.engine.cache.DiskCache.Factory.DEFAULT_DISK_CACHE_DIR)
         val imagesBytes = size(glideDir)
@@ -147,12 +148,13 @@ object AppStorage {
         // Offline downloads are counted separately and never wiped by cache actions.
         val downloadsBytes = runCatching { com.music.spotui.data.offline.OfflineStore.totalBytes() }.getOrDefault(0L)
 
-        // Remaining app files inside filesDir (excluding automix4, offline, and screen_cache already counted).
-        val otherFilesBytes = runCatching {
+        // Remaining app files inside filesDir (excluding automix4, offline, and screen_cache already counted,
+        // and excluding soloist/cache which is already attributed to cachedAudioTotal).
+        val otherFilesBytes = (runCatching {
             appCtx.filesDir.listFiles().orEmpty()
                 .filter { it.name != "automix4" && it.name != "offline" && it.name != "screen_cache" }
                 .sumOf { size(it) }
-        }.getOrDefault(0L)
+        }.getOrDefault(0L) - soloistAudioCacheBytes).coerceAtLeast(0L)
 
         val otherAppDataTotal = clearableOther + otherFilesBytes + mediaIndexOverhead
 
@@ -184,14 +186,16 @@ object AppStorage {
     /** Clears only cached streamed audio tracks and AutoMix analysis cache (offline downloads stay untouched). */
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     suspend fun clearCachedAudio(context: Context) {
+        val appCtx = context.applicationContext
         withContext(Dispatchers.IO) {
             runCatching {
-                val media = com.music.spotui.di.SongPlayer.mediaCache(context.applicationContext)
+                val media = com.music.spotui.di.SongPlayer.mediaCache(appCtx)
                 media.keys.toList()
                     .filter(::isAudioCacheKey)
                     .forEach { runCatching { media.removeResource(it) } }
             }
             runCatching { com.music.spotui.automix.AutoMix.clearCache() }
+            runCatching { com.music.spotui.soloist.SoloistSongCache.clearDiskCache(appCtx) }
         }
     }
 

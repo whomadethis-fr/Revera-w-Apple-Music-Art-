@@ -65,6 +65,7 @@ import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
 import com.music.spotui.data.local.LocalMusic
 import com.music.spotui.data.local.LocalTrack
+import com.music.spotui.data.local.LocalTrackSort
 import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.components.pressable
@@ -79,6 +80,11 @@ fun LocalFilesScreen(navController: NavController) {
     var askedOnce by remember { mutableStateOf(false) }
     var tracks by remember { mutableStateOf<List<LocalTrack>?>(null) }
     var find by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf(LocalTrackSort.load(context)) }
+    val sorted = remember(tracks, sort) { tracks?.let { sort.apply(it) } }
+    val shown = remember(sorted, find) {
+        sorted.orEmpty().filter { com.music.spotui.ui.components.matchesFind(find, it.title, it.artist, it.album) }
+    }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         granted = ok; askedOnce = true
     }
@@ -134,7 +140,7 @@ fun LocalFilesScreen(navController: NavController) {
                             ) { Text(stringResource(R.string.local_folders_button), color = AppText, fontSize = 13.sp) }
                             Spacer(Modifier.weight(1f))
                             Icon(painterResource(R.drawable.ic_player_shuffle), stringResource(R.string.play_mode_item_shuffle_title), tint = AppText,
-                                modifier = Modifier.size(28.dp).pressable { tracks?.let { if (it.isNotEmpty()) LocalPlayer.play(it, it.indices.random(), shuffle = true) } })
+                                modifier = Modifier.size(28.dp).pressable { sorted?.let { if (it.isNotEmpty()) LocalPlayer.play(it, it.indices.random(), shuffle = true) } })
                             Spacer(Modifier.width(20.dp))
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -143,7 +149,7 @@ fun LocalFilesScreen(navController: NavController) {
                                         when {
                                             playingLocal && SongPlayer.isPlaying() -> SongPlayer.pause()
                                             playingLocal -> SongPlayer.play()
-                                            else -> tracks?.let { LocalPlayer.play(it, 0) }
+                                            else -> sorted?.let { LocalPlayer.play(it, 0) }
                                         }
                                     }
                                     .clip(CircleShape).background(com.music.spotui.ui.theme.AppAccent),
@@ -158,7 +164,38 @@ fun LocalFilesScreen(navController: NavController) {
                     com.music.spotui.ui.components.FindInListField(find, { find = it }, stringResource(R.string.local_files_find_hint),
                         Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 }
-                val shown = tracks.orEmpty().filter { com.music.spotui.ui.components.matchesFind(find, it.title, it.artist, it.album) }
+                item(key = "sort") {
+                    androidx.compose.foundation.lazy.LazyRow(
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    ) {
+                        val options = LocalTrackSort.entries
+                        items(options.size, key = { i -> options[i].name }) { i ->
+                            val option = options[i]
+                            val on = option == sort
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.height(32.dp).clip(RoundedCornerShape(16.dp))
+                                    .background(if (on) AppAccent else tone(0xFF2A2A2A))
+                                    .pressable(0.96f) {
+                                        sort = option
+                                        LocalTrackSort.save(context, option)
+                                    }
+                                    .padding(horizontal = 14.dp),
+                            ) {
+                                Text(
+                                    stringResource(option.labelRes),
+                                    color = if (on) Color.Black else AppText,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
                 if (shown.isEmpty() && find.isNotBlank()) item(key = "find-empty") {
                     com.music.spotui.ui.components.FindInListEmpty(stringResource(R.string.assisted_curation_search_empty_view_no_result_title, find.trim()))
                 }
@@ -166,8 +203,8 @@ fun LocalFilesScreen(navController: NavController) {
                     val current = playingLocal && np.uri == "local:${t.id}"
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        // The whole folder plays from this song, even when the list is filtered.
-                        modifier = Modifier.fillMaxWidth().pressable(0.97f) { tracks?.let { all -> LocalPlayer.play(all, all.indexOf(t).coerceAtLeast(0)) } }
+                        // The whole folder plays from this song in the chosen sort order, even when filtered.
+                        modifier = Modifier.fillMaxWidth().pressable(0.97f) { sorted?.let { all -> LocalPlayer.play(all, all.indexOf(t).coerceAtLeast(0)) } }
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                     ) {
                         GlideImage(

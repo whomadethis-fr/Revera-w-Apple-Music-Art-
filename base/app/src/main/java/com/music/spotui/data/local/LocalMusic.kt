@@ -35,7 +35,48 @@ data class LocalTrack(
     val speech: Boolean = false,
     /** The stream's MIME type when its address does not tell it (an HLS radio station), null otherwise. */
     val mimeType: String? = null,
+    /** Unix timestamp in seconds when the file was added to MediaStore (0 if unknown). */
+    val dateAdded: Long = 0L,
 )
+
+/** Sort modes for Local Files (persisted across sessions). */
+enum class LocalTrackSort(@androidx.annotation.StringRes val labelRes: Int) {
+    TITLE(app.myspoti.engine.R.string.track_sort_title),
+    DATE_ADDED(app.myspoti.engine.R.string.track_sort_added),
+    ARTIST(app.myspoti.engine.R.string.track_sort_artist),
+    ALBUM(app.myspoti.engine.R.string.track_sort_album);
+
+    fun apply(tracks: List<LocalTrack>): List<LocalTrack> = when (this) {
+        TITLE -> tracks.sortedBy { it.title.lowercase() }
+        DATE_ADDED -> tracks.sortedWith(
+            compareByDescending<LocalTrack> { it.dateAdded }
+                .thenBy { it.title.lowercase() },
+        )
+        ARTIST -> tracks.sortedWith(
+            compareBy<LocalTrack> { it.artist.ifBlank { "\uFFFF" }.lowercase() }
+                .thenBy { it.title.lowercase() },
+        )
+        ALBUM -> tracks.sortedWith(
+            compareBy<LocalTrack> { it.album.ifBlank { "\uFFFF" }.lowercase() }
+                .thenBy { it.trackNo }
+                .thenBy { it.title.lowercase() },
+        )
+    }
+
+    companion object {
+        private const val PREFS = "local_files_sort"
+        private const val KEY = "sort"
+
+        fun load(context: Context): LocalTrackSort {
+            val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+            return entries.firstOrNull { it.name == saved } ?: TITLE
+        }
+
+        fun save(context: Context, sort: LocalTrackSort) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, sort.name).apply()
+        }
+    }
+}
 
 /** The device's music files, read through MediaStore (no file access beyond audio). */
 object LocalMusic {
@@ -68,6 +109,7 @@ object LocalMusic {
             MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.RELATIVE_PATH, MediaStore.Audio.Media.TRACK,
             MediaStore.Audio.Media.IS_PODCAST, MediaStore.Audio.Media.IS_AUDIOBOOK,
+            MediaStore.Audio.Media.DATE_ADDED, MediaStore.Audio.Media.DATE_MODIFIED,
         )
         val out = ArrayList<LocalTrack>()
         // Android's index decides what is "music": a phone full of recorded or downloaded audio can
@@ -94,9 +136,13 @@ object LocalMusic {
             val iTrack = c.getColumnIndex(MediaStore.Audio.Media.TRACK)
             val iPodcast = c.getColumnIndex(MediaStore.Audio.Media.IS_PODCAST)
             val iBook = c.getColumnIndex(MediaStore.Audio.Media.IS_AUDIOBOOK)
+            val iDateAdded = c.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+            val iDateModified = c.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
             while (c.moveToNext()) {
                 val id = c.getLong(iId)
                 val artist = c.getString(iArtist)?.takeIf { it != MediaStore.UNKNOWN_STRING }.orEmpty()
+                val added = if (iDateAdded >= 0 && !c.isNull(iDateAdded)) c.getLong(iDateAdded).coerceAtLeast(0L) else 0L
+                val modified = if (iDateModified >= 0 && !c.isNull(iDateModified)) c.getLong(iDateModified).coerceAtLeast(0L) else 0L
                 out += LocalTrack(
                     id = id,
                     uri = ContentUris.withAppendedId(collection, id),
@@ -108,6 +154,7 @@ object LocalMusic {
                     folder = if (iPath >= 0) c.getString(iPath).orEmpty() else "",
                     trackNo = if (iTrack >= 0 && !c.isNull(iTrack)) c.getInt(iTrack).coerceAtLeast(0) else 0,
                     speech = (iPodcast >= 0 && c.getInt(iPodcast) != 0) || (iBook >= 0 && c.getInt(iBook) != 0),
+                    dateAdded = if (added > 0L) added else modified,
                 )
             }
         }

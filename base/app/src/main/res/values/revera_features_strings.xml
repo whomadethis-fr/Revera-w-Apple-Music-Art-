@@ -199,6 +199,8 @@
     <string name="audio_output_bluetooth_subtitle">Pair or switch headphones and speakers</string>
     <string name="audio_output_rename_speaker">Custom speaker label</string>
     <string name="audio_output_rename_headphones">Custom headphones label</string>
+    <string name="audio_output_rename_connect">Custom Connect device name</string>
+    <string name="audio_output_saved_device">Saved Spotify Connect device</string>
     <string name="audio_output_rename_hint">Leave blank to use default (%1$s)</string>
     <string name="audio_output_rename_placeholder">Device name</string>
     <string name="audio_output_rename_save">Save</string>
@@ -234,4 +236,28 @@
     <string name="music_video_wifi_only_blocked">Music videos are set to Wi-Fi only.</string>
     <string name="music_video_no_mv_stopped">No verified official music videos found in the upcoming queue.</string>
     <string name="music_video_skipping_no_mv">No official music video for %1$s — skipping</string>
+
+    <!-- Search Lyrics tab, Catalog/Library scope toggle & Music Vibe launcher -->
+    <string name="search_filter_lyrics">Lyrics</string>
+    <string name="search_scope_catalog">Catalog</string>
+    <string name="search_scope_library">Library</string>
+    <string name="search_library_empty">Nothing matching “%1$s” in your library</string>
+    <string name="search_in_library">In Library</string>
+
+    <string name="liked_vibe_pop_rap">Pop Rap</string>
+    <string name="liked_vibe_rap">Rap</string>
+    <string name="liked_vibe_chill">Chill</string>
+    <string name="liked_vibe_beats">Beats</string>
+    <string name="liked_vibe_trap">Trap</string>
+    <string name="liked_vibe_late_night">Late night</string>
+    <string name="liked_vibe_workout">Workout</string>
+    <string name="liked_vibe_focus">Focus</string>
+
+    <string name="search_vibe_button">Vibe</string>
+    <string name="search_vibe_section_title">Find a vibe</string>
+    <string name="search_vibe_match_current">Match playing</string>
+    <string name="search_vibe_prefix">Vibe: %1$s</string>
+
+    <!-- Local files folder sort label -->
+    <string name="local_files_sort_folder">Folder</string>
 </resources>

@@ -62,7 +62,15 @@ private const val UNAVAILABLE_CHECK_MS = 4_000L
  * a few seconds later, the reason is said — a tap that appears to do nothing makes the app look broken.
  */
 internal class TrackTapper(private val scope: CoroutineScope, private val context: android.content.Context) {
+    private var lastKey: String = ""
+    private var lastTapMs: Long = 0L
+
     fun tap(song: SongsModel, play: () -> Unit) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val key = song.spotifyTrackId.ifBlank { song.url }
+        if (key.isNotEmpty() && key == lastKey && now - lastTapMs < 450L) return
+        lastKey = key
+        lastTapMs = now
         play()
         if (song.playable) return
         scope.launch {

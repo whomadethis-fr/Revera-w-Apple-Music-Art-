@@ -82,9 +82,7 @@ fun QueueScreen(navController: NavController) {
             .distinct()
     }
     var saveDialogOpen by remember { androidx.compose.runtime.mutableStateOf(false) }
-    var activeMood by remember { androidx.compose.runtime.mutableStateOf<com.music.spotui.ui.components.QueueMood?>(null) }
-    var recProvider by remember { androidx.compose.runtime.mutableStateOf(com.music.spotui.ui.components.RecProviderPrefs.queue(context)) }
-    var moodBusy by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var smartBusy by remember { androidx.compose.runtime.mutableStateOf(false) }
     val discoveryScope = androidx.compose.runtime.rememberCoroutineScope()
 
     if (saveDialogOpen) {
@@ -133,8 +131,7 @@ fun QueueScreen(navController: NavController) {
                 modifier = Modifier.weight(1f),
             )
             val ctx = SongPlayer.nowPlaying.value.contextUri
-            val smartOn = com.music.spotui.ui.screens.SmartShuffle.on.value != null &&
-                com.music.spotui.ui.screens.SmartShuffle.on.value == ctx
+            val smartOn = com.music.spotui.ui.screens.SmartShuffle.matchesContext(ctx)
             Icon(
                 imageVector = Icons.Rounded.AutoAwesome,
                 contentDescription = stringResource(R.string.smart_shuffle_title),
@@ -142,18 +139,18 @@ fun QueueScreen(navController: NavController) {
                 modifier = Modifier
                     .size(24.dp)
                     .clickable(
-                        enabled = !moodBusy,
+                        enabled = !smartBusy,
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                     ) {
                         when {
                             smartOn -> {
-                                com.music.spotui.ui.screens.SmartShuffle.on.value = null
-                                SongPlayer.setShuffle(false)
+                                SongPlayer.disableSmartShuffle(ctx)
                             }
                             com.music.spotui.ui.screens.SmartShuffle.canPlay(ctx) -> {
-                                moodBusy = true
-                                com.music.spotui.ui.screens.SmartShuffle.on.value = ctx
+                                smartBusy = true
+                                val targetCtx = ctx.ifBlank { com.music.spotui.di.AppShuffle.SYNTHETIC_CTX_PUBLIC }
+                                com.music.spotui.ui.screens.SmartShuffle.on.value = targetCtx
                                 android.widget.Toast.makeText(
                                     context,
                                     context.getString(R.string.smart_shuffle_on),
@@ -161,7 +158,7 @@ fun QueueScreen(navController: NavController) {
                                 ).show()
                                 discoveryScope.launch {
                                     try {
-                                        if (!com.music.spotui.ui.screens.SmartShuffle.startFor(ctx)) {
+                                        if (!com.music.spotui.ui.screens.SmartShuffle.startFor(targetCtx)) {
                                             com.music.spotui.ui.screens.SmartShuffle.on.value = null
                                             android.widget.Toast.makeText(
                                                 context,
@@ -170,7 +167,7 @@ fun QueueScreen(navController: NavController) {
                                             ).show()
                                         }
                                     } finally {
-                                        moodBusy = false
+                                        smartBusy = false
                                     }
                                 }
                             }
@@ -199,41 +196,10 @@ fun QueueScreen(navController: NavController) {
                 )
             }
         }
-        com.music.spotui.ui.components.RecProviderChipRow(
-            selected = recProvider,
-            immersive = false,
-            onSelect = {
-                recProvider = it
-                com.music.spotui.ui.components.RecProviderPrefs.setQueue(context, it)
-            },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-        )
-        if (com.music.spotui.di.YtmRuntime.chosen) com.music.spotui.ui.components.YtmQueueFilters(
-            immersive = false, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-        else com.music.spotui.ui.components.QueueMoodChipStrip(
-            activeMood = activeMood,
-            busy = moodBusy,
-            immersive = false,
-            onSelect = { mood ->
-                activeMood = mood
-                moodBusy = true
-                discoveryScope.launch {
-                    try {
-                        val added = com.music.spotui.ui.components.QueueDiscovery.reshapeQueue(context, mood, recProvider)
-                        val msg = if (added > 0) context.getString(R.string.queue_mood_added, added, context.getString(mood.labelRes))
-                        else context.getString(R.string.queue_mood_empty)
-                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
-                    } finally {
-                        moodBusy = false
-                    }
-                }
-            },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        )
 
         androidx.compose.material3.OutlinedTextField(value = query, onValueChange = { query = it },
             singleLine = true, label = { Text(stringResource(R.string.add_songs_search_hint)) },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
         LazyColumn(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp),
             modifier = Modifier

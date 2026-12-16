@@ -61,6 +61,7 @@ import app.myspoti.engine.R
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.data.local.LocalMusic
 import com.music.spotui.data.local.LocalTrack
+import com.music.spotui.data.local.LocalTrackSort
 import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.components.EpisodeDownloadButton
@@ -83,6 +84,8 @@ import com.music.spotui.ui.immersive.components.SectionHeader
 import com.music.spotui.ui.immersive.components.immersiveClickable
 import com.music.spotui.ui.immersive.components.immersiveSongListSkeleton
 import com.music.spotui.ui.immersive.motion.immersiveItemPlacement
+import com.music.spotui.ui.immersive.screens.ImmersiveChip
+import com.music.spotui.ui.immersive.screens.ImmersiveChipRow
 import com.music.spotui.ui.immersive.shell.ImmersiveBarAction
 import com.music.spotui.ui.navigation.profileRoute
 import com.music.spotui.ui.navigation.showRoute
@@ -179,6 +182,11 @@ fun ImmersiveLocalFilesScreen(navController: NavController) {
     var askedOnce by remember { mutableStateOf(false) }
     var tracks by remember { mutableStateOf<List<LocalTrack>?>(null) }
     var find by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf(LocalTrackSort.load(context)) }
+    val sorted = remember(tracks, sort) { tracks?.let { sort.apply(it) } }
+    val shown = remember(sorted, find) {
+        sorted.orEmpty().filter { com.music.spotui.ui.components.matchesFind(find, it.title, it.artist, it.album) }
+    }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> granted = ok; askedOnce = true }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { granted = LocalMusic.hasPermission(context) }
     LaunchedEffect(granted) { if (granted) tracks = LocalMusic.tracks(context, refresh = true) }
@@ -226,10 +234,10 @@ fun ImmersiveLocalFilesScreen(navController: NavController) {
                             when {
                                 playingLocal && SongPlayer.isPlaying() -> SongPlayer.pause()
                                 playingLocal -> SongPlayer.play()
-                                else -> tracks?.let { LocalPlayer.play(it, 0) }
+                                else -> sorted?.let { LocalPlayer.play(it, 0) }
                             }
                         },
-                        onShuffle = { tracks?.let { if (it.isNotEmpty()) LocalPlayer.play(it, it.indices.random(), shuffle = true) } },
+                        onShuffle = { sorted?.let { if (it.isNotEmpty()) LocalPlayer.play(it, it.indices.random(), shuffle = true) } },
                         modifier = Modifier.padding(bottom = 12.dp),
                     )
                 }
@@ -240,7 +248,19 @@ fun ImmersiveLocalFilesScreen(navController: NavController) {
                         modifier = Modifier.padding(horizontal = Immersive.Gutter, vertical = 6.dp),
                     )
                 }
-                val shown = tracks.orEmpty().filter { com.music.spotui.ui.components.matchesFind(find, it.title, it.artist, it.album) }
+                item(key = "sort") {
+                    ImmersiveChipRow {
+                        LocalTrackSort.entries.forEach { option ->
+                            ImmersiveChip(
+                                label = stringResource(option.labelRes),
+                                selected = option == sort,
+                            ) {
+                                sort = option
+                                LocalTrackSort.save(context, option)
+                            }
+                        }
+                    }
+                }
                 if (shown.isEmpty() && find.isNotBlank()) item(key = "find-empty") {
                     ImmersiveMessageState(stringResource(R.string.assisted_curation_search_empty_view_no_result_title, find.trim()))
                 }
@@ -250,8 +270,8 @@ fun ImmersiveLocalFilesScreen(navController: NavController) {
                         ImmersiveListRow(
                             title = t.title, subtitle = t.artist.ifBlank { null }, imageUrl = t.artUri.toString(), round = false,
                             playing = current,
-                            // The whole folder plays from this song, even when the list is filtered.
-                            onClick = { tracks?.let { all -> LocalPlayer.play(all, all.indexOf(t).coerceAtLeast(0)) } },
+                            // The whole folder plays from this song in the chosen sort order, even when filtered.
+                            onClick = { sorted?.let { all -> LocalPlayer.play(all, all.indexOf(t).coerceAtLeast(0)) } },
                             onMore = { adding = t },
                         )
                     }

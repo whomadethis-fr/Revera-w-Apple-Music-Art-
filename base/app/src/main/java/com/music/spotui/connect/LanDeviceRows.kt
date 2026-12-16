@@ -51,10 +51,13 @@ fun LanDeviceRows() {
     }
     // Spotify's consent page, when a Sonos needs it (asked by the login, over the picker).
     DesktopConsentHost()
-    val listed = MyspotiRuntime.spotify.devices.devices.collectAsState().value.filter { !it.local }
+    val listed = MyspotiRuntime.spotify.devices.devices.collectAsState().value
     val ids = listed.map { it.id }.toSet()
     val names = listed.map { it.name }.toSet()
-    val unlisted = LanDiscovery.devices.filter { !Zeroconf.inConnectList(it.info, ids, names) }
+    val unlisted = LanDiscovery.devices.filter {
+        !Zeroconf.inConnectList(it.info, ids, names) &&
+            !com.music.spotui.soloist.SoloistEngine.isOwnDevice(it.info.deviceId, it.info.name)
+    }
     val busy = LanLogin.busy.value
     val immersive = isImmersive()
     val sheetLight = immersive && LocalImmersiveSheetLight.current
@@ -83,7 +86,18 @@ fun LanDeviceRows() {
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(d.info.name.ifBlank { d.service }, color = ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    val brandModel = listOf(d.info.brand, d.info.model).filter { it.isNotBlank() }.joinToString(" ")
+                    val rawLabel = d.info.name.ifBlank { brandModel.ifBlank { d.service } }
+                    val label = ConnectDeviceCache.observeAndResolve(
+                        context = context,
+                        id = d.info.deviceId,
+                        rawName = rawLabel,
+                        type = "SPEAKER",
+                        isActive = false,
+                        isSelf = false,
+                        brandModel = brandModel.ifBlank { null },
+                    )
+                    Text(label, color = ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                     Text(stringResource(if (busy?.service == d.service) R.string.lan_logging_in else R.string.lan_device_detail), color = ink.copy(alpha = 0.58f), fontSize = 13.sp, maxLines = 1)
                 }
                 Icon(
@@ -102,7 +116,18 @@ fun LanDeviceRows() {
                 Icon(Icons.Default.Speaker, contentDescription = null, tint = AppText, modifier = Modifier.size(28.dp))
                 Spacer(Modifier.width(16.dp))
                 Column {
-                    Text(d.info.name.ifBlank { d.service }, color = AppText, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    val brandModel = listOf(d.info.brand, d.info.model).filter { it.isNotBlank() }.joinToString(" ")
+                    val rawLabel = d.info.name.ifBlank { brandModel.ifBlank { d.service } }
+                    val label = ConnectDeviceCache.observeAndResolve(
+                        context = context,
+                        id = d.info.deviceId,
+                        rawName = rawLabel,
+                        type = "SPEAKER",
+                        isActive = false,
+                        isSelf = false,
+                        brandModel = brandModel.ifBlank { null },
+                    )
+                    Text(label, color = AppText, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                     Text(stringResource(if (busy?.service == d.service) R.string.lan_logging_in else R.string.lan_device_detail), color = AppMuted, fontSize = 13.sp)
                 }
             }

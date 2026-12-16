@@ -333,11 +333,13 @@ fun SongOptionsSheet(
                     onDismiss()
                 }
             }
-            if (nowPlaying && (song.url.startsWith("episode:") || (com.music.spotui.di.LocalPlayer.active.value && !com.music.spotui.cast.CastPlayback.active && !isRadio))) {
+            val remotePlayback = SongPlayer.activeDevice.value != null || com.music.spotui.cast.CastPlayback.active
+            val localOrNative = com.music.spotui.di.LocalPlayer.active.value || com.music.spotui.di.NativeAudio.on
+            if (nowPlaying && (song.url.startsWith("episode:") || (!remotePlayback && !isRadio && (localOrNative || SongPlayer.isUsingSoloistNow())))) {
                 MenuRow(Icons.Outlined.Speed, stringResource(R.string.playback_speed)) { showSpeed = true }
             }
-            // The app's own playback (extensions, downloads, files): its equalizer, speed and silences.
-            if (nowPlaying && com.music.spotui.di.LocalPlayer.active.value) {
+            // The app's own playback (extensions, downloads, files, Native Audio): its equalizer, speed and silences.
+            if (nowPlaying && !remotePlayback && !isRadio && localOrNative) {
                 MenuRow(Icons.Outlined.GraphicEq, stringResource(R.string.equalizer_title)) {
                     onDismiss()
                     navController.navigate(com.music.spotui.ui.navigation.Routes.Equalizer.route)

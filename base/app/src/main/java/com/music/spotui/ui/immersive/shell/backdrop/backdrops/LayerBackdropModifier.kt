@@ -140,6 +140,7 @@ private class LayerBackdropNode(
         coroutineScope.launch {
             val end = android.os.SystemClock.uptimeMillis() + SETTLE_MS
             while (android.os.SystemClock.uptimeMillis() < end) {
+                kotlinx.coroutines.delay(SETTLE_STEP_MS)
                 androidx.compose.runtime.withFrameNanos { }
                 (registeredIn ?: backdrop).signalChange()
             }
@@ -174,14 +175,17 @@ private class LayerBackdropNode(
     }
 }
 
-/** How long a page that just arrived keeps redrawing the glass as it fills in. */
-private const val SETTLE_MS = 3_000L
+/** How long a page that just arrived refreshes the glass while late covers settle. */
+private const val SETTLE_MS = 900L
+
+/** Interval between settle redraws (~30 Hz instead of pinning 120 Hz every frame). */
+private const val SETTLE_STEP_MS = 33L
 
 /** How often, once settled, the glass is redrawn over what the page shows now while it is used. */
-private const val REFRESH_MS = 200L
+private const val REFRESH_MS = 350L
 
 /** How often at rest (nothing touched for [ACTIVE_MS]). */
-private const val IDLE_REFRESH_MS = 1_000L
+private const val IDLE_REFRESH_MS = 1_500L
 
 /** How long after arriving, or after a touch, the page counts as being used. */
-private const val ACTIVE_MS = 15_000L
+private const val ACTIVE_MS = 12_000L

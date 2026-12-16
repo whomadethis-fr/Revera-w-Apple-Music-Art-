@@ -83,11 +83,17 @@ class SpotifyApi(
 
     init {
         scope.launch {
+            bridge.events.collect { (type, payload) ->
+                if (type == "devices") (payload as? kotlinx.serialization.json.JsonArray)?.let(devices::applyDevicesJson)
+            }
+        }
+        scope.launch {
             // Each page load may be another account (logout, then a new sign-in): the next
             // direct call asks the page for its current token.
             ready.filter { it }.collect {
                 this@SpotifyApi.http.forgetWebToken()
                 users.forgetUsername()
+                launch { runCatching { devices.refresh() } }
                 try {
                     player.refresh()
                 } catch (e: kotlinx.coroutines.CancellationException) {

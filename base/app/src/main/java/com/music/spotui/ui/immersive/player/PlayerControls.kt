@@ -51,12 +51,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -564,6 +564,7 @@ internal fun CurrentLyricLine(
 internal fun PlayerScrubber(
     state: ImmersivePlayerState,
     onSeek: (Long) -> Unit,
+    onCycleRepeat: (() -> Unit)? = null,
     onSource: (() -> Unit)? = null,
     onSourceLong: (() -> Unit)? = null,
 ) {
@@ -583,6 +584,7 @@ internal fun PlayerScrubber(
             frame = frame,
             scrub = scrub,
             state = state,
+            onCycleRepeat = onCycleRepeat,
         )
         val ab by com.music.spotui.di.SongPlayer.abLoop
         if (ab.aMs != null) {
@@ -628,6 +630,7 @@ private fun ScrubTimesWithQuality(
     frame: State<Long>,
     scrub: PlayerScrub,
     state: ImmersivePlayerState,
+    onCycleRepeat: (() -> Unit)? = null,
 ) {
     val timeSecPair by remember(frame, scrub, state) {
         derivedStateOf {
@@ -643,6 +646,8 @@ private fun ScrubTimesWithQuality(
     val elapsedMs = timeSecPair.first * 1000L
     val remainingMs = timeSecPair.second * 1000L
     val timeColor = LocalPlayerTint.current.copy(alpha = 0.72f)
+    val singleSongRepeat = !state.adPlaying &&
+        (state.repeatMode == ImmersiveRepeat.ONE || state.repeatMode == ImmersiveRepeat.ONCE)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -661,7 +666,53 @@ private fun ScrubTimesWithQuality(
                 .padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
-            PlaybackQualityBadge(state = state)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PlaybackQualityBadge(state = state)
+                if (singleSongRepeat) {
+                    val isOnce = state.repeatMode == ImmersiveRepeat.ONCE
+                    val repeatTint = LocalPlayerTint.current.copy(alpha = 0.92f)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(LocalPlayerTint.current.copy(alpha = 0.16f))
+                            .then(
+                                if (onCycleRepeat != null) {
+                                    Modifier.clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                    ) {
+                                        Haptics.toggle(true)
+                                        onCycleRepeat()
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isOnce) RepeatIcons.once else Icons.Rounded.RepeatOne,
+                            contentDescription = stringResource(
+                                if (isOnce) R.string.immersive_player_repeat_once else R.string.immersive_player_repeat_one,
+                            ),
+                            tint = repeatTint,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = stringResource(if (isOnce) R.string.repeat_once else R.string.repeat_one),
+                            color = repeatTint,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
         }
         Text(
             text = "-" + formatTime(remainingMs),
@@ -1082,7 +1133,7 @@ internal fun VolumeRow(volume: PlayerVolume) {
         )
         Spacer(Modifier.width(10.dp))
         ThinSlider(
-            value = volume.level.value,
+            value = volume.shown,
             onValueChange = volume::drag,
             onValueChangeFinished = volume::release,
             idleHeight = 6.dp,
@@ -1311,13 +1362,10 @@ internal fun PlayerActionRow(
                     if (pillMode) {
                         Pill {
                             PillSegment(
-                                icon = if (smartEnabled) Icons.Rounded.AutoAwesome else BitChordPlayerIcons.Shuffle,
+                                icon = BitChordPlayerIcons.Shuffle,
                                 contentDescription = stringResource(
-                                    when {
-                                        smartEnabled -> R.string.smart_shuffle_title
-                                        shuffleEnabled -> R.string.immersive_player_shuffle_on
-                                        else -> R.string.immersive_player_shuffle_off
-                                    },
+                                    if (shuffleEnabled) R.string.immersive_player_shuffle_on
+                                    else R.string.immersive_player_shuffle_off,
                                 ),
                                 onClick = onToggleShuffle,
                                 highlighted = shuffleEnabled,
@@ -1325,11 +1373,10 @@ internal fun PlayerActionRow(
                             PillDivider()
                             PillSegment(
                                 icon = when (repeatMode) {
-                                    ImmersiveRepeat.ONE -> null
+                                    ImmersiveRepeat.ONE -> Icons.Rounded.RepeatOne
                                     ImmersiveRepeat.ONCE -> RepeatIcons.once
                                     else -> BitChordPlayerIcons.Repeat
                                 },
-                                label = if (repeatMode == ImmersiveRepeat.ONE) "1" else null,
                                 contentDescription = when (repeatMode) {
                                     ImmersiveRepeat.ONE -> stringResource(R.string.immersive_player_repeat_one)
                                     ImmersiveRepeat.ONCE -> stringResource(R.string.immersive_player_repeat_once)

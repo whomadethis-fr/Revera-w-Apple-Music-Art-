@@ -48,6 +48,7 @@ class NativeTokens(private val http: SpotifyHttp) : TokenSource {
                     "sec-ch-ua-mobile" to "?0",
                     "sec-ch-ua-platform" to "\"Linux\"",
                 ),
+                deviceNameOverride = MyspotiRuntime.appContextOrNull()?.let { PhoneName.of(it) },
             )
         }
     }

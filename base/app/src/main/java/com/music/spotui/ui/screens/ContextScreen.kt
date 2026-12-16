@@ -261,16 +261,20 @@ class ContextViewModel(
     }
 
     private var warmedFor = ""
+    private var likedSyncJob: kotlinx.coroutines.Job? = null
+    private var loadJob: kotlinx.coroutines.Job? = null
 
     fun load(type: String, id: String) {
         lastType = type; lastId = id
         if (key == "$type:$id") return
         key = "$type:$id"
+        likedSyncJob?.cancel()
+        loadJob?.cancel()
         // A page seen recently is on screen from the first frame (no blank, then pop,
         // in the middle of the slide); the network still refreshes it behind.
         recent[key]?.let { _page.value = it }
         val pending = inflight[key]
-        viewModelScope.launch(Dispatchers.IO) {
+        loadJob = viewModelScope.launch(Dispatchers.IO) {
             // Touched a moment ago: join that look-up instead of sending a second one.
             if (pending != null && _page.value !is Response.Success) {
                 runCatching { pending.await() }
@@ -304,21 +308,26 @@ class ContextViewModel(
                     _page.value = updated
                     recent[key!!] = updated
                 }
-                // An unlike leaves the list on the tap, before Spotify has answered (reported: slow).
-                viewModelScope.launch(Dispatchers.IO) {
-                    SongPlayer.likedTaps.collect { (id, liked) ->
-                        if (liked) return@collect
-                        val current = (_page.value as? Response.Success)?.data ?: return@collect
-                        if (current.tracks.any { it.spotifyTrackId == id }) show(current.tracks.filterNot { it.spotifyTrackId == id })
+                likedSyncJob = viewModelScope.launch(Dispatchers.IO) {
+                    // An unlike leaves the list on the tap, before Spotify has answered (reported: slow).
+                    launch {
+                        SongPlayer.likedTaps.collect { (tappedId, liked) ->
+                            if (liked) return@collect
+                            val current = (_page.value as? Response.Success)?.data ?: return@collect
+                            val snapshot = current.tracks.toList()
+                            if (snapshot.any { it.spotifyTrackId == tappedId }) {
+                                show(snapshot.filterNot { it.spotifyTrackId == tappedId })
+                            }
+                        }
                     }
-                }
-                // Once Spotify took it, the newest songs are read again: at once, then once more
-                // in case the first read still had the old list.
-                viewModelScope.launch(Dispatchers.IO) {
-                    SongPlayer.likedChanges.drop(1).collectLatest {
-                        api.mergeLikedHead()?.let(::show)
-                        kotlinx.coroutines.delay(2_500)
-                        api.mergeLikedHead()?.let(::show)
+                    // Once Spotify took it, the newest songs are read again: at once, then once more
+                    // in case the first read still had the old list.
+                    launch {
+                        SongPlayer.likedChanges.drop(1).collectLatest {
+                            api.mergeLikedHead()?.let(::show)
+                            kotlinx.coroutines.delay(2_500)
+                            api.mergeLikedHead()?.let(::show)
+                        }
                     }
                 }
             }
@@ -522,20 +531,15 @@ class ContextViewModel(
         forceOrder: Boolean = false,
         explicitShuffle: Boolean = false,
     ) {
-        // Album playback: do not shuffle by default; disable shuffle automatically unless explicitly requested.
-        if (p.type == "album" && !explicitShuffle && state.shuffle.value) {
-            state.shuffle.value = false
-            SongPlayer.setShuffle(false)
-        }
-        if (p.type == "album" && explicitShuffle) {
+        if (p.type == "album" && (explicitShuffle || state.shuffle.value)) {
             SongPlayer.markExplicitAlbumShuffle()
         }
+        val effectiveShuffle = state.shuffle.value
         if (com.music.spotui.di.YtmRuntime.chosen && song.url.startsWith("catalog:ytmusic:track:")) {
-            com.music.spotui.di.YtmWebPlayback.start(song.url, sort.apply(p.tracks), p.uri, p.name, shuffle = if (p.type == "album" && !explicitShuffle) false else state.shuffle.value)
+            com.music.spotui.di.YtmWebPlayback.start(song.url, sort.apply(p.tracks), p.uri, p.name, shuffle = effectiveShuffle)
             return
         }
         playedSort = sort
-        val effectiveShuffle = if (p.type == "album" && !explicitShuffle) false else state.shuffle.value
         val app = Graph.app
         val store = com.music.spotui.data.offline.OfflineStore
         val limited = com.music.spotui.data.DataSaver.active || !store.isOnline(app)
@@ -616,8 +620,8 @@ class ContextViewModel(
             }
         }
         val needsLikedOrder = p.type == "liked" && clickedId.isNotBlank() && clickedPresent
-        val order = if (sort.isCustom && p.type != "liked-artist" && !needsLikedOrder && !forceOrder) null
-            else validUris
+        val order = if (sort.isCustom || p.type == "liked-artist" || needsLikedOrder || forceOrder) validUris
+            else null
         if (p.type != "album" && com.music.spotui.di.AppShuffle.play(p, song, order)) {
             state.updateSongState(song.coverUri, song.title, song.singer, true, song.id, 0, song.album)
             return
@@ -797,19 +801,9 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
     val findable = p.type == "liked" || p.type == "playlist"
     val all by remember(p) {
         derivedStateOf {
-            if (p.type == "liked" || p.type == "liked-artist") p.tracks.filter { SongPlayer.library["spotify:track:${it.spotifyTrackId}"] != false } else p.tracks
+            val base = p.tracks.toList()
+            if (p.type == "liked" || p.type == "liked-artist") base.filter { SongPlayer.library["spotify:track:${it.spotifyTrackId}"] != false } else base
         }
-    }
-    var selectedGenre by remember(p.uri) { mutableStateOf<com.music.spotui.data.api.LikedGenre?>(null) }
-    var playedGenre by remember(p.uri) { mutableStateOf<com.music.spotui.data.api.LikedGenre?>(null) }
-    val genreState = com.music.spotui.ui.components.rememberLikedGenres(if (p.type == "liked" && p.complete) all else emptyList())
-    val playTracks = remember(all, selectedGenre, genreState.byArtist) {
-        if (p.type == "liked") com.music.spotui.data.api.LikedGenres.filter(all, selectedGenre, genreState.byArtist) else all
-    }
-    val playPage = if (selectedGenre != null) p.copy(tracks = playTracks, complete = true) else p
-    fun playGenreSong(song: SongsModel) {
-        vm.play(playPage, song, sort, forceOrder = selectedGenre != null)
-        playedGenre = selectedGenre
     }
     // An own playlist in its own order: its songs can be moved by hand, a handle on each while
     // "Move" is on (asked on Discord).
@@ -823,9 +817,9 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
     // the rows in one derived state: the list re-reads its rows outside composition (a like, a
     // search letter), and keys remembered apart from them could be one list behind (a crash).
     // Rows that move are keyed by their own id, which goes with them wherever they are put.
-    val shown by remember(p, find, sort, reordering, playTracks) {
+    val shown by remember(p, find, sort, reordering) {
         derivedStateOf {
-            val found = if (findable) playTracks.filter { com.music.spotui.ui.components.matchesFind(find, it.title, it.singer, it.album) } else playTracks
+            val found = if (findable) all.filter { com.music.spotui.ui.components.matchesFind(find, it.title, it.singer, it.album) } else all
             com.music.spotui.ui.components.withRowKeys(if (findable) sort.apply(found) else found) { if (reordering) PlaylistReorder.key(it) else it.id.toString() }
         }
     }
@@ -875,7 +869,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         },
     ) {
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().nestedScroll(revealPull)) {
-        item {
+        item(key = "header") {
             ClassicContextHeader(
                 navController = navController,
                 vm = vm,
@@ -889,16 +883,13 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 isThisContext = isThisContext,
                 contextSaved = contextSaved,
                 ownPlaylist = ownPlaylist,
-                selectedGenre = selectedGenre,
-                playedGenre = playedGenre,
-                playTracks = playTracks,
+                all = all,
                 findable = findable,
                 allEmpty = all.isEmpty(),
                 sort = sort,
                 canMove = canMove,
                 moving = moving,
                 playerVm = playerVm,
-                onPlayGenreSong = ::playGenreSong,
                 onSortChange = { sort = it; TrackOrder.save(ctx, p.uri, it) },
                 onAddingSongs = { addingSongs = true },
                 onAskRemoveDownloads = { askRemoveDownloads = true },
@@ -910,21 +901,6 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         }
         // Liked Songs: a track unliked anywhere leaves the list right away.
         // A Blend: its taste-match card and its members, as on the official Blend page.
-        if (p.type == "liked" && p.complete && all.isNotEmpty()) item(key = "liked-genres") {
-            com.music.spotui.ui.components.LikedGenreChips(all, genreState, selectedGenre, { genre ->
-                if (genre != selectedGenre) {
-                    val next = com.music.spotui.data.api.LikedGenres.filter(all, genre, genreState.byArtist)
-                    selectedGenre = genre
-                    if (genre != null) SmartShuffle.on.value = null
-                    if (isThisContext && playing && next.isNotEmpty()) {
-                        vm.play(if (genre == null) p else p.copy(tracks = next, complete = true),
-                            next.firstOrNull { it.id == currentSongId } ?: if (shuffle) next.random() else sort.apply(next).first(),
-                            sort, forceOrder = genre != null)
-                        playedGenre = genre
-                    }
-                }
-            }, Modifier.padding(vertical = 4.dp))
-        }
         if (vm.collabLocked.value && !vm.editableContext.value) item(key = "collab-locked") {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -955,9 +931,8 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
             }
             }
         }
-        if (shown.first.isEmpty() && (find.isNotBlank() || selectedGenre != null)) item(key = "find-empty") {
-            com.music.spotui.ui.components.FindInListEmpty(if (find.isNotBlank()) stringResource(R.string.assisted_curation_search_empty_view_no_result_title, find.trim())
-                else stringResource(R.string.liked_genre_empty))
+        if (shown.first.isEmpty() && find.isNotBlank()) item(key = "find-empty") {
+            com.music.spotui.ui.components.FindInListEmpty(stringResource(R.string.assisted_curation_search_empty_view_no_result_title, find.trim()))
         }
         if (reordering) item(key = "reorder-hint") {
             Text(stringResource(R.string.playlist_reorder_hint), color = AppMuted, fontSize = 13.sp,
@@ -976,7 +951,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 onClick = {
                     if (song.spotifyTrackId.isNotBlank()) com.music.spotui.di.PerfTrace.markTap("spotify:track:${song.spotifyTrackId}")
                     dismissKeyboard()
-                    if (selectedGenre == null && SmartShuffle.on.value == p.uri) vm.playSmart(p, song) else playGenreSong(song)
+                    if (SmartShuffle.on.value == p.uri) vm.playSmart(p, song) else vm.play(p, song, sort)
                 },
                 onMore = { menuSong = song },
                 onSaved = { savedInSong = song },
@@ -1271,16 +1246,13 @@ private fun ClassicContextActions(
     isThisContext: Boolean,
     contextSaved: Boolean,
     ownPlaylist: Boolean,
-    selectedGenre: com.music.spotui.data.api.LikedGenre?,
-    playedGenre: com.music.spotui.data.api.LikedGenre?,
-    playTracks: List<SongsModel>,
+    all: List<SongsModel>,
     findable: Boolean,
     allEmpty: Boolean,
     sort: TrackOrder,
     canMove: Boolean,
     moving: Boolean,
     playerVm: com.music.spotui.ui.viewmodel.PlayerViewModel,
-    onPlayGenreSong: (SongsModel) -> Unit,
     onSortChange: (TrackOrder) -> Unit,
     onAddingSongs: () -> Unit,
     onAskRemoveDownloads: () -> Unit,
@@ -1371,7 +1343,7 @@ private fun ClassicContextActions(
                 )
             }
         }
-        val smart = SmartShuffle.on.value == p.uri
+        val smart = SmartShuffle.matchesContext(p.uri)
         val shuffleLit = shuffle || smart
         val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
         val shuffleTint by androidx.compose.animation.animateColorAsState(
@@ -1398,12 +1370,15 @@ private fun ClassicContextActions(
                         indication = null,
                     ) {
                         when {
-                            (!isThisContext || (selectedGenre != null && playedGenre != selectedGenre)) && !smart && playTracks.isNotEmpty() -> {
+                            !isThisContext && !smart && all.isNotEmpty() -> {
                                 playerVm.updateShuffleState(true)
-                                onPlayGenreSong(playTracks.random())
+                                vm.play(p, all.random(), sort, explicitShuffle = true)
                             }
-                            smart -> { SmartShuffle.on.value = null; playerVm.updateShuffleState(false) }
-                            shuffle && selectedGenre == null && (p.type == "playlist" || p.type == "liked") -> {
+                            smart -> {
+                                SongPlayer.disableSmartShuffle(p.uri)
+                                playerVm.updateShuffleState(false)
+                            }
+                            shuffle && SmartShuffle.canPlay(p.uri) -> {
                                 SmartShuffle.on.value = p.uri
                                 android.widget.Toast.makeText(context, context.getString(R.string.smart_shuffle_on), android.widget.Toast.LENGTH_SHORT).show()
                                 if (isThisContext) vm.playSmart(p, p.tracks.firstOrNull { it.id == currentSongId }, SongPlayer.getCurrentPosition())
@@ -1436,11 +1411,10 @@ private fun ClassicContextActions(
                 .size(56.dp)
                 .pressable(pressedScale = 0.92f) {
                     when {
-                        selectedGenre != null && playedGenre != selectedGenre && playTracks.isNotEmpty() -> onPlayGenreSong(if (shuffle) playTracks.random() else sort.apply(playTracks).first())
                         isThisContext && playing -> SongPlayer.pause()
                         isThisContext -> SongPlayer.play()
-                        playTracks.isNotEmpty() && SmartShuffle.on.value == p.uri -> vm.playSmart(p, null)
-                        playTracks.isNotEmpty() -> onPlayGenreSong(if (shuffle) playTracks.random() else sort.apply(playTracks).first())
+                        all.isNotEmpty() && SmartShuffle.matchesContext(p.uri) -> vm.playSmart(p, null)
+                        all.isNotEmpty() -> vm.play(p, if (shuffle) all.random() else sort.apply(all).first(), sort)
                     }
                 }
                 .clip(CircleShape)
@@ -1470,16 +1444,13 @@ private fun ClassicContextHeader(
     isThisContext: Boolean,
     contextSaved: Boolean,
     ownPlaylist: Boolean,
-    selectedGenre: com.music.spotui.data.api.LikedGenre?,
-    playedGenre: com.music.spotui.data.api.LikedGenre?,
-    playTracks: List<SongsModel>,
+    all: List<SongsModel>,
     findable: Boolean,
     allEmpty: Boolean,
     sort: TrackOrder,
     canMove: Boolean,
     moving: Boolean,
     playerVm: com.music.spotui.ui.viewmodel.PlayerViewModel,
-    onPlayGenreSong: (SongsModel) -> Unit,
     onSortChange: (TrackOrder) -> Unit,
     onAddingSongs: () -> Unit,
     onAskRemoveDownloads: () -> Unit,
@@ -1529,9 +1500,8 @@ private fun ClassicContextHeader(
                             if (actionsBeside) ClassicContextActions(
                                 vm = vm, p = p, context = context, currentSongId = currentSongId, playing = playing,
                                 shuffle = shuffle, isThisContext = isThisContext, contextSaved = contextSaved, ownPlaylist = ownPlaylist,
-                                selectedGenre = selectedGenre, playedGenre = playedGenre, playTracks = playTracks,
-                                findable = findable, allEmpty = allEmpty, sort = sort, canMove = canMove, moving = moving,
-                                playerVm = playerVm, onPlayGenreSong = onPlayGenreSong, onSortChange = onSortChange,
+                                all = all, findable = findable, allEmpty = allEmpty, sort = sort, canMove = canMove, moving = moving,
+                                playerVm = playerVm, onSortChange = onSortChange,
                                 onAddingSongs = onAddingSongs, onAskRemoveDownloads = onAskRemoveDownloads,
                                 onPlaylistMenu = onPlaylistMenu, onAlbumMenu = onAlbumMenu, onToggleMoving = onToggleMoving,
                             )
@@ -1540,9 +1510,8 @@ private fun ClassicContextHeader(
                     if (!actionsBeside) ClassicContextActions(
                         vm = vm, p = p, context = context, currentSongId = currentSongId, playing = playing,
                         shuffle = shuffle, isThisContext = isThisContext, contextSaved = contextSaved, ownPlaylist = ownPlaylist,
-                        selectedGenre = selectedGenre, playedGenre = playedGenre, playTracks = playTracks,
-                        findable = findable, allEmpty = allEmpty, sort = sort, canMove = canMove, moving = moving,
-                        playerVm = playerVm, onPlayGenreSong = onPlayGenreSong, onSortChange = onSortChange,
+                        all = all, findable = findable, allEmpty = allEmpty, sort = sort, canMove = canMove, moving = moving,
+                        playerVm = playerVm, onSortChange = onSortChange,
                         onAddingSongs = onAddingSongs, onAskRemoveDownloads = onAskRemoveDownloads,
                         onPlaylistMenu = onPlaylistMenu, onAlbumMenu = onAlbumMenu, onToggleMoving = onToggleMoving,
                     )
@@ -1558,9 +1527,8 @@ private fun ClassicContextHeader(
                 ClassicContextActions(
                     vm = vm, p = p, context = context, currentSongId = currentSongId, playing = playing,
                     shuffle = shuffle, isThisContext = isThisContext, contextSaved = contextSaved, ownPlaylist = ownPlaylist,
-                    selectedGenre = selectedGenre, playedGenre = playedGenre, playTracks = playTracks,
-                    findable = findable, allEmpty = allEmpty, sort = sort, canMove = canMove, moving = moving,
-                    playerVm = playerVm, onPlayGenreSong = onPlayGenreSong, onSortChange = onSortChange,
+                    all = all, findable = findable, allEmpty = allEmpty, sort = sort, canMove = canMove, moving = moving,
+                    playerVm = playerVm, onSortChange = onSortChange,
                     onAddingSongs = onAddingSongs, onAskRemoveDownloads = onAskRemoveDownloads,
                     onPlaylistMenu = onPlaylistMenu, onAlbumMenu = onAlbumMenu, onToggleMoving = onToggleMoving,
                 )
@@ -1642,8 +1610,22 @@ private fun RecommendedRow(song: SongsModel, isCurrent: Boolean, onPlay: () -> U
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier.fillMaxWidth().clickable(onClick = onPlay).padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
     ) {
-        GlideImage(model = song.coverUri, contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)))
+        val thumbPx = with(androidx.compose.ui.platform.LocalDensity.current) { 48.dp.roundToPx().coerceAtLeast(1) }
+        val thumbTransform = remember(thumbPx) {
+            { req: com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> ->
+                req.dontAnimate()
+                    .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.AUTOMATIC)
+                    .downsample(com.bumptech.glide.load.resource.bitmap.DownsampleStrategy.CENTER_OUTSIDE)
+                    .override(thumbPx, thumbPx)
+            }
+        }
+        GlideImage(
+            model = song.coverUri,
+            contentDescription = null,
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)),
+            requestBuilderTransform = thumbTransform,
+        )
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
             // The song playing is green, as in the playlist above.
             Text(song.title, color = if (isCurrent) SpotifyGreen else AppText, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1772,11 +1754,21 @@ private fun TrackRow(
             .padding(start = 16.dp, end = if (handle == null) 4.dp else 16.dp)
     ) {
         if (showCover) {
+            val coverPx = with(androidx.compose.ui.platform.LocalDensity.current) { 48.dp.roundToPx().coerceAtLeast(1) }
+            val coverTransform = remember(coverPx) {
+                { req: com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> ->
+                    req.dontAnimate()
+                        .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.AUTOMATIC)
+                        .downsample(com.bumptech.glide.load.resource.bitmap.DownsampleStrategy.CENTER_OUTSIDE)
+                        .override(coverPx, coverPx)
+                }
+            }
             GlideImage(
                 model = song.coverUri,
                 contentDescription = "",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.padding(vertical = 8.dp).size(48.dp),
+                requestBuilderTransform = coverTransform,
             )
             Spacer(Modifier.width(12.dp))
         }
@@ -1895,11 +1887,25 @@ object SmartShuffle {
         }
     }
 
-    /** Smart shuffle can play [contextUri]: a playlist or Liked Songs. */
-    fun canPlay(contextUri: String): Boolean = contextUri.startsWith("spotify:playlist:") || contextUri.contains(":collection")
+    /** True when [contextUri] matches the active Smart Shuffle context (including Liked Songs URI aliases). */
+    fun matchesContext(contextUri: String?): Boolean {
+        val active = on.value ?: return false
+        if (contextUri.isNullOrBlank()) return active == com.music.spotui.di.AppShuffle.SYNTHETIC_CTX_PUBLIC
+        if (active == contextUri) return true
+        val a = com.music.spotui.di.AppShuffle.canonicalContextUri(active)
+        val b = com.music.spotui.di.AppShuffle.canonicalContextUri(contextUri)
+        return a.isNotEmpty() && a == b
+    }
+
+    /** Smart shuffle can play [contextUri]: a playlist, album, Liked Songs, or an active queue. */
+    fun canPlay(contextUri: String): Boolean =
+        contextUri.startsWith("spotify:playlist:") ||
+            contextUri.startsWith("spotify:album:") ||
+            contextUri.contains(":collection") ||
+            SongPlayer.engineQueue.value.let { it.current != null && it.nextUp.isNotEmpty() }
 
     /**
-     * Smart shuffle (Spotify keeps its own for Premium): the playlist shuffled, with one of
+     * Smart shuffle (Spotify keeps its own for Premium): the list shuffled, with one of
      * Spotify's recommendations for it after every [EVERY] songs.
      */
     suspend fun start(p: ContextPageModel, first: SongsModel?, fromPositionMs: Long? = null) {
@@ -1908,13 +1914,14 @@ object SmartShuffle {
         on.value = p.uri
         val inList = p.tracks.map { it.spotifyTrackId }.toSet()
         val recs = withContext(Dispatchers.IO) {
-            if (p.type == "liked") {
-                // Spotify's playlist extender refuses Liked Songs: the radios of a few liked songs instead.
-                p.tracks.shuffled().take(3).flatMap { api.getRecommendations(listOf(it.spotifyTrackId)).take(8) }
+            if (p.type == "liked" || p.type == "album") {
+                p.tracks.shuffled().take(3).flatMap { t ->
+                    runCatching { api.getRecommendations(listOf(t.spotifyTrackId)).take(8) }.getOrDefault(emptyList())
+                }
             } else runCatching { MyspotiRuntime.api.playlists.recommended(p.uri, limit = 20) }.getOrDefault(emptyList()).map(api::songOf)
                 // Spotify's extender gives nothing for some playlists: the radios of a few of its songs.
                 .ifEmpty { p.tracks.shuffled().take(3).flatMap { runCatching { api.getRecommendations(listOf(it.spotifyTrackId)).take(8) }.getOrDefault(emptyList()) } }
-        }.filter { it.spotifyTrackId !in inList }.distinctBy { it.spotifyTrackId }.shuffled()
+        }.filter { it.spotifyTrackId !in inList && it.spotifyTrackId.isNotBlank() }.distinctBy { it.spotifyTrackId }.shuffled()
         val shuffled = p.tracks.shuffled().let { list -> first?.let { f -> listOf(f) + list.filter { it.spotifyTrackId != f.spotifyTrackId } } ?: list }
         if (shuffled.isEmpty()) return
         val mixed = ArrayList<SongsModel>()
@@ -1924,22 +1931,21 @@ object SmartShuffle {
             if ((i + 1) % EVERY == 0 && more.hasNext()) mixed += more.next()
         }
         recommended.value = recs.map { it.spotifyTrackId }.toSet()
+        val npCtx = SongPlayer.nowPlaying.value.contextUri
         val alreadyPlayingThis = first != null &&
             !com.music.spotui.di.LocalPlayer.active.value &&
-            SongPlayer.nowPlaying.value.contextUri == p.uri &&
+            (matchesContext(npCtx) || npCtx == p.uri || npCtx.isBlank()) &&
             (SongPlayer.currentTrackId == first.spotifyTrackId ||
                 SongPlayer.nowPlaying.value.uri == "spotify:track:${first.spotifyTrackId}")
         if (alreadyPlayingThis) {
             SongPlayer.applySmartShuffleOrderNonDisruptive(p.uri, first!!, mixed)
             return
         }
-        // Spotify's shuffle would mix the given order again.
+        // Keep engine shuffle off so mixed order is followed strictly.
         SongPlayer.setShuffle(false); state.shuffle.value = false
         state.updateQueue(mixed)
         val startSong = mixed.first()
-        // Turned on from the player: the song playing goes on where it is, not from its start.
         val position = fromPositionMs?.takeIf { first != null && it > 0 }
-        // The song playing going on where it is stays on Spotify; a new play asks the audio-source extensions first.
         SongPlayer.playSong(startSong.url, contextUri = p.uri, order = mixed.map { "spotify:track:${it.spotifyTrackId}" }, positionMs = position,
             songs = mixed, askExtensions = position == null)
         state.updateSongState(startSong.coverUri, startSong.title, startSong.singer, true, startSong.id, 0, startSong.album)
@@ -1948,23 +1954,44 @@ object SmartShuffle {
     /** From the player: loads the playing list, then smart-shuffles it, the current song first. */
     suspend fun startFor(contextUri: String): Boolean {
         val api = Graph.api
+        val effectiveCtx = contextUri.ifBlank { com.music.spotui.di.AppShuffle.SYNTHETIC_CTX_PUBLIC }
         val flow = when {
-            contextUri.contains(":collection") -> api.getLikedPage()
-            contextUri.startsWith("spotify:playlist:") -> api.getPlaylistPage(contextUri.substringAfterLast(':'))
-            else -> return false
+            effectiveCtx.contains(":collection") -> api.getLikedPage()
+            effectiveCtx.startsWith("spotify:playlist:") -> api.getPlaylistPage(effectiveCtx.substringAfterLast(':'))
+            effectiveCtx.startsWith("spotify:album:") -> api.getAlbumPage(effectiveCtx.substringAfterLast(':'))
+            else -> null
         }
-        // Reported (#207): only the first 100 songs of a longer playlist were mixed. Every page now.
-        val page = withContext(Dispatchers.IO) { wholeList(flow) } ?: return false
-        // Turned off, or another list started, while the list loaded.
-        if (on.value != contextUri || SongPlayer.nowPlaying.value.contextUri != contextUri) return true
-        // Read after the list: the song may have changed meanwhile.
+        val fetched = if (flow != null) withContext(Dispatchers.IO) { wholeList(flow) } else null
+        val page = fetched?.takeIf { it.tracks.isNotEmpty() } ?: run {
+            val fallbackTracks = SongPlayer.preservedSongsFor(effectiveCtx).ifEmpty {
+                val q = SongPlayer.engineQueue.value
+                listOfNotNull(q.current) + q.nextUp.map { it.song }
+            }
+            if (fallbackTracks.isEmpty()) return false
+            ContextPageModel(
+                uri = effectiveCtx,
+                type = when {
+                    effectiveCtx.startsWith("spotify:album:") -> "album"
+                    effectiveCtx.contains(":collection") -> "liked"
+                    else -> "playlist"
+                },
+                name = SongPlayer.knownContextName(effectiveCtx),
+                coverUri = fallbackTracks.firstOrNull()?.coverUri.orEmpty(),
+                tracks = fallbackTracks,
+                complete = true,
+            )
+        }
+        val curCtx = SongPlayer.nowPlaying.value.contextUri
+        if (!matchesContext(effectiveCtx) || (curCtx.isNotBlank() && effectiveCtx != com.music.spotui.di.AppShuffle.SYNTHETIC_CTX_PUBLIC &&
+                com.music.spotui.di.AppShuffle.canonicalContextUri(curCtx) != com.music.spotui.di.AppShuffle.canonicalContextUri(effectiveCtx))) {
+            return true
+        }
         val currentTrackId = SongPlayer.currentTrackId.ifBlank {
             SongPlayer.nowPlaying.value.uri.removePrefix("spotify:track:")
         }
-        // Reported: turning it on from the player skipped the song when it was not found in the
-        // list read, and a random one started instead; the song playing now always stays first.
         val current = page.tracks.firstOrNull { it.spotifyTrackId == currentTrackId }
             ?: SongPlayer.engineQueue.value.current?.takeIf { it.spotifyTrackId == currentTrackId }
+            ?: page.tracks.firstOrNull { it.title == SongPlayer.engineQueue.value.current?.title }
         start(page, current, SongPlayer.getCurrentPosition())
         return true
     }

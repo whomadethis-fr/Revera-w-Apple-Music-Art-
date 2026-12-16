@@ -93,6 +93,7 @@ import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -113,10 +114,13 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.pointer.positionChange
@@ -182,6 +186,166 @@ private val THUMB_SIZE = 54.dp
 private val HEADER_HEIGHT = 64.dp
 // Covers.large is 640px: the cover is always decoded at that, whatever size the box has right now.
 private const val COVER_DECODE_PX = 640
+private const val ALBUM_BLUR_DECODE_PX = 128
+private const val PORTRAIT_BLUR_DECODE_PX = 96
+
+private val CoverDecodeTransform: (com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable>) -> com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> = {
+    it.dontAnimate()
+        .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.AUTOMATIC)
+        .override(COVER_DECODE_PX)
+}
+private val AlbumBlurTransform: (com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable>) -> com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> = {
+    it.dontAnimate()
+        .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.AUTOMATIC)
+        .override(ALBUM_BLUR_DECODE_PX)
+        .transform(AlbumBackdropBlurTransformation)
+}
+private val PortraitBlurTransform: (com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable>) -> com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> = {
+    it.dontAnimate()
+        .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.AUTOMATIC)
+        .override(PORTRAIT_BLUR_DECODE_PX)
+        .transform(BackdropBlurTransformation)
+}
+
+/**
+ * Small bounded RAM cache of pre-decoded 640px cover bitmaps so the handoff when a Next/Previous
+ * slide finishes (unmounting the peek slot and landing on the settled card) renders on Frame 0
+ * with zero async Glide bind delay and zero flash of the outgoing cover or placeholder.
+ */
+internal object PlayerCoverBitmapCache {
+    private val bitmaps = android.util.LruCache<String, ImageBitmap>(16)
+    private val inFlight = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+    var version by mutableIntStateOf(0)
+        private set
+
+    fun get(url: String?): ImageBitmap? =
+        url?.takeIf { it.isNotBlank() }?.let { bitmaps.get(it) }
+
+    fun preloadAdjacent(
+        appCtx: android.content.Context,
+        rawUrls: List<String>,
+        scope: CoroutineScope,
+    ) {
+        val ctx = appCtx.applicationContext
+        val targets = rawUrls.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(5)
+            .toList()
+        if (targets.isEmpty()) return
+        val glide = com.bumptech.glide.Glide.with(ctx)
+        for (raw in targets) {
+            val large = app.myspoti.host.android.Covers.large(raw)
+            runCatching {
+                glide.load(large)
+                    .dontAnimate()
+                    .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.AUTOMATIC)
+                    .preload(COVER_DECODE_PX, COVER_DECODE_PX)
+                glide.load(raw)
+                    .dontAnimate()
+                    .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.AUTOMATIC)
+                    .preload(128, 128)
+            }
+            if (get(large) == null) {
+                scope.launch { prewarm(ctx, large) }
+            }
+        }
+    }
+
+    suspend fun prewarm(appCtx: android.content.Context, url: String) {
+        if (url.isBlank() || bitmaps.get(url) != null || !inFlight.add(url)) return
+        val glide = com.bumptech.glide.Glide.with(appCtx)
+        val future = glide.asBitmap()
+            .load(url)
+            .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.AUTOMATIC)
+            .override(COVER_DECODE_PX)
+            .submit()
+        try {
+            val copy = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val bmp = future.get()
+                val cfg = if (bmp.config == android.graphics.Bitmap.Config.RGB_565) {
+                    android.graphics.Bitmap.Config.RGB_565
+                } else {
+                    android.graphics.Bitmap.Config.ARGB_8888
+                }
+                bmp.copy(cfg, false)
+            }
+            if (copy != null) {
+                val imageBitmap = copy.asImageBitmap()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    bitmaps.put(url, imageBitmap)
+                    version++
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                runCatching { glide.clear(future) }
+            }
+            inFlight.remove(url)
+        }
+    }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun CoverArtworkImage(
+    coverUrl: String?,
+    modifier: Modifier = Modifier,
+    crossfade: Boolean = true,
+) {
+    val cleanUrl = coverUrl?.takeIf { it.isNotBlank() }
+    if (crossfade) {
+        Crossfade(
+            targetState = cleanUrl,
+            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            label = "coverArtworkCrossfade",
+        ) { url ->
+            CoverArtworkSlot(coverUrl = url, modifier = modifier)
+        }
+    } else {
+        CoverArtworkSlot(coverUrl = cleanUrl, modifier = modifier)
+    }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun CoverArtworkSlot(
+    coverUrl: String?,
+    modifier: Modifier = Modifier,
+) {
+    val cleanUrl = coverUrl?.takeIf { it.isNotBlank() }
+    val cacheVersion = PlayerCoverBitmapCache.version
+    val cached = remember(cleanUrl, cacheVersion) { PlayerCoverBitmapCache.get(cleanUrl) }
+    val appCtx = LocalContext.current.applicationContext
+    LaunchedEffect(cleanUrl) {
+        if (cleanUrl != null && PlayerCoverBitmapCache.get(cleanUrl) == null) {
+            PlayerCoverBitmapCache.prewarm(appCtx, cleanUrl)
+        }
+    }
+    if (cached != null) {
+        Image(
+            bitmap = cached,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+        )
+    } else {
+        // Key by URL so a newly appearing track never displays the previous track's retained drawable.
+        androidx.compose.runtime.key(cleanUrl) {
+            GlideImage(
+                model = cleanUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                loading = placeholder(R.drawable.placeholder),
+                failure = placeholder(R.drawable.placeholder),
+                modifier = modifier,
+                requestBuilderTransform = CoverDecodeTransform,
+            )
+        }
+    }
+}
 private val ART_TITLE_GAP = 24.dp
 private val ART_BOX_TOP_PAD = 8.dp
 private val DISMISS_STRIP_HEIGHT = 44.dp
@@ -306,30 +470,33 @@ private val TRACK_SWIPE_FLING_MIN_DRAG = 36.dp
 
 private class CoverSwipeController(private val scope: CoroutineScope) {
     val offsetX = Animatable(0f)
-    val enterAlpha = Animatable(1f)
     val creditsOffsetX = Animatable(0f)
     val creditsAlpha = Animatable(1f)
     var outgoingCoverUrl by mutableStateOf<String?>(null)
     var incomingCoverUrl by mutableStateOf<String?>(null)
     var overrideCoverUrl by mutableStateOf<String?>(null)
+    var suppressNextCrossfade by mutableStateOf(false)
     var spanPx: Float = 0f
     private var latestActualCoverUrl: String = ""
-    private var lockedOutCovers: Set<String> = emptySet()
     private var lastRewindAtMs: Long = 0L
     private var settleJob: Job? = null
 
+    fun resolveShownCoverUrl(actualCoverUrl: String): String {
+        outgoingCoverUrl?.let { return it }
+        overrideCoverUrl?.let { return it }
+        return actualCoverUrl
+    }
+
     fun onActualCoverChanged(actualUrl: String) {
+        if (actualUrl == latestActualCoverUrl && overrideCoverUrl == null) {
+            return
+        }
         latestActualCoverUrl = actualUrl
         if (actualUrl.isBlank()) return
-        if (outgoingCoverUrl != null && incomingCoverUrl.isNullOrBlank() && actualUrl != outgoingCoverUrl && actualUrl !in lockedOutCovers) {
+        if (outgoingCoverUrl != null && incomingCoverUrl.isNullOrBlank() && actualUrl != outgoingCoverUrl) {
             incomingCoverUrl = actualUrl
         }
-        if (lockedOutCovers.isNotEmpty() && actualUrl !in lockedOutCovers) {
-            lockedOutCovers = emptySet()
-            if (outgoingCoverUrl == null) {
-                overrideCoverUrl = null
-            }
-        } else if (overrideCoverUrl != null && actualUrl == overrideCoverUrl) {
+        if (overrideCoverUrl != null && actualUrl != outgoingCoverUrl) {
             overrideCoverUrl = null
         }
     }
@@ -338,6 +505,8 @@ private class CoverSwipeController(private val scope: CoroutineScope) {
         settleJob?.cancel()
         outgoingCoverUrl = null
         incomingCoverUrl = null
+        overrideCoverUrl = null
+        suppressNextCrossfade = true
         val limit = currentSpanPx.coerceAtLeast(1f)
         spanPx = limit
         val free = limit * 0.55f
@@ -349,7 +518,6 @@ private class CoverSwipeController(private val scope: CoroutineScope) {
         }
         val frac = (abs(damped) / limit).coerceIn(0f, 1f)
         scope.launch {
-            enterAlpha.snapTo(1f)
             offsetX.snapTo(damped)
             creditsOffsetX.snapTo(damped * 0.14f)
             creditsAlpha.snapTo(1f - 0.35f * frac)
@@ -360,8 +528,8 @@ private class CoverSwipeController(private val scope: CoroutineScope) {
         settleJob?.cancel()
         outgoingCoverUrl = null
         incomingCoverUrl = null
+        overrideCoverUrl = null
         settleJob = scope.launch {
-            enterAlpha.snapTo(1f)
             launch {
                 creditsAlpha.animateTo(1f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
             }
@@ -372,6 +540,7 @@ private class CoverSwipeController(private val scope: CoroutineScope) {
                 0f,
                 spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
             )
+            suppressNextCrossfade = false
         }
     }
 
@@ -390,9 +559,10 @@ private class CoverSwipeController(private val scope: CoroutineScope) {
             settleJob?.cancel()
             outgoingCoverUrl = null
             incomingCoverUrl = null
+            overrideCoverUrl = null
+            suppressNextCrossfade = false
             trigger()
             settleJob = scope.launch {
-                enterAlpha.snapTo(1f)
                 launch {
                     creditsOffsetX.snapTo(0f)
                     creditsOffsetX.animateTo(effectiveSpan * 0.04f, tween(85, easing = FastOutSlowInEasing))
@@ -431,19 +601,17 @@ private class CoverSwipeController(private val scope: CoroutineScope) {
         settleJob?.cancel()
         val effectiveSpan = currentSpanPx.coerceAtLeast(1f)
         spanPx = effectiveSpan
-        val cleanNeighbor = neighborCover?.takeIf { it.isNotBlank() && it != currentCover }
-        if (currentCover.isNotBlank()) {
-            lockedOutCovers = lockedOutCovers + currentCover
-        }
+        val targetCover = neighborCover?.takeIf { it.isNotBlank() && it != currentCover }
         outgoingCoverUrl = currentCover
-        incomingCoverUrl = cleanNeighbor
+        incomingCoverUrl = targetCover
+        overrideCoverUrl = null
+        suppressNextCrossfade = true
         val targetX = direction * effectiveSpan
-        val slideMs = if (fromButton) 265 else 200
+        val slideMs = if (fromButton) 220 else 190
         trigger()
         settleJob = scope.launch {
             if (fromButton) {
                 offsetX.snapTo(0f)
-                enterAlpha.snapTo(1f)
             }
             launch {
                 creditsAlpha.animateTo(0.18f, tween(durationMillis = slideMs / 2, easing = FastOutSlowInEasing))
@@ -461,39 +629,25 @@ private class CoverSwipeController(private val scope: CoroutineScope) {
                 tween(durationMillis = slideMs, easing = FastOutSlowInEasing),
             )
             val landedCover = incomingCoverUrl
+                ?: latestActualCoverUrl.takeIf { it.isNotBlank() && it != currentCover }
             outgoingCoverUrl = null
             incomingCoverUrl = null
-            val actualReady = latestActualCoverUrl.isNotBlank() && latestActualCoverUrl !in lockedOutCovers
-            if (actualReady) {
-                lockedOutCovers = emptySet()
+            val actualUpdated = latestActualCoverUrl.isNotBlank() && latestActualCoverUrl != currentCover
+            if (actualUpdated) {
                 overrideCoverUrl = null
-                offsetX.snapTo(0f)
-                enterAlpha.snapTo(1f)
             } else if (!landedCover.isNullOrBlank()) {
                 overrideCoverUrl = landedCover
-                offsetX.snapTo(0f)
-                enterAlpha.snapTo(1f)
-                delay(1_400)
-                overrideCoverUrl = null
-                lockedOutCovers = emptySet()
-            } else {
-                enterAlpha.snapTo(0f)
-                offsetX.snapTo(-direction * effectiveSpan * 0.50f)
-                var waited = 0
-                while (lockedOutCovers.isNotEmpty() && waited < 260) {
-                    delay(20)
-                    waited += 20
-                }
-                lockedOutCovers = emptySet()
-                overrideCoverUrl = null
-                launch {
-                    enterAlpha.animateTo(1f, tween(durationMillis = 210, easing = FastOutSlowInEasing))
-                }
-                offsetX.animateTo(
-                    0f,
-                    spring(dampingRatio = 0.82f, stiffness = 460f),
-                )
             }
+            offsetX.snapTo(0f)
+            if (overrideCoverUrl != null) {
+                val held = overrideCoverUrl
+                delay(1_100)
+                if (overrideCoverUrl == held) {
+                    overrideCoverUrl = null
+                }
+            }
+            delay(16)
+            suppressNextCrossfade = false
         }
     }
 }
@@ -502,23 +656,32 @@ private class CoverSwipeController(private val scope: CoroutineScope) {
 private fun rememberCoverSwipeController(actualCoverUrl: String): CoverSwipeController {
     val scope = rememberCoroutineScope()
     val controller = remember(scope) { CoverSwipeController(scope) }
-    LaunchedEffect(actualCoverUrl) {
+    androidx.compose.runtime.SideEffect {
         controller.onActualCoverChanged(actualCoverUrl)
     }
     return controller
 }
 
 @Composable
-private fun rememberNeighborCovers(): Pair<String?, String?> {
+private fun rememberNeighborCovers(adPlaying: Boolean): Triple<String?, String?, String?> {
+    if (adPlaying) return Triple(null, null, null)
     val np by com.music.spotui.di.SongPlayer.nowPlaying
     val queue by com.music.spotui.di.SongPlayer.engineQueue
+    val upcoming = queue.queued + queue.nextUp
     val prevRaw = np.prev?.coverUri?.takeIf { it.isNotBlank() }
-    val nextRaw = (queue.queued.firstOrNull()?.song?.coverUri?.takeIf { it.isNotBlank() }
-        ?: queue.nextUp.firstOrNull()?.song?.coverUri?.takeIf { it.isNotBlank() }
+    val nextRaw = (upcoming.firstOrNull()?.song?.coverUri?.takeIf { it.isNotBlank() }
         ?: np.next?.coverUri?.takeIf { it.isNotBlank() })
+    val next2Raw = upcoming.getOrNull(1)?.song?.coverUri?.takeIf { it.isNotBlank() }
     val prev = prevRaw?.let(app.myspoti.host.android.Covers::large)
     val next = nextRaw?.let(app.myspoti.host.android.Covers::large)
-    return prev to next
+    val next2 = next2Raw?.let(app.myspoti.host.android.Covers::large)
+    val appCtx = LocalContext.current.applicationContext
+    LaunchedEffect(prev, next, next2) {
+        for (url in listOfNotNull(prev, next, next2).distinct()) {
+            launch { PlayerCoverBitmapCache.prewarm(appCtx, url) }
+        }
+    }
+    return Triple(prev, next, next2)
 }
 
 @Composable
@@ -580,6 +743,9 @@ private fun Modifier.swipeToChangeTrack(
                 dragged <= -threshold || (vx <= -flingVel && dragged <= -flingMinDrag) -> -1
                 dragged >= threshold || (vx >= flingVel && dragged >= flingMinDrag) -> 1
                 else -> 0
+            }
+            if (commitDir != 0 && armedDir != commitDir) {
+                com.music.spotui.di.Haptics.tick()
             }
             when (commitDir) {
                 -1 -> swipe.commit(-1, spanPx, curCover, nextCover) { current.next() }
@@ -654,8 +820,8 @@ fun ImmersivePlayer(
     val fallbackSpanPx = with(density) { 340.dp.toPx() }
     val gapPx = with(density) { TRACK_SWIPE_CARD_GAP.toPx() }
     val coverSwipe = rememberCoverSwipeController(state.coverUrl)
-    val (prevCoverUrl, nextCoverUrl) = rememberNeighborCovers()
-    val shownCoverUrl = coverSwipe.outgoingCoverUrl ?: coverSwipe.overrideCoverUrl ?: state.coverUrl
+    val (prevCoverUrl, nextCoverUrl, next2CoverUrl) = rememberNeighborCovers(state.adPlaying)
+    val shownCoverUrl = coverSwipe.resolveShownCoverUrl(state.coverUrl)
     val swipeSign by remember(coverSwipe) {
         derivedStateOf {
             when {
@@ -708,13 +874,12 @@ fun ImmersivePlayer(
         mutableStateOf(canvasUrl != null && com.music.spotui.ui.components.CanvasPlayer.isReady(canvasUrl))
     }
     val musicVideoEnabled = com.music.spotui.data.preferences.MusicVideoPref.on
-    val videoQueueEnabled = com.music.spotui.data.preferences.VideoQueuePref.enabled
     val musicVideoActive = com.music.spotui.video.ReveraMusicVideoController.active.value
     val musicVideoFullscreen = com.music.spotui.video.ReveraMusicVideoController.fullscreen.value
-    LaunchedEffect(musicVideoEnabled, videoQueueEnabled, state.trackId, state.title, state.artist, state.isEpisode, state.adPlaying) {
+    LaunchedEffect(musicVideoEnabled, state.trackId, state.title, state.artist, state.isEpisode, state.adPlaying) {
         if (!musicVideoEnabled) {
             com.music.spotui.video.ReveraMusicVideoController.clearForDisabledSetting()
-        } else if (!videoQueueEnabled) {
+        } else {
             val uri = com.music.spotui.di.SongPlayer.nowPlaying.value.uri.ifBlank { state.trackId }
             com.music.spotui.video.ReveraMusicVideoController.resolveForTrack(
                 trackUri = uri,
@@ -725,10 +890,9 @@ fun ImmersivePlayer(
             )
         }
     }
-    LaunchedEffect(panel, PlayerSheet.open.value, videoQueueEnabled) {
+    LaunchedEffect(panel, PlayerSheet.open.value) {
         if ((!PlayerSheet.open.value || (panel != Panel.NONE && panel != Panel.LYRICS)) &&
             com.music.spotui.video.ReveraMusicVideoController.active.value &&
-            !videoQueueEnabled &&
             com.music.spotui.video.ReveraMusicVideoController.activeQueueTrack.value == null
         ) {
             com.music.spotui.video.ReveraMusicVideoController.switchToAudio(resumePlayback = true)
@@ -749,12 +913,12 @@ fun ImmersivePlayer(
     }
 
     // Back exits fullscreen video -> fullscreen lyrics -> open panel (lyrics/queue) -> Mode A video -> closes player sheet.
-    BackHandler(enabled = musicVideoFullscreen || lyricsFullscreen || panel != Panel.NONE || (musicVideoActive && !videoQueueEnabled)) {
+    BackHandler(enabled = musicVideoFullscreen || lyricsFullscreen || panel != Panel.NONE || musicVideoActive) {
         when {
             musicVideoFullscreen -> com.music.spotui.video.ReveraMusicVideoController.setFullscreen(false)
             lyricsFullscreen -> lyricsFullscreen = false
             panel != Panel.NONE -> panel = Panel.NONE
-            musicVideoActive && !videoQueueEnabled -> com.music.spotui.video.ReveraMusicVideoController.switchToAudio(resumePlayback = true)
+            musicVideoActive -> com.music.spotui.video.ReveraMusicVideoController.switchToAudio(resumePlayback = true)
         }
     }
 
@@ -780,6 +944,36 @@ fun ImmersivePlayer(
         )
         val heroMode = coverSize > 0f
         val albumBlurBackdrop = landscape || !heroMode
+        LaunchedEffect(shownCoverUrl, prevCoverUrl, nextCoverUrl, next2CoverUrl, albumBlurBackdrop) {
+            val appCtx = context.applicationContext
+            val glide = com.bumptech.glide.Glide.with(appCtx)
+            for (url in listOfNotNull(shownCoverUrl.takeIf { it.isNotBlank() }, nextCoverUrl, prevCoverUrl, next2CoverUrl).distinct()) {
+                if (url.isNotBlank()) {
+                    launch { PlayerCoverBitmapCache.prewarm(appCtx, url) }
+                    runCatching {
+                        glide.load(url)
+                            .dontAnimate()
+                            .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.AUTOMATIC)
+                            .preload(COVER_DECODE_PX, COVER_DECODE_PX)
+                        if (albumBlurBackdrop) {
+                            glide.load(url)
+                                .dontAnimate()
+                                .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.AUTOMATIC)
+                                .transform(AlbumBackdropBlurTransformation)
+                                .preload(ALBUM_BLUR_DECODE_PX, ALBUM_BLUR_DECODE_PX)
+                        } else {
+                            glide.load(url)
+                                .dontAnimate()
+                                .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.AUTOMATIC)
+                                .transform(BackdropBlurTransformation)
+                                .preload(PORTRAIT_BLUR_DECODE_PX, PORTRAIT_BLUR_DECODE_PX)
+                        }
+                    }
+                    com.music.spotui.ui.look.prewarmArtworkColors(context, url)
+                    com.music.spotui.di.Palette.prewarm(context, url)
+                }
+            }
+        }
         val isAppleCanvas = canvasUrl != null && !landscape && com.music.spotui.ui.components.isAppleMotion(canvasUrl)
         val isSpotifyCanvas = canvasUrl != null && !landscape && !isAppleCanvas
         val spotifyCanvasActive = canvasOn && isSpotifyCanvas
@@ -817,12 +1011,13 @@ fun ImmersivePlayer(
         val canvasHaze = remember { HazeState() }
         val dismissProgress = com.music.spotui.ui.navigation.LocalPlayerDismissProgress.current
 
+        val backdropCoverUrl = coverSwipe.incomingCoverUrl ?: shownCoverUrl.ifBlank { state.coverUrl }
         ImmersivePlayerBackdropAndCanvas(
             palette = palette,
             outgoingPalette = outgoingPalette,
             blend = blend,
             trackKey = state.coverUrl,
-            shownCoverUrl = shownCoverUrl,
+            shownCoverUrl = backdropCoverUrl,
             landscape = landscape,
             albumBlurBackdrop = albumBlurBackdrop,
             canvasUrl = canvasUrl,
@@ -1028,17 +1223,35 @@ private fun ImmersivePlayerBackdropAndCanvas(
             coverUrl = shownCoverUrl,
             portrait = !landscape,
             albumBlurBackdrop = albumBlurBackdrop,
-            active = PlayerSheet.open.value,
+            active = PlayerSheet.open.value && !spotifyCanvasActive,
         )
     }
     if (canvasUrl != null) {
+        // Draw-phase frosted deck reveal avoids mounting/destroying HazeEffectNode mid-animation
+        // and completely suspends live video haze capture while the deck is collapsed.
+        val targetDeckOpen = spotifyCanvasActive && canvasControlsOpen
+        val canvasDeckReveal = remember { Animatable(if (targetDeckOpen) 1f else 0f) }
+        LaunchedEffect(targetDeckOpen, reduceMotion) {
+            val target = if (targetDeckOpen) 1f else 0f
+            if (reduceMotion) {
+                canvasDeckReveal.snapTo(target)
+            } else {
+                canvasDeckReveal.animateTo(
+                    targetValue = target,
+                    animationSpec = tween(SPOTIFY_CANVAS_CONTROLS_MS, easing = FastOutSlowInEasing),
+                )
+            }
+        }
+        val showCanvasDeck by remember(isSpotifyCanvas, canvasDeckReveal) {
+            derivedStateOf { isSpotifyCanvas && canvasDeckReveal.value > 0.002f }
+        }
         Box(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
                     alpha = (1f - dismissProgress() * 1.55f).coerceIn(0f, 1f)
                 }
-                .then(if (isSpotifyCanvas) Modifier.hazeSource(canvasHaze) else Modifier),
+                .then(if (showCanvasDeck) Modifier.hazeSource(canvasHaze) else Modifier),
         ) {
             com.music.spotui.ui.screens.CanvasVideo(
                 url = canvasUrl,
@@ -1056,26 +1269,21 @@ private fun ImmersivePlayerBackdropAndCanvas(
         if (isSpotifyCanvas) {
             // Apple Music full-screen art blur + BitChord frosted glass deck on Spotify Canvas.
             // Progressive vertical feather from transparent top into live Haze blur + soft cover blur
-            // behind the lower credits & controls, sliding/fading cleanly when collapsed.
-            Box(Modifier.fillMaxSize()) {
-                AnimatedVisibility(
-                    visible = spotifyCanvasActive && canvasControlsOpen,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .fillMaxHeight(0.58f)
-                        .graphicsLayer {
-                            alpha = (1f - dismissProgress() * 1.9f).coerceIn(0f, 1f)
-                        },
-                    enter = fadeIn(tween(if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS, easing = FastOutSlowInEasing)) +
-                        slideInVertically(tween(if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS, easing = FastOutSlowInEasing)) { it / 4 },
-                    exit = fadeOut(tween(if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS, easing = FastOutSlowInEasing)) +
-                        slideOutVertically(tween(if (reduceMotion) 0 else SPOTIFY_CANVAS_CONTROLS_MS, easing = FastOutSlowInEasing)) { it / 4 },
-                ) {
+            // behind the lower credits & controls, animated purely in draw phase at 120Hz.
+            if (showCanvasDeck) {
+                Box(Modifier.fillMaxSize()) {
                     SpotifyCanvasBlurDeck(
                         hazeState = canvasHaze,
                         coverUrl = shownCoverUrl,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .fillMaxHeight(0.58f)
+                            .graphicsLayer {
+                                val r = canvasDeckReveal.value
+                                alpha = r * (1f - dismissProgress() * 1.9f).coerceIn(0f, 1f)
+                                translationY = size.height * 0.22f * (1f - r)
+                            },
                     )
                 }
             }
@@ -1601,7 +1809,8 @@ private fun ImmersivePortraitCoverBox(
                         alpha = (1f - d * 1.3f).coerceIn(0f, 1f)
                     }
                     shape = RoundedCornerShape(restCorner)
-                    clip = true
+                    // Keep standard card swipes unclipped so the outgoing and peeking cards show their rounded gutter cleanly.
+                    clip = heroMode || p >= 0.01f || d >= 0.01f
                 }
                 compositingStrategy = if (heroMode && p < 0.995f && d < 0.98f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
             }
@@ -1624,7 +1833,7 @@ private fun ImmersivePortraitCoverBox(
             }
             .dragToClose()
             .swipeToChangeTrack(
-                enabled = panel == Panel.NONE,
+                enabled = panel == Panel.NONE && !state.adPlaying,
                 actions = actions,
                 swipe = coverSwipe,
                 currentCoverUrl = shownCoverUrl,
@@ -1667,14 +1876,10 @@ private fun ImmersivePortraitCoverBox(
                     }
                     .background(Color.Black.copy(alpha = 0.18f)),
             ) {
-                GlideImage(
-                    model = peekUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    loading = placeholder(R.drawable.placeholder),
-                    failure = placeholder(R.drawable.placeholder),
+                CoverArtworkImage(
+                    coverUrl = peekUrl,
                     modifier = Modifier.fillMaxSize(),
-                    requestBuilderTransform = { it.override(COVER_DECODE_PX) },
+                    crossfade = false,
                 )
             }
         }
@@ -1716,12 +1921,11 @@ private fun ImmersivePortraitCoverBox(
                             (1f - 0.06f * dragFrac)
                     }
                     translationX = dx * (1f - d)
-                    rotationZ = if (heroMode) 0f else (dx / span) * 4.5f * (1f - p) * (1f - d)
                     scaleX = scale
                     scaleY = scale
                     // Materialize cover cleanly when dismissing from a full-screen Canvas video.
                     val canvasMask = opened * (1f - d * 2.5f).coerceIn(0f, 1f)
-                    alpha = (1f - canvasMask) * (1f - 0.18f * dragFrac) * coverSwipe.enterAlpha.value
+                    alpha = (1f - canvasMask) * (1f - 0.14f * dragFrac)
                     if (!heroMode) {
                         val elev = if (squareMotionStyle) 16.dp else 10.dp
                         shadowElevation = elev.toPx() * (1f - p) * (1f - opened) * (1f - d)
@@ -1731,16 +1935,12 @@ private fun ImmersivePortraitCoverBox(
                 }
                 .background(Color.Black.copy(alpha = 0.18f)),
         ) {
-            GlideImage(
-                model = shownCoverUrl.takeIf { it.isNotBlank() },
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                loading = placeholder(R.drawable.placeholder),
-                failure = placeholder(R.drawable.placeholder),
+            CoverArtworkImage(
+                coverUrl = shownCoverUrl,
                 modifier = Modifier.fillMaxSize().artworkLoop(
                     PlayerSheet.open.value && state.playing && !state.buffering && !state.adPlaying && !canvasOn && squareMotionUrl == null && panel == Panel.NONE,
                 ),
-                requestBuilderTransform = { it.override(COVER_DECODE_PX) },
+                crossfade = !coverSwipe.suppressNextCrossfade,
             )
             if (squareMotionUrl != null && !canvasOn && coverSwipe.overrideCoverUrl == null && coverSwipe.outgoingCoverUrl == null) {
                 com.music.spotui.ui.components.MotionVideo(
@@ -1809,10 +2009,10 @@ private fun SpotifyCanvasBlurDeck(
             Modifier
                 .fillMaxSize()
                 .hazeEffect(hazeState) {
-                    inputScale = HazeInputScale.Fixed(0.22f)
+                    inputScale = HazeInputScale.Fixed(0.20f)
                     backgroundColor = Color.Transparent
                     tints = emptyList()
-                    blurRadius = 44.dp
+                    blurRadius = 32.dp
                     noiseFactor = 0f
                 },
         )
@@ -1828,7 +2028,7 @@ private fun SpotifyCanvasBlurDeck(
                         scaleY = -1.35f
                         alpha = 0.56f
                     },
-                requestBuilderTransform = { it.override(96).transform(BackdropBlurTransformation) },
+                requestBuilderTransform = PortraitBlurTransform,
             )
         }
         Box(Modifier.fillMaxSize().background(SpotifyCanvasDeckScrim))
@@ -2011,10 +2211,7 @@ private fun PlayerBackdrop(
                             alpha = 0.42f
                         }
                     },
-                requestBuilderTransform = {
-                    if (albumBlurBackdrop) it.override(192).transform(AlbumBackdropBlurTransformation)
-                    else it.override(96).transform(BackdropBlurTransformation)
-                },
+                requestBuilderTransform = if (albumBlurBackdrop) AlbumBlurTransform else PortraitBlurTransform,
             )
         }
     }
@@ -2026,7 +2223,7 @@ private fun PlayerBackdrop(
 }
 
 private object AlbumBackdropBlurTransformation : com.bumptech.glide.load.resource.bitmap.BitmapTransformation() {
-    private val ID_BYTES = "revera.backdrop.album.blur.v1".toByteArray(Charsets.UTF_8)
+    private val ID_BYTES = "revera.backdrop.album.blur.v2".toByteArray(Charsets.UTF_8)
 
     override fun updateDiskCacheKey(messageDigest: java.security.MessageDigest) {
         messageDigest.update(ID_BYTES)
@@ -2046,13 +2243,15 @@ private object AlbumBackdropBlurTransformation : com.bumptech.glide.load.resourc
         val out = pool.get(w, h, android.graphics.Bitmap.Config.ARGB_8888)
         val src = if (toTransform.config == android.graphics.Bitmap.Config.ARGB_8888) toTransform
         else toTransform.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
-        val a = IntArray(w * h)
-        val b = IntArray(w * h)
+        val size = w * h
+        val a = IntArray(size)
+        val b = IntArray(size)
+        val scratch = IntArray(size)
         src.getPixels(a, 0, w, 0, 0, w, h)
         if (src !== toTransform) src.recycle()
-        boxBlurPixels(a, b, w, h, radius = 12)
-        boxBlurPixels(b, a, w, h, radius = 12)
-        boxBlurPixels(a, b, w, h, radius = 12)
+        boxBlurPixels(a, b, scratch, w, h, radius = 10)
+        boxBlurPixels(b, a, scratch, w, h, radius = 10)
+        boxBlurPixels(a, b, scratch, w, h, radius = 10)
         out.setPixels(b, 0, w, 0, 0, w, h)
         return out
     }
@@ -2079,19 +2278,20 @@ private object BackdropBlurTransformation : com.bumptech.glide.load.resource.bit
         val out = pool.get(w, h, android.graphics.Bitmap.Config.ARGB_8888)
         val src = if (toTransform.config == android.graphics.Bitmap.Config.ARGB_8888) toTransform
         else toTransform.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
-        val a = IntArray(w * h)
-        val b = IntArray(w * h)
+        val size = w * h
+        val a = IntArray(size)
+        val b = IntArray(size)
+        val scratch = IntArray(size)
         src.getPixels(a, 0, w, 0, 0, w, h)
         if (src !== toTransform) src.recycle()
-        boxBlurPixels(a, b, w, h, radius = 10)
-        boxBlurPixels(b, a, w, h, radius = 10)
+        boxBlurPixels(a, b, scratch, w, h, radius = 10)
+        boxBlurPixels(b, a, scratch, w, h, radius = 10)
         out.setPixels(a, 0, w, 0, 0, w, h)
         return out
     }
 }
 
-private fun boxBlurPixels(src: IntArray, dst: IntArray, w: Int, h: Int, radius: Int) {
-    val tmp = IntArray(w * h)
+private fun boxBlurPixels(src: IntArray, dst: IntArray, tmp: IntArray, w: Int, h: Int, radius: Int) {
     val div = radius * 2 + 1
     for (y in 0 until h) {
         val row = y * w
@@ -2251,6 +2451,7 @@ private fun PlayerControlsBlock(
     PlayerScrubber(
         state = state,
         onSeek = actions.seekTo,
+        onCycleRepeat = actions.cycleRepeat,
         onSource = onSource,
         onSourceLong = onSourceLong,
     )
@@ -2281,8 +2482,10 @@ private fun PlayerControlsBlock(
         onCycleRepeat = actions.cycleRepeat,
         onOpenDevices = onOpenDevices,
     )
-    // BitChord-style quiet centered output label (custom speaker / headphones name, tappable).
+    // BitChord-style quiet centered output label (active Connect device / speaker / headphones, tappable).
     val outputLabel = com.music.spotui.ui.components.activeDeviceLabel()
+    val isRemoteDevice = state.deviceName != null
+    val outputTint = if (isRemoteDevice) com.music.spotui.ui.theme.AppAccent.copy(alpha = 0.92f) else LocalPlayerTint.current.copy(alpha = 0.56f)
     if (outputLabel.isNotBlank()) {
         Box(
             modifier = Modifier
@@ -2290,18 +2493,31 @@ private fun PlayerControlsBlock(
                 .padding(top = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = outputLabel,
-                color = LocalPlayerTint.current.copy(alpha = 0.56f),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .clickable(onClick = onOpenDevices)
                     .padding(horizontal = 10.dp, vertical = 3.dp),
-            )
+            ) {
+                if (!com.music.spotui.data.preferences.PlayerCapsulePref.shown) {
+                    Icon(
+                        imageVector = com.music.spotui.ui.components.activeDeviceIcon(),
+                        contentDescription = null,
+                        tint = outputTint,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                }
+                Text(
+                    text = outputLabel,
+                    color = outputTint,
+                    fontSize = 12.sp,
+                    fontWeight = if (isRemoteDevice) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
     // Buttons from extensions (player.buttons), under the player's own controls.
@@ -2392,7 +2608,7 @@ private fun LandscapePlayer(
                                     .onSizeChanged { if (it.width > 0) coverSwipe.spanPx = it.width + gapPx }
                                     .dragToClose()
                                     .swipeToChangeTrack(
-                                        enabled = true,
+                                        enabled = !state.adPlaying,
                                         actions = actions,
                                         swipe = coverSwipe,
                                         currentCoverUrl = shownCoverUrl,
@@ -2421,14 +2637,10 @@ private fun LandscapePlayer(
                                             }
                                             .background(Color.Black.copy(alpha = 0.18f)),
                                     ) {
-                                        GlideImage(
-                                            model = peekUrl,
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
-                                            loading = placeholder(R.drawable.placeholder),
-                                            failure = placeholder(R.drawable.placeholder),
+                                        CoverArtworkImage(
+                                            coverUrl = peekUrl,
                                             modifier = Modifier.fillMaxSize(),
-                                            requestBuilderTransform = { it.override(COVER_DECODE_PX) },
+                                            crossfade = false,
                                         )
                                     }
                                 }
@@ -2442,24 +2654,19 @@ private fun LandscapePlayer(
                                             val dragFrac = (abs(dx) / span).coerceIn(0f, 1f)
                                             val s = pauseScale.value * beat * (1f - 0.06f * dragFrac)
                                             translationX = dx
-                                            rotationZ = (dx / span) * 4.5f
                                             scaleX = s
                                             scaleY = s
-                                            alpha = (1f - 0.20f * dragFrac) * coverSwipe.enterAlpha.value
+                                            alpha = 1f - 0.14f * dragFrac
                                             shadowElevation = 10.dp.toPx()
                                             shape = ArtCorner
                                             clip = true
                                         }
                                         .background(Color.Black.copy(alpha = 0.18f)),
                                 ) {
-                                    GlideImage(
-                                        model = shownCoverUrl.takeIf { it.isNotBlank() },
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        loading = placeholder(R.drawable.placeholder),
-                                        failure = placeholder(R.drawable.placeholder),
+                                    CoverArtworkImage(
+                                        coverUrl = shownCoverUrl,
                                         modifier = Modifier.fillMaxSize(),
-                                        requestBuilderTransform = { it.override(COVER_DECODE_PX) },
+                                        crossfade = !coverSwipe.suppressNextCrossfade,
                                     )
                                     val landscapeAlbumName = state.album.ifBlank { state.song?.album.orEmpty() }
                                     val landscapeSquareMotion = com.music.spotui.ui.components.rememberSquareAlbumMotion(

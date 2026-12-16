@@ -93,11 +93,12 @@ import com.music.spotui.data.preferences.toSong
 
 @Composable
 fun SearchScreen(navController: NavController) {
-    val searchViewModel : SearchViewModel = viewModel()
+    val searchViewModel: SearchViewModel = viewModel()
     val results by searchViewModel.results.collectAsState()
-
-    // Results are live search hits (or empty); never gate the search UI on them.
-    val searchResults = (results as? Response.Success)?.data ?: SearchResults()
+    val rankedSnap by searchViewModel.rankedState.collectAsState()
+    val resolved = remember(rankedSnap, results, searchViewModel.query) {
+        searchViewModel.resolveSnapshot(results)
+    }
 
     Surface(
         color = com.music.spotui.ui.theme.PageFill,
@@ -105,8 +106,14 @@ fun SearchScreen(navController: NavController) {
             .fillMaxSize()
             .background(com.music.spotui.ui.theme.PageFill)
     ) {
-        SumUpSearchScreen(navController = navController, searchResults, searchViewModel,
-            loading = results is Response.Loading, failed = results is Response.Error)
+        SumUpSearchScreen(
+            navController = navController,
+            results = resolved.effective,
+            searchViewModel = searchViewModel,
+            loading = results is Response.Loading,
+            failed = results is Response.Error,
+            ranked = resolved.ranked,
+        )
     }
 }
 
@@ -119,6 +126,7 @@ fun SumUpSearchScreen(
     searchViewModel: SearchViewModel,
     loading: Boolean = false,
     failed: Boolean = false,
+    ranked: RankedSearchResults? = null,
 ) {
     val context = LocalContext.current
 
@@ -127,7 +135,11 @@ fun SumUpSearchScreen(
     // typed queries, and only appear once the user taps into the search bar.
     var searchFocused by remember { mutableStateOf(false) }
     var recents by remember {
-        mutableStateOf(com.music.spotui.data.preferences.getRecentItems(context).filter { com.music.spotui.data.api.Features.PODCASTS || it.type != "show" })
+        mutableStateOf(
+            com.music.spotui.data.preferences.getRecentItems(context)
+                .filter { com.music.spotui.data.api.Features.PODCASTS || it.type != "show" }
+                .distinctBy { "${it.type}:${it.key}:${it.name}" },
+        )
     }
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
     // Re-tapping the Search tab while already on it focuses the field (official behaviour)
@@ -163,23 +175,19 @@ fun SumUpSearchScreen(
     val recordRecent: (com.music.spotui.data.preferences.RecentItem) -> Unit = { item ->
         dismissKeyboard()
         com.music.spotui.data.preferences.addRecentItem(context, item)
-        recents = com.music.spotui.data.preferences.getRecentItems(context).filter { com.music.spotui.data.api.Features.PODCASTS || it.type != "show" }
+        recents = com.music.spotui.data.preferences.getRecentItems(context)
+            .filter { com.music.spotui.data.api.Features.PODCASTS || it.type != "show" }
+            .distinctBy { "${it.type}:${it.key}:${it.name}" }
     }
-    // Intent-ranked & personalized list (prioritizing albums when an album is searched).
-    val mixed = remember(results, filter, text) { filterSearchResults(text, results, filter) }
-    // Profiles are searched only when their chip is on (Spotify keeps them out of Top).
-    val profiles by androidx.compose.runtime.produceState(emptyList<app.myspoti.api.MediaCard>(), text, filter) {
-        value = emptyList()
-        if (filter != SearchFilter.Profiles || text.isBlank()) return@produceState
-        kotlinx.coroutines.delay(250)
-        value = runCatching { app.myspoti.host.android.MyspotiRuntime.api.search.users(text.trim(), limit = 30).items }.getOrDefault(emptyList())
-    }
-    val suggestions by androidx.compose.runtime.produceState(emptyList<String>(), text) {
-        value = emptyList()
-        if (text.isBlank()) return@produceState
-        kotlinx.coroutines.delay(300)
-        value = runCatching { app.myspoti.host.android.MyspotiRuntime.api.search.suggestions(text.trim(), 6) }.getOrDefault(emptyList())
-            .filter { !it.equals(text.trim(), ignoreCase = true) }
+    val searchResults = results
+    val resolvedRanked = ranked ?: remember(searchResults, text) { SearchRanker.rank(text, searchResults) }
+    val mixed = remember(resolvedRanked, filter) { filterSearchResults(resolvedRanked, filter) }
+    val uniqueShows = remember(searchResults.shows) { searchResults.shows.distinctBy { it.id.ifBlank { it.name } } }
+    val uniqueEpisodes = remember(searchResults.episodes) { searchResults.episodes.distinctBy { it.url.ifBlank { "${it.id}:${it.title}" } } }
+    val profiles by searchViewModel.profiles.collectAsState()
+    val suggestions by searchViewModel.suggestions.collectAsState()
+    LaunchedEffect(text, filter) {
+        searchViewModel.ensureProfiles(text, filter)
     }
 
     LazyColumn(
@@ -194,16 +202,18 @@ fun SumUpSearchScreen(
             .statusBarsPadding()
 
     ){
-        item{
+        item(key = "top-bar") {
             SearchTopBar()
         }
-        stickyHeader {
-            SearchStickyBar(
-                text,
-                onFocusChange = { searchFocused = it },
-                focusRequester = searchFieldFocus,
-            ) {
-                searchViewModel.search(it)
+        stickyHeader(key = "sticky-bar") {
+            Column(Modifier.fillMaxWidth().background(com.music.spotui.ui.theme.PageFill)) {
+                SearchStickyBar(
+                    text = text,
+                    onFocusChange = { searchFocused = it },
+                    focusRequester = searchFieldFocus,
+                ) {
+                    searchViewModel.search(it)
+                }
             }
         }
 
@@ -211,7 +221,7 @@ fun SumUpSearchScreen(
             if (searchFocused && recents.isNotEmpty()) {
                 // ── Recent searches: the items the user opened (Spotify-style),
                 // shown only once the search bar is focused ──
-                item {
+                item(key = "recents-header") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -239,7 +249,7 @@ fun SumUpSearchScreen(
                         )
                     }
                 }
-                items(recents.size) { i ->
+                items(recents.size, key = { i -> "recent:${recents[i].type}:${recents[i].key}:${recents[i].name}" }) { i ->
                     val item = recents[i]
                     val row: @Composable () -> Unit = { RecentItemRow(
                         item = item,
@@ -257,7 +267,9 @@ fun SumUpSearchScreen(
                         },
                         onRemove = {
                             com.music.spotui.data.preferences.removeRecentItem(context, item)
-                            recents = com.music.spotui.data.preferences.getRecentItems(context).filter { com.music.spotui.data.api.Features.PODCASTS || it.type != "show" }
+                            recents = com.music.spotui.data.preferences.getRecentItems(context)
+                                .filter { com.music.spotui.data.api.Features.PODCASTS || it.type != "show" }
+                                .distinctBy { "${it.type}:${it.key}:${it.name}" }
                         },
                     ) }
                     // A recent song slides into the queue like a result does.
@@ -266,7 +278,7 @@ fun SumUpSearchScreen(
                 }
             } else {
                 // ── Spotify-style "Browse all" category grid ──
-                item {
+                item(key = "browse-all") {
                     // Real Spotify opens a genre *catalogue* (a page of curated
                     // playlists) rather than running a keyword song search.
                     BrowseAllSection { genre, title ->
@@ -277,13 +289,13 @@ fun SumUpSearchScreen(
             }
         } else {
             // Spotify's completions for what is typed: one tap searches it.
-            if (suggestions.isNotEmpty()) item {
+            if (suggestions.isNotEmpty()) item(key = "suggestions-row") {
                 androidx.compose.foundation.lazy.LazyRow(
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(top = 8.dp),
                 ) {
-                    items(suggestions.size) { i ->
+                    items(suggestions.size, key = { i -> "suggest:${suggestions[i].lowercase()}" }) { i ->
                         val q = suggestions[i]
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -298,13 +310,19 @@ fun SumUpSearchScreen(
                     }
                 }
             }
-            item { SearchFilterChips(filter) { searchViewModel.filter = it } }
+            item(key = "filter-chips") { SearchFilterChips(filter) { searchViewModel.filter = it } }
             // Loading, nothing found and a failure each say what they are (never an empty page).
-            if (filter != SearchFilter.Profiles && mixed.isEmpty() && results.shows.isEmpty() && results.episodes.isEmpty() && results.lyricMatches.isEmpty()) item {
+            val hasLyricsForTab = resolvedRanked.lyricHits.isNotEmpty()
+            val noContent = if (filter == SearchFilter.Lyrics) {
+                !hasLyricsForTab
+            } else {
+                mixed.isEmpty() && searchResults.shows.isEmpty() && searchResults.episodes.isEmpty() && !hasLyricsForTab
+            }
+            if (filter != SearchFilter.Profiles && noContent) item(key = "search-status") {
                 SearchStatus(text, loading, failed) { searchViewModel.retry() }
             }
             if (filter == SearchFilter.Profiles) {
-                items(profiles.size) { i ->
+                items(profiles.size, key = { i -> "profile:${profiles[i].uri.ifBlank { profiles[i].title }}" }) { i ->
                     val u = profiles[i]
                     SearchProfileRow(u.title, u.images.firstOrNull()?.url) {
                         dismissKeyboard()
@@ -312,13 +330,20 @@ fun SumUpSearchScreen(
                     }
                 }
             }
-            items(mixed.size) { i ->
+            items(mixed.size, key = { i ->
+                when (val r = mixed[i]) {
+                    is SearchRow.Song -> "mix:song:${r.song.spotifyTrackId.ifBlank { r.song.url.ifBlank { "${r.song.title}|${r.song.singer}" } }}"
+                    is SearchRow.Artist -> "mix:artist:${r.artist.id.ifBlank { r.artist.name }}"
+                    is SearchRow.Album -> "mix:album:${r.album.spotifyId.ifBlank { "${r.album.name}|${r.album.artists}" }}"
+                    is SearchRow.Playlist -> "mix:playlist:${r.playlist.spotifyId.ifBlank { r.playlist.uri.ifBlank { "${r.playlist.name}|${r.playlist.subtitle}" } }}"
+                }
+            }) { i ->
                 when (val row = mixed[i]) {
                     is SearchRow.Song -> com.music.spotui.ui.components.SwipeToQueue(row.song) {
                         SearchSongRow(
                             song = row.song,
                             searchViewModel = searchViewModel,
-                            searchResults = results,
+                            searchResults = searchResults,
                             onPlayed = { recordRecent(row.song.toRecentItem()) },
                             onLongClick = { menuSong = row.song },
                         )
@@ -354,15 +379,21 @@ fun SumUpSearchScreen(
                     }
                 }
             }
-            if ((filter == SearchFilter.Top || filter == SearchFilter.Songs) && results.lyricMatches.isNotEmpty()) {
-                item { SearchSectionHeader("Matched by lyrics") }
-                items(results.lyricMatches.size) { i ->
-                    val hit = results.lyricMatches[i]
+            if ((filter == SearchFilter.Top || filter == SearchFilter.Songs || filter == SearchFilter.Lyrics) && resolvedRanked.lyricHits.isNotEmpty()) {
+                val shownLyrics = if (filter == SearchFilter.Lyrics) resolvedRanked.lyricHits else resolvedRanked.lyricHits.take(3)
+                if (filter != SearchFilter.Lyrics) {
+                    item(key = "lyrics-header") { SearchSectionHeader(stringResource(R.string.search_filter_lyrics)) }
+                }
+                items(shownLyrics.size, key = { i ->
+                    val s = shownLyrics[i].song
+                    "lyric:${s.spotifyTrackId.ifBlank { "${s.title}|${s.singer}" }}"
+                }) { i ->
+                    val hit = shownLyrics[i]
                     SearchSongRow(
                         song = hit.song,
                         searchViewModel = searchViewModel,
-                        searchResults = results,
-                        lyricSnippet = hit.snippet,
+                        searchResults = searchResults,
+                        lyricSnippet = hit.snippet.replace('\n', ' '),
                         onPlayed = { recordRecent(hit.song.toRecentItem()) },
                         onLongClick = { menuSong = hit.song },
                     )
@@ -370,39 +401,41 @@ fun SumUpSearchScreen(
             }
             // ── Podcasts: shows (→ detail) then individual episodes (→ play) ──
             if (com.music.spotui.data.api.Features.PODCASTS && (filter == SearchFilter.Top || filter == SearchFilter.Podcasts)) {
-            if (results.shows.isNotEmpty()) {
-                item { SearchSectionHeader(stringResource(R.string.assisted_curation_search_filter_podcasts)) }
-                items(results.shows.size) { i ->
-                    val show = results.shows[i]
-                    SearchShowRow(show) {
-                        recordRecent(com.music.spotui.data.preferences.RecentItem(
-                            type = "show",
-                            key = show.id,
-                            name = show.name,
-                            singer = show.publisher,
-                            image = show.coverUri,
-                        ))
-                        navController.navigate(showRoute(show.id, show.name))
+                val shows = uniqueShows
+                val episodes = uniqueEpisodes
+                if (shows.isNotEmpty()) {
+                    item(key = "shows-header") { SearchSectionHeader(stringResource(R.string.assisted_curation_search_filter_podcasts)) }
+                    items(shows.size, key = { i -> "show:${shows[i].id.ifBlank { shows[i].name }}" }) { i ->
+                        val show = shows[i]
+                        SearchShowRow(show) {
+                            recordRecent(com.music.spotui.data.preferences.RecentItem(
+                                type = "show",
+                                key = show.id,
+                                name = show.name,
+                                singer = show.publisher,
+                                image = show.coverUri,
+                            ))
+                            navController.navigate(showRoute(show.id, show.name))
+                        }
+                    }
+                }
+                if (episodes.isNotEmpty()) {
+                    item(key = "episodes-header") { SearchSectionHeader(stringResource(R.string.assisted_curation_search_filter_episodes)) }
+                    items(episodes.size, key = { i -> "ep:${episodes[i].url.ifBlank { "${episodes[i].id}:${episodes[i].title}" }}" }) { i ->
+                        val ep = episodes[i]
+                        SearchSongRow(ep, searchViewModel, onPlayed = {
+                            recordRecent(ep.toRecentItem())
+                        }, onLongClick = { menuSong = ep })
                     }
                 }
             }
-            if (results.episodes.isNotEmpty()) {
-                item { SearchSectionHeader(stringResource(R.string.assisted_curation_search_filter_episodes)) }
-                items(results.episodes.size) { i ->
-                    val ep = results.episodes[i]
-                    SearchSongRow(ep, searchViewModel, onPlayed = {
-                        recordRecent(ep.toRecentItem())
-                    }, onLongClick = { menuSong = ep })
-                }
-            }
             // What extensions add for this search (search.provide), under Spotify's results.
-            if (filter != SearchFilter.Profiles) item {
+            if (filter != SearchFilter.Profiles) item(key = "extensions") {
                 com.music.spotui.extensions.ExtensionBlocks(
                     app.myspoti.extensions.Hook.SEARCH, app.myspoti.extensions.Surface.SEARCH,
                     kotlinx.serialization.json.buildJsonObject { put("query", kotlinx.serialization.json.JsonPrimitive(text.trim())) }.toString(),
                     delayMs = 400,
                 )
-            }
             }
         }
 
@@ -434,6 +467,7 @@ private fun SearchStatus(query: String, loading: Boolean, failed: Boolean, onRet
 enum class SearchFilter(@androidx.annotation.StringRes val label: Int) {
     Top(R.string.assisted_curation_search_filter_top),
     Songs(R.string.assisted_curation_search_filter_songs),
+    Lyrics(R.string.search_filter_lyrics),
     Artists(R.string.assisted_curation_search_filter_artists),
     Albums(R.string.assisted_curation_search_filter_albums),
     Playlists(R.string.assisted_curation_search_filter_playlists),
@@ -441,27 +475,29 @@ enum class SearchFilter(@androidx.annotation.StringRes val label: Int) {
     Profiles(R.string.search_filter_profiles),
 }
 
-private fun filterSearchResults(query: String, results: SearchResults, filter: SearchFilter): List<SearchRow> {
-    val ranked = SearchRanker.rank(query, results)
-    return when (filter) {
-        SearchFilter.Top -> mixSearchResults(ranked)
-        SearchFilter.Songs -> ranked.songs.map { SearchRow.Song(it) }
-        SearchFilter.Artists -> ranked.artists.map { SearchRow.Artist(it) }
-        SearchFilter.Albums -> ranked.albums.map { SearchRow.Album(it) }
-        SearchFilter.Playlists -> ranked.playlists.map { SearchRow.Playlist(it) }
-        SearchFilter.Podcasts, SearchFilter.Profiles -> emptyList()
-    }
+private fun filterSearchResults(ranked: RankedSearchResults, filter: SearchFilter): List<SearchRow> = when (filter) {
+    SearchFilter.Top -> mixSearchResults(ranked)
+    SearchFilter.Songs -> ranked.songs.map { SearchRow.Song(it) }
+    SearchFilter.Artists -> ranked.artists.map { SearchRow.Artist(it) }
+    SearchFilter.Albums -> ranked.albums.map { SearchRow.Album(it) }
+    SearchFilter.Playlists -> ranked.playlists.map { SearchRow.Playlist(it) }
+    SearchFilter.Lyrics, SearchFilter.Podcasts, SearchFilter.Profiles -> emptyList()
 }
 
 @Composable
-private fun SearchFilterChips(selected: SearchFilter, onSelect: (SearchFilter) -> Unit) {
+private fun SearchFilterChips(
+    selected: SearchFilter,
+    onSelect: (SearchFilter) -> Unit,
+) {
     androidx.compose.foundation.lazy.LazyRow(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
     ) {
-        val filters = SearchFilter.entries.filter { it != SearchFilter.Podcasts || com.music.spotui.data.api.Features.PODCASTS }
-        items(filters.size) { i ->
+        val filters = SearchFilter.entries.filter {
+            it != SearchFilter.Podcasts || com.music.spotui.data.api.Features.PODCASTS
+        }
+        items(filters.size, key = { i -> filters[i].name }) { i ->
             val f = filters[i]
             val on = f == selected
             Box(
@@ -471,7 +507,14 @@ private fun SearchFilterChips(selected: SearchFilter, onSelect: (SearchFilter) -
                     .pressable(0.96f) { onSelect(if (on && f != SearchFilter.Top) SearchFilter.Top else f) }
                     .padding(horizontal = 14.dp),
             ) {
-                Text(stringResource(f.label), color = if (on) Color.Black else AppText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    stringResource(f.label),
+                    color = if (on) Color.Black else AppText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
     }
@@ -759,14 +802,18 @@ private data class BrowseTile(val key: String, val title: String, val color: Col
 @Composable
 fun BrowseAllSection(onCategoryClick: (genre: String, title: String) -> Unit) {
     val newReleases = stringResource(R.string.browse_new_releases)
-    // Spotify's real categories (the Web Player's "Browse all"), New releases first.
-    val tiles by androidx.compose.runtime.produceState(initialValue = emptyList<BrowseTile>()) {
-        val categories = runCatching { app.myspoti.host.android.MyspotiRuntime.api.home.categories() }.getOrDefault(emptyList())
-        value = listOf(BrowseTile(NEW_RELEASES_GENRE, newReleases, Color(0xFFE8115B), "")) +
+    fun mapTiles(categories: List<app.myspoti.api.Category>): List<BrowseTile> =
+        listOf(BrowseTile(NEW_RELEASES_GENRE, newReleases, Color(0xFFE8115B), "")) +
             categories.filter { com.music.spotui.data.api.Features.PODCASTS || !it.title.contains("odcast", ignoreCase = true) }.map { c ->
                 val color = runCatching { Color(android.graphics.Color.parseColor(c.color ?: "#333333")) }.getOrDefault(tone(0xFF333333))
                 BrowseTile(c.uri, c.title, color, c.images.firstOrNull()?.url.orEmpty())
             }
+    val initial = remember(newReleases) {
+        com.music.spotui.ui.viewmodel.SearchBrowseCache.peek()?.let(::mapTiles) ?: emptyList()
+    }
+    // Spotify's real categories (the Web Player's "Browse all"), New releases first, cached in memory.
+    val tiles by androidx.compose.runtime.produceState(initialValue = initial, key1 = newReleases) {
+        value = mapTiles(com.music.spotui.ui.viewmodel.SearchBrowseCache.get())
     }
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
@@ -929,7 +976,7 @@ fun SearchStickyBar(
                 },
             )
         }
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         // Voice search: the Google app's own "Search with your voice" for music, one tap away.
         Box(
             contentAlignment = Alignment.Center,

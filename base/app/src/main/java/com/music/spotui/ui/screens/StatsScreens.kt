@@ -2,6 +2,8 @@ package com.music.spotui.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -84,14 +86,20 @@ internal val rangeLabels = listOf(
 
 @Composable
 private fun StatsChip(label: String, selected: Boolean, onClick: () -> Unit) =
-    FilterChip(selected = selected, onClick = onClick, label = { Text(label) },
+    FilterChip(selected = selected, onClick = onClick, label = { Text(label, maxLines = 1, softWrap = false) },
         colors = FilterChipDefaults.filterChipColors(selectedContainerColor = AppAccent, selectedLabelColor = Color.Black,
             labelColor = AppText, containerColor = tone(0xFF2A2A2A)))
 
 /** The tab switch at the top of the recap: Spotify's ranking of the account, or this phone's own counter. */
 @Composable
 internal fun StatsTabs(tab: Int, onTab: (Int) -> Unit) {
-    Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         listOf(R.string.stats_tab_spotify, R.string.stats_tab_phone).forEachIndexed { i, label ->
             StatsChip(stringResource(label), i == tab) { onTab(i) }
         }

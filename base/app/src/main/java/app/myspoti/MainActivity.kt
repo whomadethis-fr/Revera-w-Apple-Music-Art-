@@ -407,6 +407,7 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
         // The sign-in is only in memory until the WebView saves it: leaving the app (and being swiped away) must not lose it.
         MyspotiRuntime.host.flushCookies()
+        com.music.spotui.di.SongPlayer.persistPlaybackSnapshot()
         app.myspoti.host.android.MainThreadWatch.stop()
         if (!isChangingConfigurations) {
             com.music.spotui.di.AppForeground.onBackground()

@@ -47,6 +47,8 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
      * causes. The host wakes an idle page for it.
      */
     @Volatile var onPlaybackReport: (() -> Unit)? = null
+    /** Fires when a Spotify Connect cluster snapshot or device-state PUT returns 2xx. */
+    @Volatile var onClusterUpdated: (() -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
 
     /** The guarded fallback channel of a WebView without web message listeners (see [PlayerChannel]). */
@@ -99,7 +101,7 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
      * A phone appearing as "Web Player (Chrome)" on every other device is a phone that stands out;
      * under its own name it looks like what it is. Falls back to the model, then to a neutral name.
      */
-    private val deviceName: String by lazy { PhoneName.of(view.context) }
+    private val deviceName: String get() = PhoneName.of(view.context)
 
     /** `{id, url, method, headers, body}` from the page's wrapped `fetch`. */
     private fun onMessage(json: String) {
@@ -349,10 +351,11 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
         // What Spotify holds for this account's devices (this player's license, whether
         // it may play, another device active): the cluster comes back on joining and
         // on every cluster read, the one the page makes after a refused command.
-        if (it.code in 200..299 && (url.contains("/connect-state/v1/cluster") || (method == "PUT" && url.contains("/connect-state/v1/devices/"))))
+        if (it.code in 200..299 && (url.contains("/connect-state/v1/cluster") || (method == "PUT" && url.contains("/connect-state/v1/devices/")))) {
+            var changed = false
             clusterSummary(text, self, staleOwn)?.let { s ->
                 // The same cluster again (every state PUT and cluster read returns it) is not logged twice.
-                if (s != lastCluster) { lastCluster = s; AppLog.d("cluster: $s") }
+                if (s != lastCluster) { lastCluster = s; changed = true; AppLog.d("cluster: $s") }
                 clusterBrief(text, self, staleOwn)?.let(app.myspoti.spotify.report.Refusal402::cluster)
                 DiagnosticReport.fact("devices", s)
                 // Debug builds: which devices these are, as short hashes (a ghost left by a
@@ -362,6 +365,8 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
                     AppLog.d("cluster devices: " + c.getJSONObject("devices").keys().asSequence().joinToString(" ") { k -> "#${shortHash(k)}" })
                 }
             }
+            if (changed || url.contains("/connect-state/v1/cluster")) onClusterUpdated?.invoke()
+        }
         if (debuggable && registration) AppLog.d("registration answered: ${text.take(500)}")
         if (debuggable && AD_MARK.containsMatchIn(text)) keepAdSample(method, url, body, text)
         val replyText = if (it.code in 200..299 && url.contains("/track-playback/")) {

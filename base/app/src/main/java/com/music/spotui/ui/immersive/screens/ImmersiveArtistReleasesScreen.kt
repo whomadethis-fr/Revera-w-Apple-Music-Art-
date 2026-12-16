@@ -6,6 +6,7 @@
 package com.music.spotui.ui.immersive.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
@@ -98,7 +100,11 @@ fun ImmersiveArtistReleasesScreen(navController: NavController, artistName: Stri
             immersiveLargeTitle(title = releasesTitle, subtitle = data?.name?.ifBlank { artistName } ?: artistName)
             item(key = "chips") {
                 Row(
-                    modifier = Modifier.padding(horizontal = Immersive.Gutter).padding(top = 4.dp, bottom = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = Immersive.Gutter)
+                        .padding(top = 4.dp, bottom = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     ReleaseFilterChip(stringResource(R.string.artist_releases_albums), filter == "albums") {
@@ -264,6 +270,9 @@ private fun ReleaseFilterChip(label: String, selected: Boolean, onClick: () -> U
                 color = if (selected) androidx.compose.ui.graphics.Color.White else Immersive.Text,
                 fontWeight = FontWeight.SemiBold,
             ),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

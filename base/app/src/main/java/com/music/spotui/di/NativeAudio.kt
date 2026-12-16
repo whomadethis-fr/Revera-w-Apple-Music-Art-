@@ -196,7 +196,11 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     fun attach() {
         val spotify = MyspotiRuntime.spotify
         spotify.player.audio = this
-        spotify.devices.ownDeviceId = { deviceId }
+        spotify.devices.ownDeviceId = {
+            com.music.spotui.soloist.SoloistEngine.deviceId
+                ?.takeIf { com.music.spotui.soloist.SoloistEngine.isReady }
+                ?: deviceId
+        }
         spotify.devices.staleOwnDeviceIds = { staleDeviceIds }
         deregisterPreviousDevice()
     }

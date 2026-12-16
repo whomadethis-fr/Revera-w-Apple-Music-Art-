@@ -162,6 +162,7 @@ class SoloistQueueController(
         currentIndex = orderIndex[anchor] ?: 0
         currentUri = orderedUris.getOrNull(currentIndex) ?: anchor
         currentUri?.let { history.add(it) }
+        pushedWindowTailUri = peekWindowLocked().lastOrNull()
         return snapshotLocked()
     }
 
@@ -240,7 +241,46 @@ class SoloistQueueController(
             currentIndex = if (cur != null) orderIndex[cur] ?: 0 else 0
             currentUri = orderedUris.getOrNull(currentIndex) ?: cur
         }
-        pushedWindowTailUri = null
+        pushedWindowTailUri = peekWindowLocked().lastOrNull()
+        return snapshotLocked()
+    }
+
+    /**
+     * Installs or restores an unshuffled [plainOrder] around [currentUri] (e.g., when turning
+     * Shuffle OFF mid-track) while keeping any user-queued tracks at the front of Next Up.
+     */
+    @Synchronized
+    fun syncPlainOrderAroundCurrent(
+        currentUri: String,
+        contextUri: String?,
+        plainOrder: List<String>,
+        userQueuedUris: List<String> = userQueued.toList(),
+    ): Snapshot {
+        val cleanCur = canonicalTrackUri(currentUri) ?: currentUri
+        val dedupPlain = ArrayList<String>(plainOrder.size + 1)
+        val seen = HashSet<String>(plainOrder.size * 2 + 2)
+        for (raw in plainOrder) {
+            val u = canonicalTrackUri(raw) ?: continue
+            if (seen.add(u)) dedupPlain.add(u)
+        }
+        if (cleanCur.startsWith("spotify:") && seen.add(cleanCur)) {
+            dedupPlain.add(0, cleanCur)
+        }
+        plainUris = dedupPlain
+        rebuildPlainMapsLocked()
+        trackSetFp = TrackSetFingerprint.of(dedupPlain)
+        if (!contextUri.isNullOrBlank()) {
+            this.contextUri = contextUri
+            contextAliases.add(contextUri)
+            contextAliases.add(canonicalContextUri(contextUri))
+        }
+        userQueued = ArrayList(userQueuedUris.mapNotNull(::canonicalTrackUri))
+        shuffleEnabled = false
+        orderedUris = ArrayList(dedupPlain)
+        rebuildOrderIndexLocked()
+        currentIndex = orderIndex[cleanCur] ?: 0
+        this.currentUri = orderedUris.getOrNull(currentIndex) ?: cleanCur
+        pushedWindowTailUri = peekWindowLocked().lastOrNull()
         return snapshotLocked()
     }
 
@@ -443,24 +483,26 @@ class SoloistQueueController(
      */
     @Synchronized
     fun currentWindow(maxWindow: Int = WINDOW_DEFAULT_SIZE): List<String> {
-        val cap = maxWindow.coerceAtLeast(1)
-        val out = ArrayList<String>(cap)
-        val cur = currentUri ?: orderedUris.getOrNull(currentIndex)
-        if (cur != null) out.add(cur)
-        for (q in userQueued) {
-            if (out.size >= cap) break
-            out.add(q)
-        }
-        val tailStart = (currentIndex + 1).coerceAtLeast(0)
-        for (i in tailStart until orderedUris.size) {
-            if (out.size >= cap) break
-            out.add(orderedUris[i])
-        }
+        val out = peekWindowLocked(maxWindow)
         pushedWindowTailUri = out.lastOrNull()
         return out
     }
 
-    /** True when the remaining items before [pushedWindowTailUri] fall below [threshold] and more context tracks exist. */
+    @Synchronized
+    fun markWindowPushed(tailUri: String?) {
+        pushedWindowTailUri = tailUri?.let { canonicalTrackUri(it) ?: it }
+    }
+
+    @Synchronized
+    fun contextUpcoming(limit: Int = WINDOW_DEFAULT_SIZE): List<String> {
+        if (orderedUris.isEmpty()) return emptyList()
+        val cap = limit.coerceAtLeast(1)
+        val start = (currentIndex + 1).coerceAtLeast(0)
+        if (start >= orderedUris.size) return emptyList()
+        return orderedUris.subList(start, minOf(orderedUris.size, start + cap)).toList()
+    }
+
+    /** True when the remaining items up to [pushedWindowTailUri] fall below [threshold] and more context tracks exist. */
     @Synchronized
     fun needsWindowExtension(threshold: Int = WINDOW_EXTEND_THRESHOLD): Boolean {
         val tailUri = pushedWindowTailUri ?: return false
@@ -468,7 +510,7 @@ class SoloistQueueController(
         if (totalRemaining <= 0) return false
         val windowUpcoming = upcomingLocked(limit = WINDOW_DEFAULT_SIZE)
         val idxTail = windowUpcoming.indexOf(tailUri)
-        val remainingInWindow = if (idxTail >= 0) idxTail else windowUpcoming.size
+        val remainingInWindow = if (idxTail >= 0) idxTail + 1 else windowUpcoming.size
         return remainingInWindow <= threshold && totalRemaining > remainingInWindow
     }
 
@@ -501,7 +543,27 @@ class SoloistQueueController(
     }
 
     @Synchronized
+    fun hasSession(): Boolean = orderedUris.isNotEmpty() || userQueued.isNotEmpty()
+
+    @Synchronized
     fun snapshot(): Snapshot = snapshotLocked()
+
+    private fun peekWindowLocked(maxWindow: Int = WINDOW_DEFAULT_SIZE): List<String> {
+        val cap = maxWindow.coerceAtLeast(1)
+        val out = ArrayList<String>(cap)
+        val cur = currentUri ?: orderedUris.getOrNull(currentIndex)
+        if (cur != null) out.add(cur)
+        for (q in userQueued) {
+            if (out.size >= cap) break
+            out.add(q)
+        }
+        val tailStart = (currentIndex + 1).coerceAtLeast(0)
+        for (i in tailStart until orderedUris.size) {
+            if (out.size >= cap) break
+            out.add(orderedUris[i])
+        }
+        return out
+    }
 
     private fun snapshotLocked(): Snapshot {
         val upcoming = upcomingLocked(limit = WINDOW_DEFAULT_SIZE)
@@ -513,7 +575,7 @@ class SoloistQueueController(
             userQueuedUris = userQueued.toList(),
             shuffleEnabled = shuffleEnabled,
             upcomingUris = upcoming,
-            windowUris = currentWindow(),
+            windowUris = peekWindowLocked(),
         )
     }
 

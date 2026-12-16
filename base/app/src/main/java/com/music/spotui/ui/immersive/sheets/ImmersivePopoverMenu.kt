@@ -85,6 +85,11 @@ import kotlinx.coroutines.launch
 
 private val PopoverShape = RoundedCornerShape(26.dp)
 private val PopoverWidth = 256.dp
+private val PopoverWashDecodeTransform: (com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable>) -> com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> = {
+    it.dontAnimate()
+        .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.AUTOMATIC)
+        .override(96)
+}
 
 /** True inside an [ImmersivePopoverMenu]: the menu rows shared with the bottom sheets draw as popover rows. */
 val LocalInPopover = staticCompositionLocalOf { false }
@@ -118,7 +123,6 @@ fun ImmersivePopoverMenu(
     val canBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val overPlayer = com.music.spotui.ui.navigation.PlayerSheet.open.value
     val lightSurface = Immersive.isLight && coverUrl.isNullOrBlank() && !overPlayer
-    val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.82f).dp
     val progress = remember { Animatable(if (reduceMotion) 1f else 0f) }
     val scope = rememberCoroutineScope()
     var dismissing by remember { mutableStateOf(false) }
@@ -216,7 +220,7 @@ fun ImmersivePopoverMenu(
                 Box(
                     modifier = Modifier
                         .width(PopoverWidth)
-                        .heightIn(max = maxHeight)
+                        .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.78f).dp)
                         .graphicsLayer {
                             val p = progress.value.coerceIn(0f, 1f)
                             val smooth = p * p * (3f - 2f * p)
@@ -239,6 +243,21 @@ fun ImmersivePopoverMenu(
                         ),
                 ) {
                     // Soft blurred static artwork wash (dark) or clean Apple frosted glaze (light).
+                    val popoverScrim = remember(lightSurface, liquidActive) {
+                        if (lightSurface) {
+                            Brush.verticalGradient(
+                                0f to Color.White.copy(alpha = if (liquidActive) 0.42f else 0.72f),
+                                0.5f to Color(0xFFF6F6FA).copy(alpha = if (liquidActive) 0.52f else 0.82f),
+                                1f to Color(0xFFEEEEF4).copy(alpha = if (liquidActive) 0.60f else 0.90f),
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                0f to Color(0xFF1C1C22).copy(alpha = if (liquidActive) 0.34f else 0.50f),
+                                0.5f to Color(0xFF16161B).copy(alpha = if (liquidActive) 0.46f else 0.66f),
+                                1f to Color(0xFF121216).copy(alpha = if (liquidActive) 0.58f else 0.78f),
+                            )
+                        }
+                    }
                     Box(Modifier.matchParentSize()) {
                         if (!lightSurface && canBlur && !coverUrl.isNullOrBlank()) {
                             GlideImage(
@@ -252,28 +271,11 @@ fun ImmersivePopoverMenu(
                                         scaleY = 1.35f
                                         alpha = if (liquidActive) 0.28f else 0.44f
                                     }
-                                    .blur(48.dp, BlurredEdgeTreatment.Rectangle),
+                                    .blur(24.dp, BlurredEdgeTreatment.Rectangle),
+                                requestBuilderTransform = PopoverWashDecodeTransform,
                             )
                         }
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .background(
-                                    if (lightSurface) {
-                                        Brush.verticalGradient(
-                                            0f to Color.White.copy(alpha = if (liquidActive) 0.42f else 0.72f),
-                                            0.5f to Color(0xFFF6F6FA).copy(alpha = if (liquidActive) 0.52f else 0.82f),
-                                            1f to Color(0xFFEEEEF4).copy(alpha = if (liquidActive) 0.60f else 0.90f),
-                                        )
-                                    } else {
-                                        Brush.verticalGradient(
-                                            0f to Color(0xFF1C1C22).copy(alpha = if (liquidActive) 0.34f else 0.50f),
-                                            0.5f to Color(0xFF16161B).copy(alpha = if (liquidActive) 0.46f else 0.66f),
-                                            1f to Color(0xFF121216).copy(alpha = if (liquidActive) 0.58f else 0.78f),
-                                        )
-                                    },
-                                ),
-                        )
+                        Box(Modifier.fillMaxSize().background(popoverScrim))
                     }
 
                     // Menu rows with crisp glass rim.
@@ -285,8 +287,8 @@ fun ImmersivePopoverMenu(
                                 if (lightSurface) Color.Black.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.14f),
                                 PopoverShape,
                             )
-                            .verticalScroll(rememberScrollState())
-                            .padding(vertical = 8.dp),
+                            .padding(vertical = 8.dp)
+                            .verticalScroll(rememberScrollState()),
                         content = content,
                     )
                 }

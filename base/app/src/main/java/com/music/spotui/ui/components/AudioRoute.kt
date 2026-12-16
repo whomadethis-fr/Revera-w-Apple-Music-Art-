@@ -32,7 +32,11 @@ data class AudioRoute(val kind: Kind, val name: String) {
         fun current(context: Context): AudioRoute = runCatching {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            fun nameOf(device: AudioDeviceInfo) = runCatching { device.productName?.toString().orEmpty() }.getOrDefault("")
+            fun nameOf(device: AudioDeviceInfo): String {
+                val raw = runCatching { device.productName?.toString().orEmpty().trim() }.getOrDefault("")
+                val lower = raw.lowercase()
+                return if (raw.isEmpty() || lower == "..." || lower == "unknown" || lower.contains("searching")) "" else raw
+            }
             val inCarMode = isCarMode(context)
 
             outs.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY }

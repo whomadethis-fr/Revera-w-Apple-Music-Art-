@@ -195,8 +195,13 @@ fun SettingsScreen(navController: NavController) {
             }
             if (tab == 0) {
             Section(R.string.settings_section_playback)
+            val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsStateWithLifecycle()
+            var nativeAudio by remember { mutableStateOf(com.music.spotui.di.NativeAudio.enabled) }
+            val soloistSelected = com.music.spotui.soloist.SoloistEngine.FEATURE_ENABLED &&
+                !com.music.spotui.di.YtmRuntime.chosen &&
+                (soloistState.enabled || com.music.spotui.soloist.SoloistEngine.isEnabled(ctx)) &&
+                !soloistState.bypassed
             if (com.music.spotui.soloist.SoloistEngine.FEATURE_ENABLED && !com.music.spotui.di.YtmRuntime.chosen) {
-                val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsStateWithLifecycle()
                 val connectName = remember(ctx) { com.music.spotui.soloist.SoloistNames.connectName(ctx) }
                 val soloistBadge = when {
                     !soloistState.bypassed && (soloistState.active || soloistState.playing) -> com.music.spotui.soloist.SoloistEngine.qualityLabel(ctx)
@@ -229,7 +234,7 @@ fun SettingsScreen(navController: NavController) {
             // An extension above Spotify: its settings, and Spotify's quality (kept, still used for what Spotify plays) leaves.
             val ext = remember(registry, session) { com.music.spotui.extensions.Extensions.sectionPlacement(app.myspoti.extensions.SettingSection.PLAYBACK) }
             ext?.let { ExtensionSectionSettings(it) }
-            if (ext?.hidesAppQuality != true) {
+            if (ext?.hidesAppQuality != true && !soloistSelected) {
                 StreamingQualityPicker(title = R.string.quality_streaming_wifi_title)
                 StreamingQualityPicker(cellular = true, title = R.string.quality_streaming_cell_title)
             }
@@ -258,21 +263,28 @@ fun SettingsScreen(navController: NavController) {
                 onChecked = { com.music.spotui.data.preferences.AppShufflePref.set(ctx, it) },
             )
             TransitionsLink(onOpen = { sub = SUB_TRANSITIONS })
-            // The local player's equalizer, speed and silence skipping (never Spotify's own songs).
             Column(
                 Modifier.fillMaxWidth().clickable { navController.navigate(com.music.spotui.ui.navigation.Routes.Equalizer.route) }
                     .padding(horizontal = 20.dp, vertical = 10.dp),
             ) {
+                val eqDetail = when {
+                    soloistSelected -> "Pitch & Speed apply to Soloist; 10-band EQ applies to local files & extensions."
+                    !nativeAudio -> "Applies to local files & extensions (not active on Web Player)."
+                    else -> stringResource(R.string.equalizer_settings_detail)
+                }
                 Text(stringResource(R.string.equalizer_title), color = AppText, fontSize = 16.sp)
-                Text(stringResource(R.string.equalizer_settings_detail), color = AppMuted, fontSize = 12.sp)
+                Text(eqDetail, color = AppMuted, fontSize = 12.sp)
             }
             // What keeps the music going and what the headset buttons do.
             Section(R.string.settings_section_controls)
             // The native engine plays the account's songs instead of the hidden page (on by default).
-            var nativeAudio by remember { mutableStateOf(com.music.spotui.di.NativeAudio.enabled) }
             OptionRow(
                 label = stringResource(R.string.settings_native_audio_title),
-                detail = stringResource(R.string.settings_native_audio_detail),
+                detail = if (soloistSelected) {
+                    "Bypassed while Soloist is active; turn off Soloist to use Native Audio or Web Player."
+                } else {
+                    stringResource(R.string.settings_native_audio_detail)
+                },
                 checked = nativeAudio,
                 onChecked = { nativeAudio = it; com.music.spotui.di.NativeAudio.set(ctx, it) },
             )
@@ -521,23 +533,9 @@ fun SettingsScreen(navController: NavController) {
                 checked = energy.blackPreference,
                 onChecked = app.myspoti.power.EnergySettings::setBlackBackground,
             )
-            OptionRow(
-                label = stringResource(R.string.settings_item_canvas_title),
-                detail = stringResource(if (energy.policy.saverEnabled) R.string.energy_saver_summary else R.string.video_settings_canvas_subtitle),
-                checked = energy.canvasEnabled && !energy.policy.saverEnabled,
-                enabled = !energy.policy.saverEnabled,
-                onChecked = app.myspoti.power.EnergySettings::setCanvasEnabled,
-            )
-            var canvasWifiOnly by remember { mutableStateOf(com.music.spotui.data.preferences.isCanvasWifiOnly(ctx)) }
-            OptionRow(
-                label = stringResource(R.string.canvas_wifi_only),
-                detail = stringResource(R.string.canvas_wifi_only_detail),
-                checked = canvasWifiOnly,
-                onChecked = { canvasWifiOnly = it; com.music.spotui.data.preferences.setCanvasWifiOnly(ctx, it) },
-            )
             run {
-                var styleMenuOpen by remember { mutableStateOf(false) }
-                val activeMode = com.music.spotui.data.preferences.ArtworkDisplayPref.mode
+                var layoutMenuOpen by remember { mutableStateOf(false) }
+                val activeLayout = com.music.spotui.data.preferences.ArtworkDisplayPref.layout
                 androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -546,16 +544,16 @@ fun SettingsScreen(navController: NavController) {
                             .heightIn(min = 64.dp)
                             .clickable {
                                 com.music.spotui.di.Haptics.menuOpen()
-                                styleMenuOpen = true
+                                layoutMenuOpen = true
                             }
                             .padding(horizontal = 20.dp, vertical = 10.dp),
                     ) {
                         androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
-                            Text(stringResource(R.string.settings_artwork_style_title), color = AppText, fontSize = 16.sp)
-                            Text(activeMode.summary, color = AppMuted, fontSize = 12.sp)
+                            Text(stringResource(R.string.settings_visuals_layout_title), color = AppText, fontSize = 16.sp)
+                            Text(stringResource(activeLayout.detail), color = AppMuted, fontSize = 12.sp)
                         }
                         Text(
-                            text = activeMode.title,
+                            text = stringResource(activeLayout.label),
                             color = com.music.spotui.ui.theme.AppAccent,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
@@ -563,23 +561,23 @@ fun SettingsScreen(navController: NavController) {
                         )
                     }
                     androidx.compose.material3.DropdownMenu(
-                        expanded = styleMenuOpen,
-                        onDismissRequest = { styleMenuOpen = false },
+                        expanded = layoutMenuOpen,
+                        onDismissRequest = { layoutMenuOpen = false },
                         containerColor = tone(0xFF282828),
                     ) {
-                        com.music.spotui.data.preferences.ArtworkDisplayMode.entries.forEach { option ->
-                            val isSelected = option == activeMode
+                        com.music.spotui.data.preferences.CoverLayout.entries.forEach { option ->
+                            val isSelected = option == activeLayout
                             androidx.compose.material3.DropdownMenuItem(
                                 text = {
                                     androidx.compose.foundation.layout.Column {
                                         Text(
-                                            text = option.title,
+                                            text = stringResource(option.label),
                                             color = if (isSelected) com.music.spotui.ui.theme.AppAccent else AppText,
                                             fontSize = 15.sp,
                                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                         )
                                         Text(
-                                            text = option.summary,
+                                            text = stringResource(option.detail),
                                             color = AppMuted,
                                             fontSize = 12.sp,
                                         )
@@ -587,13 +585,36 @@ fun SettingsScreen(navController: NavController) {
                                 },
                                 onClick = {
                                     com.music.spotui.di.Haptics.toggle(true)
-                                    com.music.spotui.data.preferences.ArtworkDisplayPref.set(ctx, option)
-                                    styleMenuOpen = false
+                                    com.music.spotui.data.preferences.ArtworkDisplayPref.setLayout(ctx, option)
+                                    layoutMenuOpen = false
                                 },
                             )
                         }
                     }
                 }
+            }
+            val movingOn = energy.canvasEnabled && !energy.policy.saverEnabled
+            OptionRow(
+                label = stringResource(R.string.settings_visuals_moving_title),
+                detail = stringResource(if (energy.policy.saverEnabled) R.string.energy_saver_summary else R.string.settings_visuals_moving_detail),
+                checked = movingOn,
+                enabled = !energy.policy.saverEnabled,
+                onChecked = app.myspoti.power.EnergySettings::setCanvasEnabled,
+            )
+            var canvasWifiOnly by remember { mutableStateOf(com.music.spotui.data.preferences.isCanvasWifiOnly(ctx)) }
+            OptionRow(
+                label = stringResource(R.string.settings_visuals_wifi_title),
+                detail = stringResource(R.string.settings_visuals_wifi_detail),
+                checked = canvasWifiOnly,
+                onChecked = { canvasWifiOnly = it; com.music.spotui.data.preferences.setCanvasWifiOnly(ctx, it) },
+            )
+            if (movingOn) {
+                OptionRow(
+                    label = stringResource(R.string.settings_visuals_apple_title),
+                    detail = stringResource(R.string.settings_visuals_apple_detail),
+                    checked = com.music.spotui.data.preferences.ArtworkDisplayPref.appleMotion,
+                    onChecked = { com.music.spotui.data.preferences.ArtworkDisplayPref.setAppleMotion(ctx, it) },
+                )
             }
             OptionRow(
                 label = stringResource(R.string.settings_music_video_title),
@@ -614,7 +635,7 @@ fun SettingsScreen(navController: NavController) {
                 onChecked = { com.music.spotui.data.preferences.PlayerSourceLinePref.set(ctx, it) },
             )
             OptionRow(
-                label = stringResource(R.string.artwork_loop_title),
+                label = stringResource(R.string.settings_visuals_zoom_title),
                 detail = stringResource(R.string.artwork_loop_detail),
                 checked = com.music.spotui.data.preferences.ArtworkLoopPref.on,
                 onChecked = { com.music.spotui.data.preferences.ArtworkLoopPref.set(ctx, it) },

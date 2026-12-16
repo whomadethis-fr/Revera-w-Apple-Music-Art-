@@ -36,6 +36,16 @@ object LastSession {
         return songs.drop(at).distinctBy { it.spotifyTrackId.ifBlank { it.url } }
     }
 
+    /** Encodes a single song (e.g. previous neighbor cover/metadata) for instant cold-start restore. */
+    fun encodeSong(song: SongsModel?): String =
+        if (song == null) "" else runCatching { json.encodeToString(SongsModel.serializer(), song) }.getOrDefault("")
+
+    /** Decodes a persisted song snapshot, returning null when blank or invalid. */
+    fun decodeSong(raw: String?): SongsModel? {
+        if (raw.isNullOrBlank()) return null
+        return runCatching { json.decodeFromString(SongsModel.serializer(), raw) }.getOrNull()
+    }
+
     /**
      * Spotify's state at launch is older than the session saved from the local player: it still
      * shows the song played before and must not replace it. A state stamped after the save
@@ -43,4 +53,23 @@ object LastSession {
      */
     fun engineStateIsStale(savedSource: String, savedAtMs: Long, engineTimestampMs: Long, enginePaused: Boolean): Boolean =
         savedSource == SOURCE_LOCAL && enginePaused && engineTimestampMs <= savedAtMs
+
+    /**
+     * Pure cold-start Play routing rule: when this phone owns playback (no remote Connect device)
+     * and the restored track is a Spotify track/context while Soloist is either already active or
+     * preferred primary, waking Soloist transparently preserves the saved playhead and queue.
+     */
+    fun shouldWakeSoloistOnColdPlay(
+        hasRemoteDevice: Boolean,
+        restoredUri: String,
+        soloistHandlingPlayback: Boolean,
+        soloistPrimaryPreferred: Boolean,
+        soloistHasLoadedTrack: Boolean,
+    ): Boolean {
+        if (hasRemoteDevice) return false
+        if (!restoredUri.startsWith("spotify:")) return false
+        if (!soloistHandlingPlayback && !soloistPrimaryPreferred) return false
+        return !soloistHasLoadedTrack || !soloistHandlingPlayback
+    }
 }
+

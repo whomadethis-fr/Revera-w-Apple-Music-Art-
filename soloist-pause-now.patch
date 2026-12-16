@@ -1,0 +1,150 @@
+diff --git a/base/app/src/main/java/com/music/spotui/soloist/SoloistAudio.kt b/base/app/src/main/java/com/music/spotui/soloist/SoloistAudio.kt
+index bff9b1c..d6d6355 100644
+--- a/base/app/src/main/java/com/music/spotui/soloist/SoloistAudio.kt
++++ b/base/app/src/main/java/com/music/spotui/soloist/SoloistAudio.kt
+@@ -174,6 +174,7 @@ object SoloistAudio {
+      * switching playback to another audio source never produces duplicate or overlapping sound.
+      */
+     fun stopAndSilence() {
++        userPaused = false
+         cancelPendingPause()
+         synchronized(gate) {
+             stopped = true
+@@ -364,7 +365,16 @@ object SoloistAudio {
+                     }
+                     input.readFully(bytes, 0, length)
+                     val out = ensureTrack(rate, channels, isFloat) ?: continue
+-                    if (stopped) {
++                    // Sound arriving long after the user's pause, with the engine playing, is a new play (a skip).
++                    if (discardUntil > SystemClock.elapsedRealtime()) continue
++                    if (userPaused && SoloistEngine.state.value.playing &&
++                        SystemClock.elapsedRealtime() - userPausedAt > 1_500L) userPaused = false
++                    // Held, not written: a write into a paused track gives up and the sound is lost,
++                    // which showed as a jump forward on resume. The rest waits in the FIFO.
++                    while (userPaused && !closing && openGen.get() == gen) {
++                        try { Thread.sleep(15) } catch (_: InterruptedException) { break }
++                    }
++                    if (stopped && !userPaused) {
+                         resumeNow()
+                     }
+                     val writtenBytes: Int
+@@ -413,6 +423,7 @@ object SoloistAudio {
+                 }
+                 'F' -> {
+                     Log.d(TAG, "flush")
++                    discardUntil = 0L
+                     aheadMs = 0
+                     flushedAt = SystemClock.elapsedRealtime()
+                     synchronized(gate) {
+@@ -555,6 +566,7 @@ object SoloistAudio {
+     }
+ 
+     private fun resumeNow() {
++        userPaused = false
+         cancelPendingPause()
+         ensureForegroundService()
+         requestAudioFocus()
+@@ -575,7 +587,39 @@ object SoloistAudio {
+         }
+     }
+ 
+-    private fun pauseNow() {
++    /** Set by a pause the user asked for: the sound stops at once, whatever the engine has still queued. */
++    @Volatile private var userPaused = false
++    @Volatile private var userPausedAt = 0L
++
++    /**
++     * The user's pause: the AudioTrack stops now. The engine's own pause byte comes behind the sound
++     * it had already sent (seconds of it) and would be heard late. The queued sound is kept, not dropped,
++     * so a resume continues exactly where the pause was.
++     */
++    fun pauseOutputNow() {
++        userPaused = true
++        userPausedAt = SystemClock.elapsedRealtime()
++        pauseNow(flush = false)
++    }
++
++    @Volatile private var discardUntil = 0L
++
++    /**
++     * Before a resume that seeks the engine back to the spot the user paused at: the sound still queued
++     * is from before the engine's own jump ahead, so it is dropped up to the flush the seek brings.
++     */
++    fun discardUntilFlush() {
++        discardUntil = SystemClock.elapsedRealtime() + 3_000L
++        userPaused = false
++    }
++
++    /** The user's resume: the sound restarts at once, without waiting for the engine's resume byte. */
++    fun resumeOutputNow() {
++        if (!userPaused) return
++        resumeNow()
++    }
++
++    private fun pauseNow(flush: Boolean = true) {
+         synchronized(gate) {
+             stopped = true
+             isOutputPlaying = false
+@@ -589,6 +633,7 @@ object SoloistAudio {
+             }
+         }
+         cancelPendingPause()
++        if (!flush) return
+         val task = Runnable {
+             synchronized(gate) {
+                 if (stopped) {
+diff --git a/base/app/src/main/java/com/music/spotui/soloist/SoloistEngine.kt b/base/app/src/main/java/com/music/spotui/soloist/SoloistEngine.kt
+index f599e40..57c256b 100644
+--- a/base/app/src/main/java/com/music/spotui/soloist/SoloistEngine.kt
++++ b/base/app/src/main/java/com/music/spotui/soloist/SoloistEngine.kt
+@@ -1346,7 +1346,21 @@ object SoloistEngine {
+         return sent
+     }
+ 
++    /** Where (and on which song) the user paused: the engine runs ahead of what is heard, and resumes from there. */
++    @Volatile private var pausedAtMs = -1L
++    @Volatile private var pausedTrack: String? = null
++
+     fun resume(): Boolean {
++        val at = pausedAtMs
++        pausedAtMs = -1L
++        if (at >= 0L && pausedTrack != null && pausedTrack == _state.value.trackUri) {
++            // Back to the spot that was heard, instead of the engine's own position 1-2 s further on.
++            Log.d(TAG, "resume: seeking back to $at ms")
++            SoloistAudio.discardUntilFlush()
++            seek(at)
++        } else {
++            SoloistAudio.resumeOutputNow()
++        }
+         val sent = sendCommand("play")
+         if (sent) requestStateSync()
+         return sent
+@@ -1360,17 +1374,28 @@ object SoloistEngine {
+                 anchorWallMs = android.os.SystemClock.elapsedRealtime()
+             }
+         }
++        pausedAtMs = synchronized(clockLock) { if (hasClockAnchor) anchorAudibleMs else -1L }
++            .takeIf { it >= 0L }
++            // No clock yet: the engine's position less what it has sent ahead is what was heard.
++            ?: _state.value.positionMs.takeIf { it > 0L }?.let { (it - SoloistAudio.aheadMs).coerceAtLeast(0L) }
++            ?: -1L
++        Log.d(TAG, "pause at heard position ${pausedAtMs} ms")
++        pausedTrack = _state.value.trackUri
++        SoloistAudio.pauseOutputNow()
+         return sendCommand("pause")
+     }
+     fun next(): Boolean {
++        pausedAtMs = -1L
+         resetClockAnchor()
+         return sendCommand("skip_next")
+     }
+     fun previous(): Boolean {
++        pausedAtMs = -1L
+         resetClockAnchor()
+         return sendCommand("skip_prev")
+     }
+     fun seek(positionMs: Long): Boolean {
++        pausedAtMs = -1L
+         val target = positionMs.coerceAtLeast(0L)
+         synchronized(clockLock) {
+             anchorAudibleMs = target

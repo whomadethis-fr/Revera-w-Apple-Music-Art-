@@ -30,12 +30,14 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +48,8 @@ import androidx.compose.ui.unit.dp
 import app.myspoti.engine.R
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
+import com.bumptech.glide.load.engine.DiskCacheStrategy
+import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
 import com.music.spotui.ui.components.spotifyImageUrl
 import com.music.spotui.ui.immersive.Immersive
 
@@ -193,9 +197,10 @@ fun ImmersiveShelfCard(
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             ImmersiveCover(
-                imageUrl,
-                Modifier.fillMaxSize(),
-                if (round) CircleShape else Immersive.CoverMedium,
+                url = imageUrl,
+                modifier = Modifier.fillMaxSize(),
+                shape = if (round) CircleShape else Immersive.CoverMedium,
+                decodeSize = ImmersiveShelfCardWidth,
             )
             if (playing) ImmersivePlayingBars(Modifier.align(Alignment.Center))
             badge?.invoke(this)
@@ -244,6 +249,15 @@ fun ImmersiveLargeAlbumCard(
     onLongClick: (() -> Unit)? = null,
 ) {
     val model = spotifyImageUrl(imageUrl)
+    val heroPx = with(LocalDensity.current) { HERO_CARD_MAX_WIDTH.roundToPx() }
+    val heroTransform = remember(heroPx) {
+        { req: com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> ->
+            req.dontAnimate()
+                .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                .downsample(DownsampleStrategy.CENTER_OUTSIDE)
+                .override(heroPx, heroPx)
+        }
+    }
     Box(
         modifier = modifier
             .immersiveClickable(onClick = onClick, onLongClick = onLongClick, pressedScale = 0.98f)
@@ -258,6 +272,7 @@ fun ImmersiveLargeAlbumCard(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
+                requestBuilderTransform = heroTransform,
             )
         }
         if (playing) ImmersivePlayingBars(Modifier.align(Alignment.Center))

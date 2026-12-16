@@ -140,21 +140,16 @@ fun MeshGradientBackground(
     }
     val baseTarget = remember(tuned) { tuned.first().dimmed() }
 
-    // Each colour slot crossfades independently when the track (palette) changes,
-    // unless animations are off, in which case colours snap straight to target.
+    // Each colour slot crossfades independently in the draw phase (reading State<Color> inside
+    // Canvas) so 120 Hz palette transitions never trigger recomposition or list allocations.
     val colorSpec: AnimationSpec<Color> = if (reduceAnimation || !animated) snap() else tween(colorFadeMillis)
-    val c0 by animateColorAsState(tuned[0], colorSpec, label = "meshColor0")
-    val c1 by animateColorAsState(tuned[1], colorSpec, label = "meshColor1")
-    val c2 by animateColorAsState(tuned[2], colorSpec, label = "meshColor2")
-    val c3 by animateColorAsState(tuned[3], colorSpec, label = "meshColor3")
-    val baseColor by animateColorAsState(baseTarget, colorSpec, label = "meshBase")
-    val stopLists = remember(c0, c1, c2, c3) {
-        arrayOf(
-            listOf(c0.copy(alpha = 0.94f), c0.copy(alpha = 0f)),
-            listOf(c1.copy(alpha = 0.94f), c1.copy(alpha = 0f)),
-            listOf(c2.copy(alpha = 0.94f), c2.copy(alpha = 0f)),
-            listOf(c3.copy(alpha = 0.94f), c3.copy(alpha = 0f)),
-        )
+    val c0State = animateColorAsState(tuned[0], colorSpec, label = "meshColor0")
+    val c1State = animateColorAsState(tuned[1], colorSpec, label = "meshColor1")
+    val c2State = animateColorAsState(tuned[2], colorSpec, label = "meshColor2")
+    val c3State = animateColorAsState(tuned[3], colorSpec, label = "meshColor3")
+    val baseColorState = animateColorAsState(baseTarget, colorSpec, label = "meshBase")
+    val stopBuffers = remember {
+        Array(4) { ArrayList<Color>(2).apply { add(Color.Transparent); add(Color.Transparent) } }
     }
 
     // Read in the draw lambda, not here: an Animatable read during draw
@@ -184,12 +179,21 @@ fun MeshGradientBackground(
                 scaleX = 1.24f
                 scaleY = 1.24f
             }
-            .background(baseColor)
             .blur(blurRadius),
     ) {
+        drawRect(color = baseColorState.value)
         val drift = phase.value
         val radius = size.maxDimension * 0.68f
         for (index in 0 until 4) {
+            val col = when (index) {
+                0 -> c0State.value
+                1 -> c1State.value
+                2 -> c2State.value
+                else -> c3State.value
+            }
+            val stops = stopBuffers[index]
+            stops[0] = col.copy(alpha = 0.94f)
+            stops[1] = col.copy(alpha = 0f)
             val anchor = MeshAnchors[index]
             val center = Offset(
                 x = (anchor.x + 0.16f * cos(drift * MeshSpeeds[index] + index * 1.7f)) * size.width,
@@ -197,7 +201,7 @@ fun MeshGradientBackground(
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = stopLists[index],
+                    colors = stops,
                     center = center,
                     radius = radius,
                 ),
@@ -242,6 +246,49 @@ fun cyclingMeshPalette(palettes: List<MeshPalette>, stepMillis: Int = MESH_CYCLE
  * screens, mini-player, and Now Playing never redundantly decodes or quantises the same cover.
  */
 private val ArtworkPaletteCache = android.util.LruCache<String, MeshPalette>(96)
+private val prewarmScope = kotlinx.coroutines.CoroutineScope(
+    kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+)
+private val prewarmInFlight = java.util.Collections.newSetFromMap(
+    java.util.concurrent.ConcurrentHashMap<String, Boolean>(),
+)
+
+/**
+ * Warms both Glide's bitmap cache ([COVER_DECODE_PX]) and [ArtworkPaletteCache] for [imageUrl]
+ * ahead of a skip or auto-advance so transitions never flash stock fallback colours.
+ * Safe to invoke from any thread.
+ */
+fun prewarmArtworkColors(context: Context, imageUrl: String?) {
+    if (imageUrl.isNullOrBlank()) return
+    if (ArtworkPaletteCache.get(imageUrl) != null) return
+    if (!prewarmInFlight.add(imageUrl)) return
+    val appContext = context.applicationContext
+    prewarmScope.launch {
+        try {
+            val future = Glide.with(appContext)
+                .asBitmap()
+                .load(imageUrl)
+                .disallowHardwareConfig()
+                .submit(COVER_DECODE_PX, COVER_DECODE_PX)
+            try {
+                val bitmap = future.get()
+                val small = Bitmap.createScaledBitmap(bitmap, PALETTE_PX, PALETTE_PX, true)
+                val colors = try {
+                    artworkMeshColors(small)
+                } finally {
+                    if (small !== bitmap && !small.isRecycled) small.recycle()
+                }
+                ArtworkPaletteCache.put(imageUrl, MeshPalette(colors))
+            } finally {
+                runCatching { Glide.with(appContext).clear(future) }
+            }
+        } catch (_: Throwable) {
+            // Best-effort prewarm only.
+        } finally {
+            prewarmInFlight.remove(imageUrl)
+        }
+    }
+}
 
 /**
  * Loads the artwork with Glide (software bitmap, thumbnail-sized) and pulls a

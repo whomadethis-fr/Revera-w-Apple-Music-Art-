@@ -432,19 +432,9 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
     val findable = p.type == "liked" || p.type == "playlist" || p.type == "album"
     val all by remember(p) {
         derivedStateOf {
-            if (isLiked) p.tracks.filter { SongPlayer.library["spotify:track:${it.spotifyTrackId}"] != false } else p.tracks
+            val base = p.tracks.toList()
+            if (isLiked) base.filter { SongPlayer.library["spotify:track:${it.spotifyTrackId}"] != false } else base
         }
-    }
-    var selectedGenre by remember(p.uri) { mutableStateOf<com.music.spotui.data.api.LikedGenre?>(null) }
-    var playedGenre by remember(p.uri) { mutableStateOf<com.music.spotui.data.api.LikedGenre?>(null) }
-    val genreState = com.music.spotui.ui.components.rememberLikedGenres(if (p.type == "liked" && p.complete) all else emptyList())
-    val playTracks = remember(all, selectedGenre, genreState.byArtist) {
-        if (p.type == "liked") com.music.spotui.data.api.LikedGenres.filter(all, selectedGenre, genreState.byArtist) else all
-    }
-    val playPage = if (selectedGenre != null) p.copy(tracks = playTracks, complete = true) else p
-    fun playGenreSong(song: SongsModel, explicitShuffle: Boolean = false) {
-        vm.play(playPage, song, sort, forceOrder = selectedGenre != null, explicitShuffle = explicitShuffle)
-        playedGenre = selectedGenre
     }
     // An own playlist in its own order: its songs can be moved by hand, a handle on each while
     // "Move" is on, as on the Classic page.
@@ -453,9 +443,9 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
         PlaylistReorder.allowed(p.type, vm.editableContext.value, p.isBlend, sort.isCustom, p.complete, find, p.tracks.map { it.rowUid })
     }
     val reordering = moving && canMove
-    val shown by remember(p, find, sort, reordering, playTracks) {
+    val shown by remember(p, find, sort, reordering) {
         derivedStateOf {
-            val found = if (findable) playTracks.filter { matchesFind(find, it.title, it.singer, it.album) } else playTracks
+            val found = if (findable) all.filter { matchesFind(find, it.title, it.singer, it.album) } else all
             withRowKeys(if (findable) sort.apply(found) else found) { if (reordering) PlaylistReorder.key(it) else it.id.toString() }
         }
     }
@@ -463,22 +453,20 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
 
     // What the Play pill does: pause / resume this list, else start it. Albums always play in track order by default.
     fun onPlay() = when {
-        selectedGenre != null && playedGenre != selectedGenre && playTracks.isNotEmpty() -> playGenreSong(if (shuffle && p.type != "album") playTracks.random() else sort.apply(playTracks).first())
         isThisContext && playing -> SongPlayer.pause()
         isThisContext -> SongPlayer.play()
-        playTracks.isNotEmpty() && SmartShuffle.on.value == p.uri -> vm.playSmart(p, null)
-        playTracks.isNotEmpty() -> {
+        all.isNotEmpty() && SmartShuffle.on.value == p.uri -> vm.playSmart(p, null)
+        all.isNotEmpty() -> {
             if (p.type == "album") {
                 if (shuffle) playerVm.updateShuffleState(false)
-                playGenreSong(sort.apply(playTracks).first(), explicitShuffle = false)
+                vm.play(p, sort.apply(all).first(), sort, explicitShuffle = false)
             } else {
-                playGenreSong(if (shuffle) playTracks.random() else sort.apply(playTracks).first())
+                vm.play(p, if (shuffle) all.random() else sort.apply(all).first(), sort)
             }
         }
         else -> Unit
     }
     fun toggleSmart() {
-        if (selectedGenre != null) return
         if (smart) {
             SmartShuffle.on.value = null
             playerVm.updateShuffleState(false)
@@ -491,15 +479,15 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
     // Start another list shuffled from a random song. For the selection already playing, keep the
     // current song and only toggle shuffle; smart shuffle has its own button under the pill.
     fun onShuffle() {
-        if (playTracks.isEmpty()) return
-        if (isThisContext && playedGenre == selectedGenre) {
+        if (all.isEmpty()) return
+        if (isThisContext) {
             if (smart) SmartShuffle.on.value = null
             playerVm.updateShuffleState(if (smart) true else !shuffle)
             return
         }
         if (smart) return vm.playSmart(p, null)
         playerVm.updateShuffleState(true)
-        playGenreSong(playTracks.random(), explicitShuffle = true)
+        vm.play(p, all.random(), sort, explicitShuffle = true)
     }
 
     // What the page can do beyond Play: offered in its ⋯ menu.
@@ -519,7 +507,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                 onSpotify = onSpotify,
                 canDownload = canDownload,
                 listKept = listKept,
-                canSmartShuffle = selectedGenre == null && SmartShuffle.canPlay(p.uri),
+                canSmartShuffle = SmartShuffle.canPlay(p.uri),
                 smart = smart,
                 canMove = canMove,
                 moving = moving,
@@ -545,7 +533,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                 onSpotify = onSpotify,
                 canDownload = canDownload,
                 listKept = listKept,
-                canSmartShuffle = selectedGenre == null && SmartShuffle.canPlay(p.uri),
+                canSmartShuffle = SmartShuffle.canPlay(p.uri),
                 smart = smart,
                 canMove = canMove,
                 moving = moving,
@@ -573,7 +561,11 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
     // the tracks under it. Done as an effect so the row it scrolls to is already in the list.
     LaunchedEffect(finding) {
         if (finding) {
-            listState.animateScrollToItem(FIND_ITEM_INDEX, -findStop)
+            runCatching {
+                if (listState.layoutInfo.totalItemsCount > FIND_ITEM_INDEX) {
+                    listState.animateScrollToItem(FIND_ITEM_INDEX, -findStop)
+                }
+            }
             runCatching { findFocus.requestFocus() }
         } else find = ""
     }
@@ -593,6 +585,14 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
         androidx.compose.runtime.CompositionLocalProvider(
             LocalImmersiveRowColors provides if (tinted) ImmersiveRowColors(pal.secondary, pal.accent) else null,
         ) {
+        val numbered = p.type == "album"
+        // A song keeps its number on the album when the list is searched or sorted.
+        val numbers = remember(p.tracks, numbered) {
+            if (numbered) p.tracks.withIndex().associate { it.value.id to it.index + 1 } else emptyMap()
+        }
+        val adders = vm.adders.value
+        val swipeBg = if (tinted) pal.background else Immersive.Page
+        val dividerColor = if (tinted) pal.divider else Immersive.Separator
         LazyColumn(
             state = listState,
             flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
@@ -649,21 +649,6 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                     pal = pal,
                 )
             }
-            if (p.type == "liked" && p.complete && all.isNotEmpty()) item(key = "liked-genres") {
-                com.music.spotui.ui.components.LikedGenreChips(all, genreState, selectedGenre, { genre ->
-                    if (genre != selectedGenre) {
-                        val next = com.music.spotui.data.api.LikedGenres.filter(all, genre, genreState.byArtist)
-                        selectedGenre = genre
-                        if (genre != null) SmartShuffle.on.value = null
-                        if (isThisContext && playing && next.isNotEmpty()) {
-                            vm.play(if (genre == null) p else p.copy(tracks = next, complete = true),
-                                next.firstOrNull { it.id == currentSongId } ?: if (shuffle) next.random() else sort.apply(next).first(),
-                                sort, forceOrder = genre != null)
-                            playedGenre = genre
-                        }
-                    }
-                }, Modifier.padding(vertical = 4.dp))
-            }
             // Someone else's collaborative playlist this account was never invited to.
             if (vm.collabLocked.value && !vm.editableContext.value) item(key = "collab-locked") {
                 Row(
@@ -679,9 +664,8 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                     )
                 }
             }
-            if (rows.isEmpty() && (find.isNotBlank() || selectedGenre != null)) item(key = "find-empty") {
-                ImmersiveMessageState(if (find.isNotBlank()) stringResource(R.string.assisted_curation_search_empty_view_no_result_title, find.trim())
-                    else stringResource(R.string.liked_genre_empty))
+            if (rows.isEmpty() && find.isNotBlank()) item(key = "find-empty") {
+                ImmersiveMessageState(stringResource(R.string.assisted_curation_search_empty_view_no_result_title, find.trim()))
             }
             if (reordering) item(key = "reorder-hint") {
                 Text(
@@ -690,21 +674,19 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                     modifier = Modifier.padding(horizontal = Immersive.Gutter, vertical = 6.dp),
                 )
             }
-            val numbered = p.type == "album"
-            // A song keeps its number on the album when the list is searched or sorted.
-            val numbers = if (numbered) p.tracks.withIndex().associate { it.value.id to it.index + 1 } else emptyMap()
             // While a song is moved: the rows in the order under the finger.
             val (listed, keys) = drag.order?.takeIf { reordering }?.let { o -> o to o.map(PlaylistReorder::key) } ?: shown
             itemsIndexed(listed, key = { i, _ -> keys[i] }) { index, song ->
+                val adder = if (adders.isEmpty()) null else adders["row:" + song.rowUid] ?: adders["song:" + song.spotifyTrackId]
                 Column(if (reordering) movableRow(drag, song, Immersive.Raised) else Modifier) {
-                    ImmersiveSwipeToQueue(song, background = if (tinted) pal.background else Immersive.Page) {
+                    ImmersiveSwipeToQueue(song, background = swipeBg) {
                         ImmersiveSongRow(
                             song = song,
                             playing = song.id == currentSongId && playing,
                             current = song.id == currentSongId,
                             onClick = {
                                 dismissKeyboard()
-                                tapper.tap(song) { if (selectedGenre == null && SmartShuffle.on.value == p.uri) vm.playSmart(p, song) else playGenreSong(song) }
+                                tapper.tap(song) { if (SmartShuffle.on.value == p.uri) vm.playSmart(p, song) else vm.play(p, song, sort) }
                             },
                             onMore = { menuSong = song },
                             trackNumber = if (numbered) numbers[song.id] ?: (index + 1) else null,
@@ -715,18 +697,16 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                             liked = com.music.spotui.di.trackSaved(song, savedTracks),
                             offline = OfflineStore.statusOf(com.music.spotui.data.offline.OfflineSongKey.of(song)),
                             // Collaborative: the small face of who added the song. Being moved: its handle.
-                            trailing = vm.adders.value.let { a -> a["row:" + song.rowUid] ?: a["song:" + song.spotifyTrackId] }.let { m ->
-                                if (m == null && !reordering) null else ({
-                                    PlaylistAdderTrailing(
-                                        member = m,
-                                        reordering = reordering,
-                                        handleModifier = drag.handle(song.rowUid),
-                                    )
-                                })
-                            },
+                            trailing = if (adder == null && !reordering) null else ({
+                                PlaylistAdderTrailing(
+                                    member = adder,
+                                    reordering = reordering,
+                                    handleModifier = drag.handle(song.rowUid),
+                                )
+                            }),
                         )
                     }
-                    if (index < rows.lastIndex) ImmersiveRowDivider(if (numbered) NumberedDividerInset else ImmersiveRowDividerInset, if (tinted) pal.divider else Immersive.Separator)
+                    if (index < listed.lastIndex) ImmersiveRowDivider(if (numbered) NumberedDividerInset else ImmersiveRowDividerInset, dividerColor)
                 }
             }
             // Phone files added to this playlist on this phone (the catalogue can't hold them).

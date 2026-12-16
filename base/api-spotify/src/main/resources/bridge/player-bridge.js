@@ -645,10 +645,36 @@
     if (services) post({ type: 'queue', queue: mapQueue(services.player.getQueue()) });
   };
 
+  let lastDevices = '';
+  const pushDevices = () => {
+    if (!services) return;
+    try {
+      const devApi = services.resolve('ConnectDevicesAPI');
+      if (!devApi || typeof devApi.getDevices !== 'function') return;
+      Promise.resolve(devApi.getDevices()).then(raw => {
+        const list = toJson(raw);
+        if (!Array.isArray(list)) return;
+        const json = JSON.stringify(list);
+        if (json === lastDevices) return;
+        lastDevices = json;
+        post({ type: 'devices', devices: list });
+      }).catch(() => {});
+    } catch (e) { /* ConnectDevicesAPI not ready */ }
+  };
+
   const attach = () => {
     const events = services.player.getEvents();
     events.addListener('update', pushState);
     events.addListener('queue_update', pushQueue);
+    try {
+      const devApi = services.resolve('ConnectDevicesAPI');
+      const devEvents = devApi && typeof devApi.getEvents === 'function' && devApi.getEvents();
+      if (devEvents && typeof devEvents.addListener === 'function') {
+        for (const ev of ['update', 'devices_update', 'active_device_update']) {
+          try { devEvents.addListener(ev, pushDevices); } catch (e) { /* unsupported event */ }
+        }
+      }
+    } catch (e) { /* ConnectDevicesAPI events unavailable */ }
     traceSkips();
   };
 
@@ -730,7 +756,9 @@
     post({ type: 'ready', version: VERSION });
     if (drm) post(drm);
     lastState = '';
+    lastDevices = '';
     pushState();
+    pushDevices();
   };
 
   window.Myspoti = { version: VERSION, call, announce, methods: Object.keys(commands) };
@@ -760,6 +788,7 @@
       park();
       post({ type: 'ready', version: VERSION });
       pushState();
+      pushDevices();
       return;
     }
     if (Date.now() - started > READY_TIMEOUT_MS) {

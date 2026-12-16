@@ -176,9 +176,12 @@ object ExtStreamCache {
             }.getOrDefault(false)
             if (inAutomix) return true
             val inSoloist = runCatching {
-                val soloistCacheDir = java.io.File(appCtx.filesDir, "soloist/cache")
-                soloistCacheDir.isDirectory &&
-                    soloistCacheDir.walkTopDown().any { it.isFile && it.name.contains(cleanId) }
+                com.music.spotui.soloist.SoloistSongCache.isTrackCached(appCtx, cleanId) ||
+                    run {
+                        val soloistCacheDir = java.io.File(appCtx.filesDir, "soloist/cache")
+                        soloistCacheDir.isDirectory &&
+                            soloistCacheDir.walkTopDown().any { it.isFile && it.name.contains(cleanId) }
+                    }
             }.getOrDefault(false)
             if (inSoloist) return true
         }
@@ -234,8 +237,11 @@ object ExtStreamCache {
                     if (f.name.contains(cleanId) && f.delete()) removed = true
                 }
             }
-            // Clear any matching track-named file in Soloist's disk cache if present.
+            // Clear any matching track-named file and Soloist song cache note.
             runCatching {
+                if (com.music.spotui.soloist.SoloistSongCache.remove(appCtx, cleanId)) {
+                    removed = true
+                }
                 val soloistCacheDir = java.io.File(appCtx.filesDir, "soloist/cache")
                 if (soloistCacheDir.isDirectory) {
                     soloistCacheDir.walkTopDown().filter { it.isFile && it.name.contains(cleanId) }.forEach { f ->

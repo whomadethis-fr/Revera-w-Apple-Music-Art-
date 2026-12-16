@@ -31,17 +31,26 @@ object OutputLabelPref {
         return if (clean.isEmpty()) KEY_HEADPHONES_DEFAULT else KEY_HEADPHONES_PREFIX + clean
     }
 
+    private fun cleanLabel(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val lower = trimmed.lowercase()
+        if (lower == "..." || lower == "unknown" || lower.contains("searching")) return null
+        return trimmed
+    }
+
     /** Default speaker label when no custom label is saved (e.g. "Pixel 10 Pro" or fallback). */
     fun defaultSpeakerName(fallback: String): String {
-        val model = Build.MODEL?.trim().orEmpty()
-        return model.ifBlank { fallback }
+        val named = cleanLabel(runCatching { com.music.spotui.soloist.SoloistNames.phoneName(Graph.app) }.getOrNull())
+        if (named != null) return named
+        val model = cleanLabel(Build.MODEL)
+        return model ?: fallback
     }
 
     /** Resolved speaker label (custom if set, otherwise [fallback]). */
     fun speakerLabel(fallback: String): String {
         revision // subscribe Compose readers
-        val saved = runCatching { prefs().getString(KEY_SPEAKER, null)?.trim() }.getOrNull()
-        return if (!saved.isNullOrEmpty()) saved else defaultSpeakerName(fallback)
+        val saved = cleanLabel(runCatching { prefs().getString(KEY_SPEAKER, null) }.getOrNull())
+        return saved ?: defaultSpeakerName(fallback)
     }
 
     /** Raw custom speaker label stored in prefs (empty if using default). */
@@ -62,9 +71,9 @@ object OutputLabelPref {
     fun headphonesLabel(rawDeviceName: String, fallback: String): String {
         revision // subscribe Compose readers
         val key = headphonesKey(rawDeviceName)
-        val saved = runCatching { prefs().getString(key, null)?.trim() }.getOrNull()
-        if (!saved.isNullOrEmpty()) return saved
-        return rawDeviceName.trim().ifBlank { fallback }
+        val saved = cleanLabel(runCatching { prefs().getString(key, null) }.getOrNull())
+        if (saved != null) return saved
+        return cleanLabel(rawDeviceName) ?: fallback
     }
 
     /** Raw custom headphones label stored for [rawDeviceName] (empty if using default). */

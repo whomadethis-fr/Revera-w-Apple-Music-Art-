@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -121,6 +122,9 @@ internal class PlayerVolume(
     val level = Animatable(read())
     var dragging by mutableStateOf(false)
         private set
+    private var dragValue by mutableFloatStateOf(read())
+    val shown: Float get() = if (dragging) dragValue else level.value
+    private var snapJob: Job? = null
 
     private val remote: Boolean get() = com.music.spotui.di.SongPlayer.activeDevice.value != null
 
@@ -129,19 +133,24 @@ internal class PlayerVolume(
         else audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
 
     fun drag(to: Float) {
+        val clamped = to.coerceIn(0f, 1f)
         dragging = true
-        // Follow the finger exactly; only external changes tween.
-        scope.launch { level.snapTo(to) }
+        dragValue = clamped
+        snapJob?.cancel()
         if (remote) {
-            val v = (to * 100).roundToInt().coerceIn(0, 100)
+            val v = (clamped * 100).roundToInt().coerceIn(0, 100)
             if (v != com.music.spotui.di.SongPlayer.remoteVolume) com.music.spotui.di.SongPlayer.setRemoteVolume(v)
         } else {
-            audio.setStreamVolume(AudioManager.STREAM_MUSIC, (to * max).roundToInt().coerceIn(0, max), 0)
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, (clamped * max).roundToInt().coerceIn(0, max), 0)
         }
     }
 
     fun release() {
+        val target = dragValue
         dragging = false
+        snapJob?.cancel()
+        snapJob = scope.launch { level.snapTo(target) }
+        if (remote) com.music.spotui.di.SongPlayer.flushRemoteVolume()
     }
 }
 
@@ -168,7 +177,12 @@ internal fun rememberPlayerVolume(): PlayerVolume {
     val remoteLevel = com.music.spotui.di.SongPlayer.remoteVolume
     // Glide to the level the system (or the device) reports, but never fight the finger.
     LaunchedEffect(system, remote, remoteLevel) {
-        if (!volume.dragging) volume.level.animateTo(volume.read(), tween(durationMillis = 220, easing = FastOutSlowInEasing))
+        if (!volume.dragging) {
+            val target = volume.read()
+            if (kotlin.math.abs(volume.level.value - target) >= 0.004f) {
+                volume.level.animateTo(target, tween(durationMillis = 220, easing = FastOutSlowInEasing))
+            }
+        }
     }
     return volume
 }

@@ -199,13 +199,24 @@ fun ImmersiveSongOptionsSheet(
                     dismissSmooth()
                 }
             }
+            val remotePlayback = SongPlayer.activeDevice.value != null || com.music.spotui.cast.CastPlayback.active
+            val soloistActiveNow = SongPlayer.isUsingSoloistNow()
+            val canAdjustPitchSpeed = !isRadio && !isEpisode && !remotePlayback && (
+                com.music.spotui.di.LocalPlayer.active.value ||
+                    soloistActiveNow ||
+                    com.music.spotui.di.NativeAudio.on
+                )
+            val canOpenEqualizer = !isRadio && !remotePlayback && (
+                com.music.spotui.di.LocalPlayer.active.value ||
+                    com.music.spotui.di.NativeAudio.on
+                )
             if (!isRadio) {
                 if (isEpisode) {
                     ImmersivePopoverRow(
                         icon = Icons.Rounded.Speed,
                         label = stringResource(R.string.playback_speed),
                     ) { closePopover { showSpeed = true } }
-                } else {
+                } else if (canAdjustPitchSpeed) {
                     val activeRate = abs(EqualizerPref.speed - 1f) > 0.005f || abs(EqualizerPref.pitch - 1f) > 0.005f
                     ImmersivePopoverRow(
                         icon = Icons.Rounded.Tune,
@@ -246,7 +257,7 @@ fun ImmersiveSongOptionsSheet(
                 subtitle = sleepSubtitle,
                 tint = if (sleepActive) accent else null,
             ) { closePopover { showSleep = true } }
-            if (!isRadio && com.music.spotui.di.LocalPlayer.active.value) {
+            if (canOpenEqualizer) {
                 ImmersivePopoverRow(
                     icon = Icons.Rounded.GraphicEq,
                     label = stringResource(R.string.equalizer_title),
@@ -481,12 +492,14 @@ fun ImmersiveSongOptionsSheet(
                     tint = if (lyricsOffsetMs != 0L) accent else null,
                 ) { closePopover { showLyricsSync = true } }
             }
-            val ab = SongPlayer.abLoop.value
-            ImmersivePopoverRow(
-                icon = Icons.Rounded.Repeat,
-                label = stringResource(R.string.ab_loop_title),
-                tint = if (ab.aMs != null || ab.bMs != null) accent else null,
-            ) { closePopover { showAbLoop = true } }
+            if (!isRadio) {
+                val ab = SongPlayer.abLoop.value
+                ImmersivePopoverRow(
+                    icon = Icons.Rounded.Repeat,
+                    label = stringResource(R.string.ab_loop_title),
+                    tint = if (ab.aMs != null || ab.bMs != null) accent else null,
+                ) { closePopover { showAbLoop = true } }
+            }
             if (!soloistActive) {
                 val currentQualityLabel = com.music.spotui.ui.components.playingSourceLabel().takeIf { it.isNotBlank() }
                 ImmersivePopoverRow(

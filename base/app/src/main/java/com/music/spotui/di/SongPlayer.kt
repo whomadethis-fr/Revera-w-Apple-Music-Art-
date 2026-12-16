@@ -271,6 +271,48 @@ object SongPlayer {
     private val main = Handler(Looper.getMainLooper())
     private var boundState: CurrentSongState? = null
 
+    private fun hasActiveLocalSession(): Boolean =
+        _activeDevice.value == null &&
+            (playing || isBuffering || com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || LocalPlayer.active.value)
+
+    @Volatile private var lastConnectSyncMs = 0L
+    private val connectSyncChannel = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    private fun requestConnectSync(immediate: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (immediate || now - lastConnectSyncMs >= 350L) {
+            lastConnectSyncMs = now
+            connectSyncChannel.trySend(Unit)
+        }
+    }
+
+    private fun handleSoloistHealthFallback(snap: com.music.spotui.soloist.SoloistEngine.FallbackSnapshot) {
+        main.post {
+            if (_activeDevice.value != null || LocalPlayer.active.value || YtmWebPlayback.active) return@post
+            val uri = snap.trackUri?.takeIf { it.isNotBlank() } ?: _nowPlaying.value.uri.takeIf { it.isNotBlank() } ?: return@post
+            pendingTrackId = null
+            pendingItemUri = null
+            pendingSkip = 0
+            bufferingState.value = false
+            AppLog.d("[SOLOIST] auto_fallback reason=${snap.reason} track=$uri posMs=${snap.positionMs}")
+            android.widget.Toast.makeText(
+                Graph.app,
+                "Soloist paused — continuing playback",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            val ctx = snap.contextUri?.takeIf { it.isNotBlank() } ?: currentContextUri.takeIf { it.isNotBlank() }
+            val song = trackMetaCache[uri] ?: preservedContextByUri[uri] ?: AppShuffle.findSong(uri)
+            val songs = ctx?.let(::preservedSongsFor)?.takeIf { it.isNotEmpty() }
+            playSong(
+                song = song?.url ?: uri,
+                contextUri = ctx,
+                positionMs = snap.positionMs.takeIf { it > 0L },
+                songs = songs,
+                askExtensions = true,
+            )
+        }
+    }
+
     /** Wires the API's flows into the UI's now-playing state. Call once, on the main thread. */
     fun attachEngine(state: CurrentSongState) {
         boundState = state
@@ -284,6 +326,35 @@ object SongPlayer {
             com.music.spotui.data.preferences.isLyricsWordSync(Graph.app)
         restoreLastTrack(state)
         restoreRepeat(state)
+        com.music.spotui.connect.ConnectDeviceCache.init(Graph.app)
+        warmFromSoloistSongCache()
+        if (MyspotiRuntime.isStarted) {
+            MyspotiRuntime.spotify.devices.nameResolver = { id, rawName, type, active, local, brandModel ->
+                val isSelf = local || com.music.spotui.soloist.SoloistEngine.isOwnDevice(id, rawName)
+                com.music.spotui.connect.ConnectDeviceCache.observeAndResolve(
+                    context = Graph.app,
+                    id = id,
+                    rawName = rawName,
+                    type = type,
+                    isActive = active,
+                    isSelf = isSelf,
+                    brandModel = brandModel,
+                )
+            }
+        }
+        MyspotiRuntime.onConnectCluster = { requestConnectSync() }
+        AppForeground.onForegroundCallback = {
+            if (MyspotiRuntime.isStarted) requestConnectSync(immediate = true)
+        }
+        com.music.spotui.soloist.SoloistEngine.onLoggedInCallback = {
+            if (MyspotiRuntime.isStarted) requestConnectSync(immediate = true)
+        }
+        com.music.spotui.soloist.SoloistEngine.onHealthFallback = ::handleSoloistHealthFallback
+        scope.launch {
+            for (unit in connectSyncChannel) {
+                refreshDevice()
+            }
+        }
         scope.launch { api.player.state.collect { s ->
             // A mirrored page that starts a song takes the audio focus in Chromium. Remember it:
             // the system's pause that follows belongs to that page, not to the user (see below).
@@ -303,23 +374,23 @@ object SongPlayer {
         }
         AccountSync.attach()
         NativeAudio.attach()
-        // Another device plays (the phone as a remote): the state is read again every few seconds
-        // so the notification, the mini player and the slider keep up. Reported: the notification
-        // stopped refreshing in the background — this loop waited for _activeDevice, which only a
-        // pull-back sets, so an app started in the background never ran it.
-        // This phone plays: the page pushes every change itself (it is not throttled while it plays, see
-        // AwakeWebView), so reading the whole state and queue every 3 s only kept both processes
-        // awake, screen off. It is read every LOCAL_REFRESH_MS as a safety net, and at once when
-        // the song should have ended without the page saying what came next.
-        // With nothing playing and no Connect device, the loop below only found it had nothing to do,
-        // every 3 s, waking the main thread: it sleeps then, and a pushed state or a Connect device
-        // wakes it (the long timeout is only a net against a missed wake).
         scope.launch { androidx.compose.runtime.snapshotFlow { _activeDevice.value }.collect { refreshWake.trySend(Unit) } }
         scope.launch {
             var lastRead = 0L
+            var lastForegroundDevicePoll = 0L
             while (true) {
-                if (_activeDevice.value == null && !PlaybackService.isRunning && !playing && !isBuffering) {
-                    kotlinx.coroutines.withTimeoutOrNull(IDLE_WAKE_MS) { refreshWake.receive() }
+                val idleNoDevice = _activeDevice.value == null && !PlaybackService.isRunning && !playing && !isBuffering
+                if (idleNoDevice) {
+                    if (AppForeground.inForeground && MyspotiRuntime.spotify.ready.value && !MyspotiRuntime.host.loginRequired.value) {
+                        kotlinx.coroutines.withTimeoutOrNull(6_000L) { refreshWake.receive() }
+                        val nowIdle = SystemClock.elapsedRealtime()
+                        if (_activeDevice.value == null && !playing && nowIdle - lastForegroundDevicePoll >= 5_500L) {
+                            lastForegroundDevicePoll = nowIdle
+                            refreshDevice()
+                        }
+                    } else {
+                        kotlinx.coroutines.withTimeoutOrNull(IDLE_WAKE_MS) { refreshWake.receive() }
+                    }
                     continue
                 }
                 kotlinx.coroutines.delay(REMOTE_REFRESH_MS)
@@ -370,6 +441,7 @@ object SongPlayer {
         scope.launch {
             api.ready.collect { ready ->
                 if (!ready) return@collect
+                requestConnectSync(immediate = true)
                 likeCheckFailedAt.clear()
                 refreshCurrentLiked()
                 val retry = synchronized(pendingLibraryUris) {
@@ -512,11 +584,28 @@ object SongPlayer {
         // the song in it (alone, the list was lost at every launch).
         val contextUri = p.getString("contextUri", "").orEmpty()
         val contextName = p.getString("contextName", "").orEmpty()
+        val savedExplicit = p.getBoolean("explicit", false)
+        val savedAlbumId = p.getString("albumId", "").orEmpty()
+        if (p.contains("shuffle")) {
+            state.shuffle.value = p.getBoolean("shuffle", false)
+        }
         registerContextName(contextUri, contextName)
         currentContextUri = contextUri
-        _nowPlaying.value = NowPlaying(uri = uri, contextUri = contextUri, contextName = contextName)
+        val coverUrl = app.myspoti.host.android.Covers.large(p.getString("cover", "").orEmpty())
+        val prevSong = com.music.spotui.data.preferences.LastSession.decodeSong(p.getString("prevSong", null))
+        val rest = com.music.spotui.data.preferences.LastSession.decodeQueue(p.getString("queue", null))
+        val nextSong = rest.drop(1).firstOrNull()
+        _nowPlaying.value = NowPlaying(
+            uri = uri,
+            contextUri = contextUri,
+            contextName = contextName,
+            explicit = savedExplicit,
+            albumUri = savedAlbumId.takeIf { it.isNotBlank() }?.let { "spotify:album:$it" }.orEmpty(),
+            prev = prevSong,
+            next = nextSong,
+        )
         state.updateSongState(
-            coverUri = app.myspoti.host.android.Covers.large(p.getString("cover", "").orEmpty()),
+            coverUri = coverUrl,
             title = title,
             singer = p.getString("singer", "").orEmpty(),
             playingState = false,
@@ -529,18 +618,43 @@ object SongPlayer {
         // stereo that binds first (after the app was killed too) shows it and can resume it (#142).
         PlaybackService.update(Graph.app, NowPlayingInfo(
             id = uri, title = title, artist = p.getString("singer", "").orEmpty(), album = p.getString("album", "").orEmpty(),
-            coverUrl = p.getString("cover", "").orEmpty().ifBlank { null }, durationMs = durationMs, positionMs = positionMs,
+            coverUrl = coverUrl.ifBlank { null }, durationMs = durationMs, positionMs = positionMs,
             playing = false, liked = state.likeState.value, shuffle = state.shuffle.value == true,
             episode = uri.startsWith("spotify:episode:") || uri.startsWith("spotify:chapter:"),
         ))
         // Spotify's own queue too: the page's replaces it once it reports.
-        val rest = com.music.spotui.data.preferences.LastSession.decodeQueue(p.getString("queue", null))
         if (rest.isNotEmpty()) {
             restoredQueuePending = true
+            cacheSongsMeta(rest + listOfNotNull(prevSong))
             _queue.value = EngineQueue(
                 current = rest.first(),
                 nextUp = rest.drop(1).map { QueueItem(it, if (uri.startsWith("ytmusic:")) it.url.removePrefix("catalog:") else SPOTIFY_TRACK_PREFIX + it.spotifyTrackId, "", "") },
             )
+            if (uri.startsWith("spotify:")) {
+                val restoredUris = rest.mapNotNull { s ->
+                    s.spotifyTrackId.takeIf { it.isNotBlank() }?.let { SPOTIFY_TRACK_PREFIX + it }
+                        ?: s.url.takeIf { it.startsWith("spotify:") }
+                }
+                if (restoredUris.isNotEmpty()) {
+                    soloistQueue.selectOrSwitch(
+                        contextUri.ifBlank { null },
+                        uri,
+                        restoredUris,
+                        shuffle = state.shuffle.value == true,
+                    )
+                }
+            }
+        }
+        scope.launch {
+            listOfNotNull(coverUrl, prevSong?.coverUri, nextSong?.coverUri)
+                .map { app.myspoti.host.android.Covers.large(it) }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .forEach { art ->
+                    runCatching { com.bumptech.glide.Glide.with(Graph.app).load(art).preload() }
+                    com.music.spotui.ui.look.prewarmArtworkColors(Graph.app, art)
+                    com.music.spotui.di.Palette.prewarm(Graph.app, art)
+                }
         }
     }
 
@@ -549,13 +663,15 @@ object SongPlayer {
         song: SongsModel, uri: String, liked: Boolean, contextUri: String, contextName: String,
         source: String = com.music.spotui.data.preferences.LastSession.SOURCE_SPOTIFY, queue: List<SongsModel>? = null,
     ) {
-        val key = "$uri|$playing|$liked|$source|$contextUri"
+        val shuffleSnapshot = boundState?.shuffle?.value == true
+        val key = "$uri|$playing|$liked|$shuffleSnapshot|$source|$contextUri"
         if (uri.isBlank() || key == savedLast) return
         savedLast = key
         val nowAt = System.currentTimeMillis()
         savedSource = source; savedAtMs = nowAt; restoredLocal = false
         val durSnap = durationMs
         val posSnap = getCurrentPosition()
+        val prevSnap = _nowPlaying.value.prev?.takeIf { it.spotifyTrackId != song.spotifyTrackId }
         val gen = sessionGen.get()
         val queueCopy = queue?.toList()
         scope.launch(Dispatchers.IO) {
@@ -566,11 +682,48 @@ object SongPlayer {
                 p.edit()
                     .putString("source", source).putLong("savedAt", nowAt)
                     .putString("queue", kept ?: queueCopy?.let(com.music.spotui.data.preferences.LastSession::encodeQueue).orEmpty())
+                    .putString("prevSong", com.music.spotui.data.preferences.LastSession.encodeSong(prevSnap))
                     .putString("contextUri", contextUri).putString("contextName", contextName)
                     .putString("uri", uri).putString("title", song.title).putString("singer", song.singer)
-                    .putString("album", song.album).putString("cover", song.coverUri)
+                    .putString("album", song.album).putString("albumId", song.albumId).putString("cover", song.coverUri)
+                    .putBoolean("explicit", song.explicit)
+                    .putBoolean("shuffle", shuffleSnapshot)
                     .putLong("duration", durSnap).putLong("position", posSnap)
                     .putBoolean("liked", liked)
+                    .apply()
+            }
+        }
+    }
+
+    /** Checkpoints current position, shuffle state, and queue slice without waiting for track change. */
+    fun persistPlaybackSnapshot() {
+        val now = if (LocalPlayer.active.value) localSpotifyUri(LocalPlayer.current()) else _nowPlaying.value.uri
+        if (now.isNullOrBlank()) return
+        val posSnap = getCurrentPosition().coerceAtLeast(0L)
+        val durSnap = durationMs.coerceAtLeast(0L)
+        val shuffleSnapshot = boundState?.shuffle?.value == true
+        val likedSnapshot = boundState?.likeState?.value ?: false
+        val qVal = _queue.value
+        val queueCopy = (listOfNotNull(qVal.current) + (qVal.queued + qVal.nextUp).map { it.song })
+            .distinctBy { it.spotifyTrackId.ifBlank { it.url } }
+            .takeIf { it.isNotEmpty() }
+        val nowAt = System.currentTimeMillis()
+        val gen = sessionGen.get()
+        scope.launch(Dispatchers.IO) {
+            synchronized(lastTrackIoLock) {
+                if (gen != sessionGen.get()) return@launch
+                val p = lastTrackPrefs()
+                val uri = p.getString("uri", "").orEmpty()
+                if (uri.isBlank() || uri != now) return@launch
+                p.edit()
+                    .putLong("position", posSnap)
+                    .putLong("duration", durSnap)
+                    .putLong("savedAt", nowAt)
+                    .putBoolean("shuffle", shuffleSnapshot)
+                    .putBoolean("liked", likedSnapshot)
+                    .apply {
+                        if (queueCopy != null) putString("queue", com.music.spotui.data.preferences.LastSession.encodeQueue(queueCopy))
+                    }
                     .apply()
             }
         }
@@ -883,6 +1036,7 @@ object SongPlayer {
         currentContextUri = s.contextUri.orEmpty()
         if (item != null) { checkEndOfTrackTimer(id); currentTrackId = id }
         if (_abLoop.value.trackUri.isNotBlank() && uri.isNotBlank() && uri != _abLoop.value.trackUri) clearAbLoop()
+        val resolvedPrev = resolvePreviousForTransition(prevUri, uri, id, s.contextUri.orEmpty(), trackChanged)
         _nowPlaying.value = NowPlaying(
             contextUri = s.contextUri.orEmpty(),
             contextName = s.contextName.orEmpty(),
@@ -890,7 +1044,7 @@ object SongPlayer {
             uri = uri,
             explicit = item?.explicit == true,
             albumUri = item?.album?.uri.orEmpty(),
-            prev = s.previous?.let(::songOf),
+            prev = s.previous?.let(::songOf) ?: resolvedPrev,
             next = s.next?.let(::songOf),
         )
         // Started or moved on without Myspoti asking (another device, a transfer back here): the
@@ -935,7 +1089,8 @@ object SongPlayer {
         // Myspoti's shuffle plays the list in its own order with Spotify's off: shown on.
         val trusted = !holding || s.shuffle == shuffleWanted
         val dealt = AppShuffle.onPage(s.contextUri.orEmpty(), uri, s.shuffle, trusted)
-        if (trusted) state.shuffle.value = s.shuffle || dealt
+        val smartActive = com.music.spotui.ui.screens.SmartShuffle.matchesContext(s.contextUri.orEmpty())
+        if (trusted) state.shuffle.value = s.shuffle || dealt || smartActive
         if (trackChanged && prevUri.startsWith(SPOTIFY_TRACK_PREFIX) && uri.startsWith(SPOTIFY_TRACK_PREFIX) &&
             !adState.value && !LocalPlayer.active.value && _activeDevice.value == null && !routing
         ) {
@@ -1137,8 +1292,12 @@ object SongPlayer {
         val updated = EngineQueue(current = current, queued = queued, nextUp = nextUp)
         if (Looper.myLooper() == Looper.getMainLooper()) {
             _queue.value = updated
+            preloadAdjacentArtwork()
         } else {
-            main.post { _queue.value = updated }
+            main.post {
+                _queue.value = updated
+                preloadAdjacentArtwork()
+            }
         }
     }
 
@@ -1541,33 +1700,40 @@ object SongPlayer {
         if (askExtensions && routedId != null && !videoQueueWanted) com.music.spotui.extensions.Extensions.audioSkipped()?.let {
             AppLog.d("audio: $it, Spotify plays $routedId")
         }
+        val trackId = if (spoken) song.substringAfter(':') else spotifyTrackIdForPlayback(song) ?: return
+        val itemUri = if (spoken) "spotify:$song" else SPOTIFY_TRACK_PREFIX + trackId
+        val ctx = if (alone) null else contextUri ?: contextRegistry[song]
+        val playReqKey = "$itemUri|${ctx.orEmpty()}"
+        val reqNowMs = SystemClock.elapsedRealtime()
+        if ((positionMs == null || positionMs <= 0L) &&
+            playReqKey == lastPlayRequestKey &&
+            reqNowMs - lastPlayRequestAtMs < 450L &&
+            pendingTrackId != null
+        ) {
+            return
+        }
+        lastPlayRequestKey = playReqKey
+        lastPlayRequestAtMs = reqNowMs
         routeAsk.incrementAndGet(); routingState.value = null
         LocalPlayer.stop()
         cancelBurst()
-        val trackId = if (spoken) song.substringAfter(':') else spotifyTrackIdForPlayback(song) ?: return
-        val itemUri = if (spoken) "spotify:$song" else SPOTIFY_TRACK_PREFIX + trackId
         PerfTrace.markTap(itemUri)
-        val ctx = if (alone) null else contextUri ?: contextRegistry[song]
-        // Album playback: do not shuffle by default unless explicitly requested by the user.
-        val startingAlbum = ctx != null && ctx.startsWith("spotify:album:") && !explicitShuffleNext && !AppShuffle.isActiveFor(ctx) && ctx != _nowPlaying.value.contextUri
+        // Keep shuffle sticky (ON stays ON and OFF stays OFF) across playlists and albums unless changed by the user.
         explicitShuffleNext = false
-        if (startingAlbum && isShuffleOn()) {
-            setShuffle(false)
-        }
-        // What a smart shuffle ending brings back: the order of the last play that was not one.
+        val shuffleCandidates = songs?.takeIf { it.size >= 2 } ?: ctx?.let(::preservedSongsFor)?.takeIf { it.size >= 2 }
         var effectiveOrder = order
         if (alone) {
             AppShuffle.clearForExternalSelection()
         } else if (AppShuffle.isActive && (!AppShuffle.isActiveFor(ctx) || !isShuffleOn())) {
             // Switching away from the shuffled context or playing with shuffle disabled: clear stale shuffle sequence.
             AppShuffle.clearForExternalSelection()
-        } else if (!startingAlbum && !spoken && !alone && _activeDevice.value == null &&
-            effectiveOrder == null && isShuffleOn() && !songs.isNullOrEmpty() && songs.size >= 2 &&
+        } else if (!spoken && !alone && _activeDevice.value == null &&
+            effectiveOrder == null && isShuffleOn() && shuffleCandidates != null &&
             com.music.spotui.data.preferences.AppShufflePref.on
         ) {
-            val (handledInPlace, shuffledOrder) = AppShuffle.armFromClick(ctx, itemUri, songs)
+            val (handledInPlace, shuffledOrder) = AppShuffle.armFromClick(ctx, itemUri, shuffleCandidates)
             if (handledInPlace) {
-                if (ctx != null) preservePlaylistContext(ctx, knownContextName(ctx), songs)
+                if (ctx != null) preservePlaylistContext(ctx, knownContextName(ctx), shuffleCandidates)
                 if (!videoQueueWanted || com.music.spotui.video.ReveraMusicVideoController.queueOnlyActive) return
             }
             if (shuffledOrder != null) effectiveOrder = shuffledOrder
@@ -1575,23 +1741,32 @@ object SongPlayer {
         if (ctx != null) {
             val sent = effectiveOrder?.takeIf { ctx == contextUri || effectiveOrder != order }
             playedOrder = ctx to sent
-            if (com.music.spotui.ui.screens.SmartShuffle.on.value != ctx) { plainOrder = ctx to AppShuffle.unshuffled(ctx, sent); smartPlayed = null }
-            else if (sent != null) smartPlayed = ctx
+            if (!com.music.spotui.ui.screens.SmartShuffle.matchesContext(ctx)) {
+                plainOrder = ctx to AppShuffle.unshuffled(ctx, sent)
+                smartPlayed = null
+            } else if (sent != null) {
+                smartPlayed = ctx
+            }
             if (!songs.isNullOrEmpty()) preservePlaylistContext(ctx, knownContextName(ctx), songs)
         }
+        currentContextUri = ctx.orEmpty()
+        userSelectedContextUri = ctx.orEmpty()
+        userSelectedTrackUri = itemUri
+        userSelectedAtMs = reqNowMs
         playedByHand = itemUri
         shuffleQueueHoldUntil = 0L
         markPending(if (spoken) "" else trackId, itemUri)
         if (!songs.isNullOrEmpty()) {
             cacheSongsMeta(songs)
         }
+        syncEffectiveCrossfade(contextUri = ctx.orEmpty(), shuffleOn = isShuffleOn())
         AppLog.d("[SOLOIST] play_req ctx=$ctx track=$itemUri hasOrder=${effectiveOrder != null} shuf=${isShuffleOn()} songs=${songs?.size ?: 0} soloistPrimary=$soloistPrimary videoQueue=$videoQueueWanted")
         if (soloistPrimary && !com.music.spotui.soloist.SoloistEngine.isReady) {
             runCatching { com.music.spotui.soloist.SoloistEngine.start(Graph.app) }
         }
         val useSoloist = !spoken && !videoQueueWanted && _activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify
-        // Resolve the active explicit order / 80-track sliding window BEFORE launching transport so
-        // Revera's single-owner queue and UI reflect the tapped song & upcoming tracks at once.
+        // Resolve explicit managed order when Revera owns order; leave unshuffled albums and default-order
+        // playlists as native sequential contexts so Soloist progresses natively without set_queue overrides.
         val rawOrderList = effectiveOrder?.takeIf { ctx == null || ctx == contextUri || effectiveOrder != order }
             ?: if (ctx == LIKED_CONTEXT && itemUri.startsWith(SPOTIFY_TRACK_PREFIX)) {
                 val cached = preservedUrisFor(ctx)
@@ -1600,14 +1775,32 @@ object SongPlayer {
         val tappedSongMeta = trackMetaCache[itemUri] ?: preservedContextByUri[itemUri] ?: AppShuffle.findSong(itemUri)
         if (!spoken && (useSoloist || soloistPrimary || videoQueueWanted)) {
             if (AppShuffle.isActiveFor(ctx)) {
+                soloistQueue.clear()
                 val snapNext = AppShuffle.upcomingForDisplay(itemUri).orEmpty()
                 previewQueueOrder(tappedSongMeta ?: _queue.value.current, emptyList(), snapNext)
-            } else {
-                val ownerOrder = rawOrderList ?: ctx?.let(::preservedUrisFor)?.takeIf { it.isNotEmpty() } ?: listOf(itemUri)
-                val snap = soloistQueue.selectOrSwitch(ctx, itemUri, ownerOrder, shuffle = startingAlbum.not() && isShuffleOn())
-                val nextItems = buildQueueItemsFromUris(snap.upcomingUris)
+            } else if (rawOrderList != null) {
+                val snap = soloistQueue.selectOrSwitch(ctx, itemUri, rawOrderList, shuffle = false)
+                val nextItems = buildQueueItemsFromUris(soloistQueue.contextUpcoming(), provider = "context")
                 previewQueueOrder(tappedSongMeta ?: _queue.value.current, buildQueueItemsFromUris(snap.userQueuedUris, provider = "queue"), nextItems)
+            } else {
+                soloistQueue.clear()
+                val preserved = ctx?.let(::preservedUrisFor).orEmpty()
+                val afterIdx = preserved.indexOf(itemUri).takeIf { it >= 0 }
+                val upcomingPreviewUris = if (afterIdx != null) {
+                    preserved.subList((afterIdx + 1).coerceAtMost(preserved.size), minOf(preserved.size, afterIdx + 1 + SoloistQueueController.WINDOW_DEFAULT_SIZE))
+                } else emptyList()
+                val nextItems = buildQueueItemsFromUris(upcomingPreviewUris, provider = "context")
+                previewQueueOrder(tappedSongMeta ?: _queue.value.current, emptyList(), nextItems, holdMs = 3_000L)
             }
+            val tappedDur = tappedSongMeta?.durationMs?.toLong()?.takeIf { it > 0L }
+            if (tappedDur != null) {
+                durationMs = tappedDur
+                com.music.spotui.soloist.SoloistEngine.syncKnownDuration(itemUri, tappedDur)
+            } else if (trackId != currentTrackId) {
+                durationMs = 0L
+            }
+            this.positionMs = (positionMs ?: 0L).coerceAtLeast(0L)
+            positionAt = SystemClock.elapsedRealtime()
             if (tappedSongMeta != null) {
                 boundState?.updateSongState(
                     coverUri = tappedSongMeta.coverUri,
@@ -1618,6 +1811,23 @@ object SongPlayer {
                     songIndex = (boundState?.indexOfSongId(tappedSongMeta.id) ?: -1).coerceAtLeast(0),
                     album = tappedSongMeta.album,
                 )
+            }
+            val liveAfterPlay = _queue.value
+            val prevForNp = _nowPlaying.value.currentSongOrNull()?.takeIf { it.spotifyTrackId != trackId } ?: _nowPlaying.value.prev
+            val nextForNp = liveAfterPlay.queued.firstOrNull()?.song ?: liveAfterPlay.nextUp.firstOrNull()?.song
+            val ctxForNp = ctx.orEmpty()
+            _nowPlaying.value = NowPlaying(
+                contextUri = ctxForNp,
+                contextName = knownContextName(ctxForNp),
+                provider = "",
+                uri = itemUri,
+                explicit = tappedSongMeta?.explicit ?: false,
+                albumUri = tappedSongMeta?.albumId?.takeIf { it.isNotBlank() }?.let { "spotify:album:$it" }.orEmpty(),
+                prev = prevForNp,
+                next = nextForNp,
+            )
+            if (tappedSongMeta != null) {
+                preloadUpcomingTracks(itemUri)
             }
         }
         if (videoQueueWanted) {
@@ -1655,7 +1865,6 @@ object SongPlayer {
                 val sent = windowForCommand
                 val idx = if (ctx != null) rowIndex(song, ctx, sent) else if (sent != null) sent.indexOf(itemUri).takeIf { it >= 0 } else null
                 val effectiveShuffle = when {
-                    startingAlbum -> false
                     sent != null -> false
                     AppShuffle.isActiveFor(ctx) -> false
                     else -> boundState?.shuffle?.value
@@ -1664,9 +1873,10 @@ object SongPlayer {
                 if (!soloistReadyNow && soloistPrimary) {
                     var waited = 0
                     while (!com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify &&
+                        !com.music.spotui.soloist.SoloistEngine.isHealthBypassed &&
                         isLatest() &&
                         com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred &&
-                        waited < 45
+                        waited < 16
                     ) {
                         kotlinx.coroutines.delay(150)
                         waited++
@@ -1674,21 +1884,19 @@ object SongPlayer {
                     soloistReadyNow = !spoken && _activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify
                 }
                 if (soloistPrimary && !soloistReadyNow && isLatest()) {
-                    Log.w(TAG, "[SOLOIST] engine_not_ready track=$itemUri ctx=$ctx; clearing spinner instead of falling back")
-                    AppLog.d("[SOLOIST] engine_not_ready track=$itemUri; clearing spinner and showing error")
-                    main.post {
-                        pendingTrackId = null
-                        pendingItemUri = null
-                        pendingSkip = 0
-                        wantPlayingUntil = 0L
-                        bufferingState.value = false
-                        android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.play_refused, android.widget.Toast.LENGTH_SHORT).show()
-                        applySoloistState(com.music.spotui.soloist.SoloistEngine.state.value)
-                    }
-                    return@playChecked
+                    Log.w(TAG, "[SOLOIST] engine_not_ready track=$itemUri ctx=$ctx; falling back cleanly to standard player")
+                    AppLog.d("[SOLOIST] engine_not_ready track=$itemUri; falling back to web player")
+                    com.music.spotui.soloist.SoloistEngine.onPlayAttemptFailed(
+                        trackUri = itemUri,
+                        contextUri = ctx,
+                        positionMs = positionMs ?: 0L,
+                        shuffle = effectiveShuffle == true,
+                        reason = "not_ready",
+                    )
                 }
                 if (soloistReadyNow) {
-                    val soloistIdx = if (sent != null) 0 else null
+                    val soloistIdx = if (sent != null) 0 else idx
+                    val wasActiveBeforePlay = com.music.spotui.soloist.SoloistEngine.state.value.active
                     val playedOk = com.music.spotui.soloist.SoloistEngine.play(
                         contextUri = ctx,
                         trackUri = itemUri,
@@ -1698,44 +1906,60 @@ object SongPlayer {
                         shuffle = effectiveShuffle,
                     )
                     if (playedOk) {
+                        if (sent == null && !AppShuffle.isActiveFor(ctx) && !ctx.isNullOrBlank() &&
+                            com.music.spotui.soloist.SoloistEngine.lastPlayUsedSingleTrackFallback
+                        ) {
+                            val preserved = preservedUrisFor(ctx)
+                            if (preserved.isNotEmpty() && itemUri in preserved) {
+                                soloistQueue.selectOrSwitch(ctx, itemUri, preserved, shuffle = false)
+                                val upcoming = soloistQueue.contextUpcoming()
+                                if (upcoming.isNotEmpty()) {
+                                    scope.launch(Dispatchers.IO) {
+                                        com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(upcoming)
+                                    }
+                                }
+                                AppLog.d("[SOLOIST] promoted_fallback_context ctx=$ctx track=$itemUri upcoming=${upcoming.size}")
+                            }
+                        }
+                        com.music.spotui.soloist.SoloistEngine.recordConfirmedAudio()
                         PerfTrace.markDispatched(itemUri, "soloist")
                         Log.d(TAG, "[SOLOIST] engine_acted track=$itemUri ctx=${ctx ?: "none"} ${queueTag()}")
                         preloadUpcomingTracks(itemUri)
                         return@playChecked
                     }
                     if (!isLatest()) return@playChecked
-                    // Keep Soloist as primary: transfer Connect here and retry ONCE instead of auto-switching away.
-                    com.music.spotui.soloist.SoloistEngine.transferHere(play = false)
-                    kotlinx.coroutines.delay(300)
-                    if (!isLatest()) return@playChecked
-                    val retriedOk = com.music.spotui.soloist.SoloistEngine.play(
-                        contextUri = ctx,
-                        trackUri = itemUri,
-                        index = soloistIdx,
-                        positionMs = positionMs,
-                        order = sent,
-                        shuffle = effectiveShuffle,
-                    )
-                    if (retriedOk) {
-                        PerfTrace.markDispatched(itemUri, "soloist_retry")
-                        Log.d(TAG, "[SOLOIST] engine_acted_after_transfer track=$itemUri ctx=${ctx ?: "none"} ${queueTag()}")
-                        preloadUpcomingTracks(itemUri)
-                        return@playChecked
-                    }
-                    // Never leave UI spinning or silently revert to an unconfirmed track when Soloist refuses.
-                    if (isLatest() && (soloistPrimary || com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred)) {
-                        Log.w(TAG, "[SOLOIST] play_unconfirmed track=$itemUri ctx=$ctx; stopping spinner & keeping true state")
-                        AppLog.d("[SOLOIST] play_unconfirmed track=$itemUri; clearing spinner and showing error")
-                        main.post {
-                            pendingTrackId = null
-                            pendingItemUri = null
-                            pendingSkip = 0
-                            wantPlayingUntil = 0L
-                            bufferingState.value = false
-                            android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.play_refused, android.widget.Toast.LENGTH_SHORT).show()
-                            applySoloistState(com.music.spotui.soloist.SoloistEngine.state.value)
+                    if (!wasActiveBeforePlay) {
+                        // Transfer Connect here and retry ONCE when Soloist wasn't active yet before tripping fallback.
+                        com.music.spotui.soloist.SoloistEngine.transferHere(play = false)
+                        kotlinx.coroutines.delay(150)
+                        if (!isLatest()) return@playChecked
+                        val retriedOk = com.music.spotui.soloist.SoloistEngine.play(
+                            contextUri = ctx,
+                            trackUri = itemUri,
+                            index = soloistIdx,
+                            positionMs = positionMs,
+                            order = sent,
+                            shuffle = effectiveShuffle,
+                        )
+                        if (retriedOk) {
+                            com.music.spotui.soloist.SoloistEngine.recordConfirmedAudio()
+                            PerfTrace.markDispatched(itemUri, "soloist_retry")
+                            Log.d(TAG, "[SOLOIST] engine_acted_after_transfer track=$itemUri ctx=${ctx ?: "none"} ${queueTag()}")
+                            preloadUpcomingTracks(itemUri)
+                            return@playChecked
                         }
-                        return@playChecked
+                    }
+                    // Automatic graceful fallback: trip Soloist health bypass cleanly and continue playback on Web Player/Native!
+                    if (isLatest()) {
+                        Log.w(TAG, "[SOLOIST] play_unconfirmed track=$itemUri ctx=$ctx; continuing via Web Player fallback")
+                        AppLog.d("[SOLOIST] play_unconfirmed track=$itemUri; falling back seamlessly")
+                        com.music.spotui.soloist.SoloistEngine.onPlayAttemptFailed(
+                            trackUri = itemUri,
+                            contextUri = ctx,
+                            positionMs = positionMs ?: 0L,
+                            shuffle = effectiveShuffle == true,
+                            reason = "play_unconfirmed",
+                        )
                     }
                 }
                 PerfTrace.markDispatched(itemUri, "connect_fallback")
@@ -1762,12 +1986,121 @@ object SongPlayer {
     private val soloistQueue = SoloistQueueController()
     private val preservedContextByUri = ConcurrentHashMap<String, SongsModel>()
     private val trackMetaCache = ConcurrentHashMap<String, SongsModel>()
+    private val pendingQueueMetaUris = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var preservedUrisCache: List<String> = emptyList()
     @Volatile private var preservedContextUri: String = ""
     @Volatile private var preservedContextSongs: List<SongsModel> = emptyList()
     @Volatile private var lastPreloadedTrackUri: String = ""
     @Volatile private var lastPreloadedUpcomingIds: Set<String> = emptySet()
+    @Volatile private var lastPreloadedArtworkKey: String = ""
     @Volatile private var lastSoloistExtendedTailUri: String = ""
+    @Volatile private var lastSyncedCrossfadeKey: String? = null
+    @Volatile private var lastPlayRequestAtMs: Long = 0L
+    @Volatile private var lastPlayRequestKey: String = ""
+
+    fun isInOrderAlbumPlaying(
+        contextUri: String = _nowPlaying.value.contextUri,
+        shuffleOn: Boolean = isShuffleOn(),
+    ): Boolean = SoloistPlaybackRules.isInOrderAlbumPlaying(contextUri, shuffleOn)
+
+    fun effectiveCrossfadeSeconds(
+        baseSeconds: Int = com.music.spotui.data.preferences.CrossfadePref.seconds,
+        contextUri: String = _nowPlaying.value.contextUri,
+        shuffleOn: Boolean = isShuffleOn(),
+    ): Int = SoloistPlaybackRules.effectiveCrossfadeSeconds(baseSeconds, contextUri, shuffleOn)
+
+    internal fun syncEffectiveCrossfade(
+        contextUri: String = _nowPlaying.value.contextUri,
+        shuffleOn: Boolean = isShuffleOn(),
+        force: Boolean = false,
+    ) {
+        val base = com.music.spotui.data.preferences.CrossfadePref.seconds
+        val autoMix = com.music.spotui.automix.AutoMix.on
+        val albumInOrder = isInOrderAlbumPlaying(contextUri, shuffleOn)
+        val effSec = SoloistPlaybackRules.effectiveCrossfadeSeconds(base, contextUri, shuffleOn)
+        val effAutoMix = SoloistPlaybackRules.effectiveAutoMixEnabled(autoMix, contextUri, shuffleOn)
+        val sig = "$albumInOrder|$effSec|$effAutoMix"
+        if (!force && sig == lastSyncedCrossfadeKey) return
+        lastSyncedCrossfadeKey = sig
+        com.music.spotui.soloist.SoloistEngine.syncCrossfadeConfig(
+            seconds = effSec,
+            autoMixOn = effAutoMix,
+        )
+        val runtime = app.myspoti.host.android.MyspotiRuntime
+        if (runtime.isStarted) {
+            runtime.spotify.player.crossfadeSeconds =
+                if (effAutoMix) com.music.spotui.data.preferences.TransitionPref.SPOTIFY_FADE_SECONDS else effSec
+        }
+    }
+
+    @Volatile private var userSelectedContextUri: String = ""
+    @Volatile private var userSelectedTrackUri: String = ""
+    @Volatile private var userSelectedAtMs: Long = 0L
+
+    private fun prefetchMissingQueueMeta(uris: List<String>) {
+        val missing = uris.asSequence()
+            .filter { it.startsWith(SPOTIFY_TRACK_PREFIX) && !trackMetaCache.containsKey(it) && !preservedContextByUri.containsKey(it) }
+            .distinct()
+            .take(10)
+            .filter { pendingQueueMetaUris.add(it) }
+            .toList()
+        if (missing.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            var resolvedAny = false
+            for (u in missing) {
+                try {
+                    val tr = api.catalog.track(u)
+                    val resolvedSong = Graph.api.songOf(tr)
+                    trackMetaCache[u] = resolvedSong
+                    com.music.spotui.soloist.SoloistSongCache.updateMetadata(
+                        context = Graph.app,
+                        trackUriOrId = u,
+                        title = resolvedSong.title,
+                        artist = resolvedSong.singer,
+                        album = resolvedSong.album,
+                        albumId = resolvedSong.albumId,
+                        coverUrl = resolvedSong.coverUri,
+                        durationMs = resolvedSong.durationMs.toLong(),
+                    )
+                    resolvedAny = true
+                } catch (_: Throwable) {
+                } finally {
+                    pendingQueueMetaUris.remove(u)
+                }
+            }
+            if (resolvedAny) {
+                main.post {
+                    val s = com.music.spotui.soloist.SoloistEngine.state.value
+                    val curUri = s.confirmedTrackUri ?: s.trackUri.orEmpty()
+                    if (curUri.isNotBlank() && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
+                        val fetchedDur = trackMetaCache[curUri]?.durationMs?.toLong()?.takeIf { it > 0L }
+                        if (fetchedDur != null && (durationMs <= 0L || kotlin.math.abs(durationMs - fetchedDur) > 3_000L)) {
+                            durationMs = fetchedDur
+                            com.music.spotui.soloist.SoloistEngine.syncKnownDuration(curUri, fetchedDur)
+                        }
+                        syncSoloistOwnedQueue(curUri, _queue.value.current, s.nextUris)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun promoteSoloistQueueFromNativeIfNeeded() {
+        if (AppShuffle.isActive) return
+        if (soloistQueue.snapshot().orderedUris.isNotEmpty()) return
+        val curUri = _nowPlaying.value.uri.takeIf { it.startsWith(SPOTIFY_TRACK_PREFIX) } ?: return
+        val curCtx = _nowPlaying.value.contextUri.ifBlank { null }
+        val contextUris = curCtx?.let(::preservedUrisFor)?.takeIf { it.isNotEmpty() }
+            ?: (listOf(curUri) + _queue.value.nextUp.mapNotNull { it.uri.takeIf { u -> u.startsWith(SPOTIFY_TRACK_PREFIX) } })
+        if (contextUris.isNotEmpty()) {
+            soloistQueue.syncPlainOrderAroundCurrent(
+                currentUri = curUri,
+                contextUri = curCtx,
+                plainOrder = contextUris,
+                userQueuedUris = _queue.value.queued.map { it.uri },
+            )
+        }
+    }
 
     private fun cacheSongsMeta(songs: List<SongsModel>) {
         for (s in songs) {
@@ -1803,6 +2136,114 @@ object SongPlayer {
      * Updates playback indicators, single-owner queue, and sliding window without consulting
      * Spotify WebView's stale `next` or track reports.
      */
+    private val recentTrackHistory = ArrayDeque<SongsModel>(24)
+
+    internal fun isSingleTrackRepeating(): Boolean {
+        val m = _repeatMode.value
+        if (m == LocalRepeat.ONE || m == LocalRepeat.ONCE) return true
+        if (m == LocalRepeat.ALL) {
+            val q = _queue.value
+            return q.queued.isEmpty() && q.nextUp.isEmpty()
+        }
+        return false
+    }
+
+    private fun resolveSongForUri(uri: String): SongsModel? {
+        if (uri.isBlank()) return null
+        return trackMetaCache[uri]
+            ?: preservedContextByUri[uri]
+            ?: AppShuffle.findSong(uri)
+            ?: _queue.value.let { q ->
+                q.current?.takeIf { SPOTIFY_TRACK_PREFIX + it.spotifyTrackId == uri }
+                    ?: q.queued.firstOrNull { it.uri == uri }?.song
+                    ?: q.nextUp.firstOrNull { it.uri == uri }?.song
+            }
+            ?: _nowPlaying.value.currentSongOrNull()?.takeIf { SPOTIFY_TRACK_PREFIX + it.spotifyTrackId == uri }
+    }
+
+    private fun fallbackPrevFromContext(contextUri: String, currentUri: String): SongsModel? {
+        val songs = preservedSongsFor(contextUri)
+        if (songs.size < 2) return null
+        val curId = trackIdOf(currentUri)
+        val idx = songs.indexOfFirst { it.spotifyTrackId == curId || SPOTIFY_TRACK_PREFIX + it.spotifyTrackId == currentUri }
+        return if (idx > 0) songs[idx - 1] else null
+    }
+
+    private fun resolvePreviousForTransition(
+        prevUri: String,
+        newUri: String,
+        newTrackId: String,
+        contextUri: String,
+        trackChanged: Boolean,
+    ): SongsModel? {
+        if (trackChanged && prevUri.isNotBlank() && prevUri != newUri) {
+            val topMatchesNew = recentTrackHistory.lastOrNull()?.let { SPOTIFY_TRACK_PREFIX + it.spotifyTrackId == newUri } == true
+            if (topMatchesNew) {
+                recentTrackHistory.removeLast()
+            } else {
+                resolveSongForUri(prevUri)?.let { out ->
+                    if (recentTrackHistory.lastOrNull()?.spotifyTrackId != out.spotifyTrackId) {
+                        if (recentTrackHistory.size >= 24) recentTrackHistory.removeFirst()
+                        recentTrackHistory.addLast(out)
+                    }
+                }
+            }
+        }
+        return recentTrackHistory.lastOrNull()?.takeIf { it.spotifyTrackId != newTrackId }
+            ?: AppShuffle.peekPreviousSong(newUri)?.takeIf { it.spotifyTrackId != newTrackId }
+            ?: _nowPlaying.value.prev?.takeIf { it.spotifyTrackId != newTrackId }
+            ?: fallbackPrevFromContext(contextUri, newUri)?.takeIf { it.spotifyTrackId != newTrackId }
+    }
+
+    @Volatile private var lastConfirmedSoloistUri = ""
+    @Volatile private var lastSoloistLedgerTickAtMs = 0L
+
+    private fun warmFromSoloistSongCache() {
+        com.music.spotui.soloist.SoloistSongCache.init(Graph.app)
+        scope.launch(Dispatchers.IO) {
+            val entries = com.music.spotui.soloist.SoloistSongCache.warmEntries(48)
+            if (entries.isEmpty()) return@launch
+            val coverUrls = ArrayList<String>(12)
+            for (entry in entries) {
+                if (entry.durationMs > 0L) {
+                    com.music.spotui.soloist.SoloistEngine.syncKnownDuration(entry.trackUri, entry.durationMs)
+                }
+                if (entry.title.isNotBlank()) {
+                    val model = SongsModel(
+                        id = songIdFor(entry.trackId, entry.trackUri),
+                        title = entry.title,
+                        album = entry.album,
+                        singer = entry.artist,
+                        coverUri = entry.coverUrl,
+                        url = buildSpotifyPlayQuery(entry.trackId, entry.title, entry.artist),
+                        spotifyTrackId = entry.trackId,
+                        durationMs = entry.durationMs.toInt(),
+                        albumId = entry.albumId,
+                    )
+                    trackMetaCache.putIfAbsent(entry.trackUri, model)
+                }
+                if (entry.coverUrl.isNotBlank() && coverUrls.size < 12) {
+                    coverUrls += entry.coverUrl
+                }
+            }
+            if (coverUrls.isNotEmpty()) {
+                val distinctCovers = coverUrls.distinct()
+                main.post {
+                    com.music.spotui.ui.immersive.player.PlayerCoverBitmapCache.preloadAdjacent(
+                        Graph.app,
+                        distinctCovers.take(5),
+                        scope,
+                    )
+                }
+                for (raw in distinctCovers) {
+                    val large = app.myspoti.host.android.Covers.large(raw)
+                    runCatching { com.bumptech.glide.Glide.with(Graph.app).load(large).preload() }
+                    com.music.spotui.ui.look.prewarmArtworkColors(Graph.app, large)
+                }
+            }
+        }
+    }
+
     private fun applySoloistState(s: com.music.spotui.soloist.SoloistEngine.State) {
         PerfTrace.measureMain("applySoloistState") {
         if (!acceptsSessionUpdates() || LocalPlayer.active.value || _activeDevice.value != null || routing) return
@@ -1817,7 +2258,19 @@ object SongPlayer {
         val id = trackIdOf(uri)
         val pending = pendingTrackId
         if (pending != null) {
-            if (id == pending || pendingItemUri == uri || SystemClock.elapsedRealtime() > pendingUntil) {
+            if (SoloistPlaybackRules.shouldClearPendingSkip(
+                    incomingTrackId = id,
+                    incomingUri = uri,
+                    confirmedTrackUri = s.confirmedTrackUri,
+                    confirmedAtMs = s.confirmedAtMs,
+                    pendingTrackId = pending,
+                    pendingItemUri = pendingItemUri,
+                    userSelectedAtMs = userSelectedAtMs,
+                    skipSentAtMs = skipSentAt,
+                    nowMs = SystemClock.elapsedRealtime(),
+                    pendingUntilMs = pendingUntil,
+                )
+            ) {
                 pendingTrackId = null
                 pendingItemUri = null
                 pendingSkip = 0
@@ -1830,26 +2283,11 @@ object SongPlayer {
         playing = resolvePlaying(!s.playing)
         bufferingState.value = pendingTrackId != null
         SpeakerKeepAlive.set(playing && _activeDevice.value == null)
-        if (s.durationMs > 0L) durationMs = s.durationMs
-        if (!seekHeld(uri)) {
-            val reported = s.positionMs
-            val audible = if (playing) com.music.spotui.soloist.SoloistEngine.audiblePositionMs(reported) else reported
-            positionMs = audible
-            positionAt = SystemClock.elapsedRealtime()
-        }
         val prevUri = _nowPlaying.value.uri
         val trackChanged = uri != prevUri
-        val activeCtxUri = AppShuffle.activeContextUri()
-        val effectiveCtx = when {
-            AppShuffle.isActiveFor(s.contextUri) && !activeCtxUri.isNullOrBlank() -> activeCtxUri
-            soloistQueue.preserveOrderOnContextAlias(s.contextUri) -> _nowPlaying.value.contextUri.ifBlank { s.contextUri.orEmpty() }
-            !s.contextUri.isNullOrBlank() && s.contextUri != "spotify:internal:revera" -> s.contextUri
-            currentContextUri.isNotBlank() -> currentContextUri
-            else -> _nowPlaying.value.contextUri
-        }
-        currentContextUri = effectiveCtx
-        if (id.isNotBlank()) currentTrackId = id
-
+        val soloistTrackChanged = trackChanged || uri != lastConfirmedSoloistUri
+        val predictedBefore = getCurrentPosition()
+        val lengthBefore = durationMs
         val cachedSong = trackMetaCache[uri]
             ?: preservedContextByUri[uri]
             ?: AppShuffle.findSong(uri)
@@ -1858,6 +2296,84 @@ object SongPlayer {
                     ?: q.queued.firstOrNull { it.uri == uri }?.song
                     ?: q.nextUp.firstOrNull { it.uri == uri }?.song
             }
+        val metaDur = cachedSong?.durationMs?.toLong()?.takeIf { it > 0L }
+        val resolvedDur = com.music.spotui.soloist.SoloistClockModel.resolveUiDurationMs(
+            trackChanged = soloistTrackChanged,
+            reportedDurationMs = s.durationMs,
+            metaDurationMs = metaDur,
+            currentDurationMs = durationMs,
+        )
+        if (resolvedDur > 0L) {
+            durationMs = resolvedDur
+            com.music.spotui.soloist.SoloistEngine.syncKnownDuration(uri, resolvedDur)
+        } else if (soloistTrackChanged) {
+            durationMs = 0L
+            prefetchMissingQueueMeta(listOf(uri))
+        }
+        val reported = s.positionMs
+        val audible = com.music.spotui.soloist.SoloistEngine.audiblePositionMs(reported)
+        val sameTrackRestarted = !trackChanged && LocalRepeat.pageRestarted(
+            sameSong = true,
+            beforeMs = predictedBefore,
+            lengthMs = lengthBefore,
+            nowMs = audible,
+        )
+        if (sameTrackRestarted) {
+            seekUntil = 0L
+            positionMs = audible
+            positionAt = SystemClock.elapsedRealtime()
+            if (_repeatMode.value == LocalRepeat.ONCE) {
+                AppLog.d("repeat once: Soloist replayed $uri, back to off")
+                setRepeatMode(LocalRepeat.OFF)
+            }
+        } else if (seekHeld(uri)) {
+            val playedSince = (SystemClock.elapsedRealtime() - seekAt).coerceAtLeast(0L)
+            if ((audible >= seekTarget - SEEK_NEAR_MS && audible <= seekTarget + playedSince + SEEK_NEAR_MS) ||
+                (reported >= seekTarget - SEEK_NEAR_MS && reported <= seekTarget + playedSince + SEEK_NEAR_MS) ||
+                playedSince > 2_500L
+            ) {
+                seekUntil = 0L
+                positionMs = audible
+                positionAt = SystemClock.elapsedRealtime()
+            }
+        } else {
+            positionMs = audible
+            positionAt = SystemClock.elapsedRealtime()
+        }
+        val activeCtxUri = AppShuffle.activeContextUri()
+        val staleRemoteCtx = SoloistPlaybackRules.isStaleRemoteContext(
+            reportedContextUri = s.contextUri,
+            userSelectedContextUri = userSelectedContextUri,
+            currentTrackUri = uri,
+            userSelectedTrackUri = userSelectedTrackUri,
+            preservedContainsUri = preservedContextUri == userSelectedContextUri && preservedContextByUri.containsKey(uri),
+            withinSelectionWindow = SystemClock.elapsedRealtime() - userSelectedAtMs < 15_000L,
+            hasQueueSession = soloistQueue.hasSession(),
+            usedSingleTrackFallback = com.music.spotui.soloist.SoloistEngine.lastPlayUsedSingleTrackFallback,
+        )
+        if (staleRemoteCtx && !soloistQueue.hasSession() && !AppShuffle.isActiveFor(userSelectedContextUri)) {
+            val preserved = preservedUrisFor(userSelectedContextUri)
+            if (preserved.isNotEmpty() && uri in preserved) {
+                soloistQueue.selectOrSwitch(userSelectedContextUri, uri, preserved, shuffle = false)
+                val upcoming = soloistQueue.contextUpcoming()
+                if (upcoming.isNotEmpty()) {
+                    scope.launch(Dispatchers.IO) {
+                        com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(upcoming)
+                    }
+                }
+            }
+        }
+        val effectiveCtx = when {
+            AppShuffle.isActiveFor(s.contextUri) && !activeCtxUri.isNullOrBlank() -> activeCtxUri
+            staleRemoteCtx -> userSelectedContextUri
+            soloistQueue.preserveOrderOnContextAlias(s.contextUri) -> _nowPlaying.value.contextUri.ifBlank { s.contextUri.orEmpty() }
+            !s.contextUri.isNullOrBlank() && s.contextUri != "spotify:internal:revera" -> s.contextUri
+            currentContextUri.isNotBlank() -> currentContextUri
+            else -> _nowPlaying.value.contextUri
+        }
+        currentContextUri = effectiveCtx
+        if (id.isNotBlank()) currentTrackId = id
+
         val song = cachedSong ?: s.title?.takeIf { it.isNotBlank() }?.let { title ->
             SongsModel(
                 id = songIdFor(id, uri),
@@ -1871,12 +2387,12 @@ object SongPlayer {
             ).also { trackMetaCache.putIfAbsent(uri, it) }
         }
 
-        // Keep single-owner queue synchronized & extend sliding window as playback nears the end.
-        syncSoloistOwnedQueue(uri, song)
+        // Keep queue synchronized & extend sliding window only when Revera manages order.
+        syncSoloistOwnedQueue(uri, song, if (staleRemoteCtx) emptyList() else s.nextUris)
 
         val liveQ = _queue.value
         val nextSong = liveQ.queued.firstOrNull()?.song ?: liveQ.nextUp.firstOrNull()?.song
-        val prevSong = _nowPlaying.value.prev?.takeIf { trackChanged && it.spotifyTrackId != id } ?: _nowPlaying.value.prev
+        val prevSong = resolvePreviousForTransition(prevUri, uri, id, effectiveCtx, trackChanged)
         _nowPlaying.value = NowPlaying(
             contextUri = effectiveCtx,
             contextName = knownContextName(effectiveCtx),
@@ -1890,8 +2406,36 @@ object SongPlayer {
 
         val state = boundState
         if (state != null) {
-            val dealt = AppShuffle.onPage(effectiveCtx, uri, shuffle = false, trusted = true)
-            state.shuffle.value = dealt || (!AppShuffle.isActive && s.shuffle)
+            val holdingShuffle = SystemClock.elapsedRealtime() < shuffleWantedUntil
+            val dealt = AppShuffle.onPage(effectiveCtx, uri, shuffle = false, trusted = !holdingShuffle)
+            if (holdingShuffle && s.shuffle == shuffleWanted) shuffleWantedUntil = 0L
+            if (dealt || AppShuffle.isActive) {
+                state.shuffle.value = true
+            } else if (!com.music.spotui.ui.screens.SmartShuffle.matchesContext(effectiveCtx)) {
+                // Keep sticky shuffle ON if the user enabled it (Soloist reports s.shuffle=false for windowed/single queues).
+                if (state.shuffle.value != true && (!holdingShuffle || s.shuffle == shuffleWanted) && s.shuffle) {
+                    state.shuffle.value = true
+                } else if (state.shuffle.value == true && effectiveCtx.isNotBlank() && uri.startsWith(SPOTIFY_TRACK_PREFIX)) {
+                    val preserved = preservedSongsFor(effectiveCtx)
+                    if (preserved.size >= 2 && com.music.spotui.data.preferences.AppShufflePref.on && !AppShuffle.isActiveFor(effectiveCtx)) {
+                        AppShuffle.armFromClick(effectiveCtx, uri, preserved)
+                    }
+                }
+            }
+            val soloistRepeatMode = when (s.repeat) {
+                "track" -> LocalRepeat.ONE
+                "context" -> LocalRepeat.ALL
+                else -> LocalRepeat.OFF
+            }
+            val repeatHeld = SystemClock.elapsedRealtime() < repeatWantedUntil
+            if (repeatHeld && soloistRepeatMode == LocalRepeat.pageMode(repeatWanted)) repeatWantedUntil = 0L
+            if (!repeatHeld || soloistRepeatMode == LocalRepeat.pageMode(repeatWanted)) {
+                if (!(soloistRepeatMode == LocalRepeat.ONE && _repeatMode.value == LocalRepeat.ONCE)) {
+                    _repeatMode.value = soloistRepeatMode
+                }
+                state.repeat.value = _repeatMode.value != LocalRepeat.OFF
+            }
+            syncEffectiveCrossfade(contextUri = effectiveCtx, shuffleOn = state.shuffle.value)
             if (trackChanged && prevUri.startsWith(SPOTIFY_TRACK_PREFIX) && uri.startsWith(SPOTIFY_TRACK_PREFIX) && !adState.value) {
                 val redirected = AppShuffle.onAutomaticTransition(
                     contextUri = effectiveCtx,
@@ -1920,11 +2464,60 @@ object SongPlayer {
                 state.updatePlayingState(playing)
                 pushNotification(null, state.likeState.value)
             }
+        } else {
+            syncEffectiveCrossfade(contextUri = effectiveCtx, shuffleOn = s.shuffle)
         }
         if (playing && !isBuffering && uri.isNotBlank()) {
             PerfTrace.markAudioConfirmed(uri, "soloist")
+            com.music.spotui.soloist.SoloistEngine.recordConfirmedAudio()
         }
-        if (trackChanged) {
+        val nowLedgerMs = SystemClock.elapsedRealtime()
+        val cacheEnabled = com.music.spotui.data.AppStorage.cacheTracks
+        val ctxTitle = knownContextName(effectiveCtx)
+        if (soloistTrackChanged || sameTrackRestarted) {
+            lastSoloistLedgerTickAtMs = if (playing && !isBuffering) nowLedgerMs else 0L
+            com.music.spotui.soloist.SoloistSongCache.recordPlayStart(
+                context = Graph.app,
+                trackUriOrId = uri,
+                title = song?.title ?: s.title.orEmpty(),
+                artist = song?.singer ?: s.artists.orEmpty(),
+                album = song?.album ?: s.album.orEmpty(),
+                albumId = song?.albumId.orEmpty(),
+                coverUrl = song?.coverUri ?: s.coverUrl.orEmpty(),
+                durationMs = resolvedDur.takeIf { it > 0L } ?: durationMs,
+                contextUri = effectiveCtx,
+                contextName = ctxTitle,
+                markAudioCached = cacheEnabled,
+                incrementPlayCount = true,
+            )
+        } else if (playing && !isBuffering) {
+            val prevTick = lastSoloistLedgerTickAtMs
+            lastSoloistLedgerTickAtMs = nowLedgerMs
+            if (prevTick > 0L && nowLedgerMs > prevTick) {
+                com.music.spotui.soloist.SoloistSongCache.recordListenProgress(
+                    context = Graph.app,
+                    trackUriOrId = uri,
+                    deltaPlayedMs = nowLedgerMs - prevTick,
+                    markAudioCached = cacheEnabled,
+                )
+            }
+            if (song != null) {
+                com.music.spotui.soloist.SoloistSongCache.updateMetadata(
+                    context = Graph.app,
+                    trackUriOrId = uri,
+                    title = song.title,
+                    artist = song.singer,
+                    album = song.album,
+                    albumId = song.albumId,
+                    coverUrl = song.coverUri,
+                    durationMs = resolvedDur.takeIf { it > 0L } ?: durationMs,
+                )
+            }
+        } else {
+            lastSoloistLedgerTickAtMs = 0L
+        }
+        if (soloistTrackChanged) {
+            lastConfirmedSoloistUri = uri
             AppLog.d("[SOLOIST] engine_confirmed track=$uri ${queueTag()}")
             refreshCurrentLiked()
             preloadUpcomingTracks(uri)
@@ -1932,7 +2525,11 @@ object SongPlayer {
         }
     }
 
-    private fun syncSoloistOwnedQueue(currentUri: String, currentSong: SongsModel?) {
+    private fun syncSoloistOwnedQueue(
+        currentUri: String,
+        currentSong: SongsModel?,
+        serverNextUris: List<String> = emptyList(),
+    ) {
         val shuffledUpcoming = AppShuffle.upcomingForDisplay(currentUri)
         if (shuffledUpcoming != null) {
             val liveQ = _queue.value
@@ -1955,15 +2552,56 @@ object SongPlayer {
             val beforeQueued = curSnap.userQueuedUris.firstOrNull() == currentUri
             soloistQueue.syncCurrentUri(currentUri)
             val updated = soloistQueue.snapshot()
+            val contextNextUris = soloistQueue.contextUpcoming()
             val queuedItems = buildQueueItemsFromUris(updated.userQueuedUris, provider = "queue")
-            val nextItems = buildQueueItemsFromUris(updated.upcomingUris, provider = "context")
+            val nextItems = buildQueueItemsFromUris(contextNextUris, provider = "context")
             previewQueueOrder(currentSong ?: _queue.value.current, queuedItems, nextItems, holdMs = 30_000L)
             if (beforeQueued || soloistQueue.needsWindowExtension()) {
-                val nextWin = updated.windowUris.drop(1)
-                if (nextWin.isNotEmpty()) {
-                    AppLog.d("[SOLOIST] window_extend unshuffled current=$currentUri upcoming=${nextWin.size}")
-                    scope.launch(Dispatchers.IO) { com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(nextWin) }
+                soloistQueue.markWindowPushed(contextNextUris.lastOrNull())
+                if (contextNextUris.isNotEmpty() || updated.userQueuedUris.isNotEmpty()) {
+                    AppLog.d("[SOLOIST] window_extend managed current=$currentUri upcoming=${contextNextUris.size}")
+                    scope.launch(Dispatchers.IO) { com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(contextNextUris) }
                 }
+            }
+            return
+        }
+        // Native Sequential Mode: mirror Soloist WebSocket next_tracks passively into the Queue UI
+        // (falling back to preserved context slice before WS get_queue lands) without sending set_queue.
+        val serverUris = serverNextUris
+            .asSequence()
+            .map { it.substringBefore('|').trim() }
+            .filter { it.startsWith("spotify:") && it != currentUri }
+            .take(SoloistQueueController.WINDOW_DEFAULT_SIZE)
+            .toList()
+        if (serverUris.isNotEmpty()) {
+            val mirrored = buildQueueItemsFromUris(serverUris, provider = "context")
+            if (mirrored.size < minOf(serverUris.size, 8)) {
+                prefetchMissingQueueMeta(serverUris)
+            }
+            if (mirrored.isNotEmpty()) {
+                _queue.value = EngineQueue(
+                    current = currentSong ?: _queue.value.current,
+                    queued = emptyList(),
+                    nextUp = mirrored,
+                )
+                preloadAdjacentArtwork()
+            }
+        } else if (currentContextUri.isNotBlank()) {
+            val preserved = preservedUrisFor(currentContextUri)
+            val idx = preserved.indexOf(currentUri)
+            val afterUris = if (idx >= 0 && idx + 1 < preserved.size) {
+                preserved.subList(idx + 1, minOf(preserved.size, idx + 1 + SoloistQueueController.WINDOW_DEFAULT_SIZE))
+            } else {
+                emptyList()
+            }
+            val nextItems = buildQueueItemsFromUris(afterUris, provider = "context")
+            if (nextItems.isNotEmpty() || currentSong != null) {
+                _queue.value = EngineQueue(
+                    current = currentSong ?: _queue.value.current,
+                    queued = emptyList(),
+                    nextUp = nextItems,
+                )
+                preloadAdjacentArtwork()
             }
         }
     }
@@ -2025,11 +2663,51 @@ object SongPlayer {
         }
     }
 
+    private fun preloadAdjacentArtwork() {
+        val np = _nowPlaying.value
+        val q = _queue.value
+        val adjacentUrls = buildList {
+            np.prev?.coverUri?.takeIf { it.isNotBlank() }?.let(::add)
+            recentTrackHistory.takeLast(2).forEach { s ->
+                s.coverUri.takeIf { it.isNotBlank() }?.let(::add)
+            }
+            for (item in q.queued) {
+                item.song.coverUri.takeIf { it.isNotBlank() }?.let(::add)
+                if (size >= 4) break
+            }
+            for (item in q.nextUp) {
+                item.song.coverUri.takeIf { it.isNotBlank() }?.let(::add)
+                if (size >= 6) break
+            }
+            np.next?.coverUri?.takeIf { it.isNotBlank() }?.let(::add)
+            q.current?.coverUri?.takeIf { it.isNotBlank() }?.let(::add)
+        }.distinct().take(7)
+        if (adjacentUrls.isEmpty()) return
+        val key = adjacentUrls.joinToString("|")
+        if (key == lastPreloadedArtworkKey) return
+        lastPreloadedArtworkKey = key
+        val runPreload = {
+            com.music.spotui.ui.immersive.player.PlayerCoverBitmapCache.preloadAdjacent(Graph.app, adjacentUrls, scope)
+            scope.launch(Dispatchers.IO) {
+                for (raw in adjacentUrls) {
+                    runCatching {
+                        val large = app.myspoti.host.android.Covers.large(raw)
+                        com.music.spotui.ui.look.prewarmArtworkColors(Graph.app, large)
+                        Palette.prewarm(Graph.app, raw)
+                        if (large != raw) Palette.prewarm(Graph.app, large)
+                    }
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) runPreload() else main.post { runPreload() }
+    }
+
     /**
      * Plans and preloads the next 1-2 upcoming tracks keyed strictly by track ID via
      * [app.myspoti.extensions.QueueLookahead.planNextById] so list reorders only re-plan changed tracks.
      */
     fun preloadUpcomingTracks(currentUri: String = _nowPlaying.value.uri) {
+        preloadAdjacentArtwork()
         val engineCount = com.music.spotui.soloist.SoloistEngine.effectivePreloadCount()
         val count = if (engineCount > 0) engineCount.coerceAtLeast(2) else if (preservedContextSongs.isNotEmpty() && preservedContextUri == _nowPlaying.value.contextUri) 1 else 0
         if (count <= 0) return
@@ -2050,7 +2728,7 @@ object SongPlayer {
         val (toPlan, activeWindow) = app.myspoti.extensions.QueueLookahead.planNextById(
             upcomingTrackIds = upcomingIds,
             alreadyPlannedIds = lastPreloadedUpcomingIds,
-            maxCount = count.coerceAtMost(2),
+            maxCount = count.coerceAtMost(3),
         )
         lastPreloadedUpcomingIds = activeWindow
         if (toPlan.isEmpty()) return
@@ -2061,11 +2739,6 @@ object SongPlayer {
         scope.launch(Dispatchers.IO) {
             for (tid in toPlan) {
                 val upcoming = songsById[tid] ?: continue
-                runCatching {
-                    if (upcoming.coverUri.isNotBlank()) {
-                        com.bumptech.glide.Glide.with(Graph.app).load(upcoming.coverUri).preload()
-                    }
-                }
                 runCatching {
                     com.music.spotui.data.api.LyricsApi.fetch(
                         com.music.spotui.data.api.LyricsApi.Track(
@@ -3041,8 +3714,41 @@ object SongPlayer {
         // Tapped on the restored mini player while the Web Player is still loading.
         if (!stateSeen) resumeWhenReady = true
         val uri = _nowPlaying.value.uri
-        if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback && com.music.spotui.soloist.SoloistEngine.resume()) {
-            bufferingState.value = false
+        if (com.music.spotui.data.preferences.LastSession.shouldWakeSoloistOnColdPlay(
+                hasRemoteDevice = _activeDevice.value != null,
+                restoredUri = uri,
+                soloistHandlingPlayback = com.music.spotui.soloist.SoloistEngine.isHandlingPlayback,
+                soloistPrimaryPreferred = com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred,
+                soloistHasLoadedTrack = com.music.spotui.soloist.SoloistEngine.hasLoadedTrack(),
+            )
+        ) {
+            val np = _nowPlaying.value
+            val resumePos = getCurrentPosition().coerceAtLeast(0L)
+            val ctx = np.contextUri.ifBlank { null }
+            val songs = preservedSongsFor(ctx).ifEmpty {
+                (listOfNotNull(_queue.value.current) + _queue.value.nextUp.map { it.song })
+            }
+            playSong(
+                song = uri,
+                songs = songs,
+                contextUri = ctx,
+                positionMs = resumePos,
+                askExtensions = false,
+            )
+            return
+        }
+        if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
+            if (com.music.spotui.soloist.SoloistEngine.resume()) {
+                bufferingState.value = false
+            } else {
+                val useSoloist = _activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify
+                transport(pullBack = !useSoloist, checkAfter = true) {
+                    if (useSoloist && com.music.spotui.soloist.SoloistEngine.transferHere(play = true)) {
+                        return@transport
+                    }
+                    api.player.resume()
+                }
+            }
         } else {
             val useSoloist = _activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify
             transport(pullBack = !useSoloist, checkAfter = true) {
@@ -3486,6 +4192,7 @@ object SongPlayer {
         if (LocalPlayer.active.value) { YtmDownloadRadio.pause(); LocalPlayer.pause(); return }
         intendPaused()
         positionMs = getCurrentPosition(); positionAt = SystemClock.elapsedRealtime(); playing = false
+        persistPlaybackSnapshot()
         if (send) {
             if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback && com.music.spotui.soloist.SoloistEngine.pause()) {
                 return
@@ -3561,7 +4268,7 @@ object SongPlayer {
             Note here: Another device took playback without being picked here: its commands are refused on a free account.
             Bring the music back before skipping, instead of leaving the screen on the last song (reported after 10 and again after 19 songs).
         */
-        if (NativeAudio.on && _activeDevice.value != null && chosenRemote == null) {
+        if (NativeAudio.on && _activeDevice.value != null && chosenRemote == null && hasActiveLocalSession()) {
             scope.launch {
                 takeBackPlayback()
                 if (_activeDevice.value == null)
@@ -3586,7 +4293,23 @@ object SongPlayer {
         // player stuck until reloaded), and each song skipped through asks for a licence.
         val now = SystemClock.elapsedRealtime()
         if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
-            val snap = soloistQueue.snapshot()
+            var snap = soloistQueue.snapshot()
+            if (snap.userQueuedUris.isEmpty() && snap.orderedUris.isEmpty()) {
+                val expectedCtx = currentContextUri.ifBlank { userSelectedContextUri }
+                val remoteCtx = com.music.spotui.soloist.SoloistEngine.state.value.contextUri
+                val remoteMismatch = expectedCtx.isNotBlank() && (
+                    (!remoteCtx.isNullOrBlank() && remoteCtx != expectedCtx) ||
+                        com.music.spotui.soloist.SoloistEngine.lastPlayUsedSingleTrackFallback
+                    )
+                if (remoteMismatch) {
+                    val curUri = _nowPlaying.value.uri
+                    val preserved = preservedUrisFor(expectedCtx)
+                    if (curUri.startsWith(SPOTIFY_TRACK_PREFIX) && curUri in preserved) {
+                        soloistQueue.selectOrSwitch(expectedCtx, curUri, preserved, shuffle = false)
+                        snap = soloistQueue.snapshot()
+                    }
+                }
+            }
             if (snap.userQueuedUris.isNotEmpty() || snap.orderedUris.isNotEmpty()) {
                 val nextUri = soloistQueue.skipForward(_repeatMode.value, naturalEnd = false)
                 if (nextUri != null) {
@@ -3617,7 +4340,49 @@ object SongPlayer {
                 skipSentAt = now
                 positionMs = 0L
                 positionAt = now
-                showSkipTarget()
+                // Optimistically advance mirrored queue + nowPlaying so rapid consecutive skips stay
+                // locked to the new upcoming cover/title before Soloist WS track_changed lands.
+                val curQ = _queue.value
+                val (nextSong, remQueued, remNext) = when {
+                    curQ.queued.isNotEmpty() -> Triple(curQ.queued.first().song, curQ.queued.drop(1), curQ.nextUp)
+                    curQ.nextUp.isNotEmpty() -> Triple(curQ.nextUp.first().song, emptyList(), curQ.nextUp.drop(1))
+                    else -> Triple(_nowPlaying.value.next, emptyList(), emptyList())
+                }
+                nextSong?.let { n ->
+                    val nextUri = n.spotifyTrackId.takeIf { it.isNotBlank() }?.let { SPOTIFY_TRACK_PREFIX + it }.orEmpty()
+                    val prevSong = curQ.current ?: _nowPlaying.value.currentSongOrNull()
+                    previewQueueOrder(n, remQueued, remNext, holdMs = 3_000L)
+                    if (nextUri.isNotBlank()) {
+                        val npCur = _nowPlaying.value
+                        _nowPlaying.value = npCur.copy(
+                            uri = nextUri,
+                            explicit = n.explicit,
+                            albumUri = n.albumId.takeIf { it.isNotBlank() }?.let { "spotify:album:$it" } ?: npCur.albumUri,
+                            prev = prevSong?.takeIf { it.spotifyTrackId != n.spotifyTrackId } ?: npCur.prev,
+                            next = remQueued.firstOrNull()?.song ?: remNext.firstOrNull()?.song,
+                        )
+                    }
+                    boundState?.updateSongState(
+                        n.coverUri,
+                        n.title,
+                        n.singer,
+                        true,
+                        n.id,
+                        (boundState?.indexOfSongId(n.id) ?: -1).coerceAtLeast(0),
+                        n.album,
+                    )
+                    val nextDur = n.durationMs.toLong()
+                    if (nextDur > 0L) {
+                        durationMs = nextDur
+                        if (nextUri.isNotBlank()) {
+                            com.music.spotui.soloist.SoloistEngine.syncKnownDuration(nextUri, nextDur)
+                        }
+                    } else {
+                        durationMs = 0L
+                    }
+                    pushNotification(n, likedFor(nextUri, library[nextUri] ?: false))
+                    if (nextUri.isNotBlank()) preloadUpcomingTracks(nextUri)
+                }
                 return
             }
         }
@@ -3823,33 +4588,35 @@ object SongPlayer {
         return "shuffle=$shuf next=[$up]"
     }
 
-    fun previous(by: String = "user") {
+    fun previous(by: String = "user", allowRestart: Boolean = true) {
         PerfTrace.measureMain("previous") {
-        AppLog.d("previous asked by $by")
+        AppLog.d("previous asked by $by allowRestart=$allowRestart")
         userActed()
         Haptics.click()
-        if (YtmWebPlayback.active || (!LocalPlayer.active.value && YtmRuntime.chosen && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) { YtmWebPlayback.step(false); return }
-        if (stepWhileRoutingOrCold(forward = false)) return
+        if (YtmWebPlayback.active || (!LocalPlayer.active.value && YtmRuntime.chosen && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) {
+            YtmWebPlayback.step(false, restartAllowed = allowRestart); return
+        }
+        if (stepWhileRoutingOrCold(forward = false, restartAllowed = allowRestart)) return
         if (MixedPlaylistQueue.active) {
-            if (getCurrentPosition() > 3_000L) seekTo(0L) else MixedPlaylistQueue.step(forward = false)
+            if (allowRestart && getCurrentPosition() > 3_000L) seekTo(0L) else MixedPlaylistQueue.step(forward = false)
             return
         }
-        if (LocalPlayer.active.value) { LocalPlayer.previous(); return }
+        if (LocalPlayer.active.value) {
+            if (allowRestart) LocalPlayer.previous() else LocalPlayer.previousItem()
+            return
+        }
         cancelRepeatOnce("previous")
         if (_activeDevice.value == null &&
             (com.music.spotui.video.ReveraMusicVideoController.queueOnlyActive ||
                 (com.music.spotui.data.preferences.VideoQueuePref.enabled && com.music.spotui.data.preferences.MusicVideoPref.on))
         ) {
-            if (getCurrentPosition() > 3_000L) seekTo(0L)
+            if (allowRestart && getCurrentPosition() > 3_000L) seekTo(0L)
             else if (!stepVideoQueue(forward = false)) seekTo(0L)
             return
         }
-        if (getCurrentPosition() <= 3_000) com.music.spotui.extensions.Extensions.skipAsked("backward")
+        val shouldGoBackTrack = SoloistPlaybackRules.shouldStepBackTrack(allowRestart, getCurrentPosition())
+        if (shouldGoBackTrack) com.music.spotui.extensions.Extensions.skipAsked("backward")
         intendPlaying()
-        // A previous counts as -1 in the burst. Skips still waiting to be sent (nexts tapped
-        // within SKIP_BURST_MS) just lose one: next, next, previous is one next, and nothing
-        // is sent for the previous. Once the burst has left (or there is none), previous is a
-        // plain one, and the burst is forgotten so it cannot send or verify anything later.
         if (pendingSkips > 0) {
             pendingSkips--
             burstTaps--
@@ -3858,12 +4625,11 @@ object SongPlayer {
             if (pendingSkips == 0) main.removeCallbacks(sendSkips)
             return
         }
-        // Off a song Spotify played for want of an extension (a previous that goes back a song).
-        if (getCurrentPosition() <= 3_000) _nowPlaying.value.prev?.let { t ->
+        if (shouldGoBackTrack) _nowPlaying.value.prev?.let { t ->
             val songs = listOf(t) + upcomingSongs(_queue.value.current ?: t).filter { it.spotifyTrackId != t.spotifyTrackId }
             if (backToExtensions(t, trackIdOf(_nowPlaying.value.uri), songs, forward = false) { intendPlaying(); transport(pullBack = false) { api.player.previous() } }) return
         }
-        if (getCurrentPosition() <= 3_000L && _activeDevice.value == null &&
+        if (shouldGoBackTrack && _activeDevice.value == null &&
             AppShuffle.advance(forward = false, repeatMode = _repeatMode.value, naturalEnd = false, userQueued = false)
         ) return
         cancelBurst()
@@ -3872,8 +4638,37 @@ object SongPlayer {
         positionMs = 0L
         positionAt = now
         if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
-            if (getCurrentPosition() <= 3_000L) {
-                val snapBefore = soloistQueue.snapshot()
+            if (!shouldGoBackTrack) {
+                // Past 3 s audible: seek directly to 0 ms for instant, gapless restart without track reload.
+                if (com.music.spotui.soloist.SoloistEngine.seek(0L)) {
+                    pendingSkip = 0
+                    pendingTrackId = null
+                    pendingItemUri = null
+                    seekUri = _nowPlaying.value.uri
+                    seekTarget = 0L
+                    seekAt = now
+                    seekUntil = now + SEEK_HOLD_MS
+                    return
+                }
+            }
+            if (shouldGoBackTrack) {
+                var snapBefore = soloistQueue.snapshot()
+                if (snapBefore.orderedUris.isEmpty()) {
+                    val expectedCtx = currentContextUri.ifBlank { userSelectedContextUri }
+                    val remoteCtx = com.music.spotui.soloist.SoloistEngine.state.value.contextUri
+                    val remoteMismatch = expectedCtx.isNotBlank() && (
+                        (!remoteCtx.isNullOrBlank() && remoteCtx != expectedCtx) ||
+                            com.music.spotui.soloist.SoloistEngine.lastPlayUsedSingleTrackFallback
+                        )
+                    if (remoteMismatch) {
+                        val curUri = _nowPlaying.value.uri
+                        val preserved = preservedUrisFor(expectedCtx)
+                        if (curUri.startsWith(SPOTIFY_TRACK_PREFIX) && curUri in preserved) {
+                            soloistQueue.selectOrSwitch(expectedCtx, curUri, preserved, shuffle = false)
+                            snapBefore = soloistQueue.snapshot()
+                        }
+                    }
+                }
                 if (snapBefore.orderedUris.isNotEmpty()) {
                     val prevUri = soloistQueue.skipBackward()
                     if (prevUri != null) {
@@ -3895,10 +4690,51 @@ object SongPlayer {
                     }
                 }
             }
-            if (com.music.spotui.soloist.SoloistEngine.previous()) {
+            if (com.music.spotui.soloist.SoloistEngine.previous(forcePreviousTrack = shouldGoBackTrack)) {
                 pendingSkip = 0
                 pendingTrackId = null
                 pendingItemUri = null
+                if (shouldGoBackTrack) {
+                    _nowPlaying.value.prev?.let { p ->
+                        val prevUri = p.spotifyTrackId.takeIf { it.isNotBlank() }?.let { SPOTIFY_TRACK_PREFIX + it }.orEmpty()
+                        val curQ = _queue.value
+                        val oldCur = curQ.current ?: _nowPlaying.value.currentSongOrNull()
+                        val prependedNext = if (oldCur != null && oldCur.spotifyTrackId != p.spotifyTrackId) {
+                            val oldUri = oldCur.spotifyTrackId.takeIf { it.isNotBlank() }?.let { SPOTIFY_TRACK_PREFIX + it }.orEmpty()
+                            listOf(QueueItem(oldCur, oldUri, "", "context")) + curQ.nextUp.filterNot { it.uri == oldUri }
+                        } else {
+                            curQ.nextUp
+                        }
+                        previewQueueOrder(p, curQ.queued, prependedNext, holdMs = 3_000L)
+                        if (prevUri.isNotBlank()) {
+                            val npCur = _nowPlaying.value
+                            if (recentTrackHistory.lastOrNull()?.let { SPOTIFY_TRACK_PREFIX + it.spotifyTrackId == prevUri } == true) {
+                                recentTrackHistory.removeLast()
+                            }
+                            val nextPrev = recentTrackHistory.lastOrNull()?.takeIf { it.spotifyTrackId != p.spotifyTrackId }
+                                ?: fallbackPrevFromContext(npCur.contextUri, prevUri)?.takeIf { it.spotifyTrackId != p.spotifyTrackId }
+                            _nowPlaying.value = npCur.copy(
+                                uri = prevUri,
+                                explicit = p.explicit,
+                                albumUri = p.albumId.takeIf { it.isNotBlank() }?.let { "spotify:album:$it" } ?: npCur.albumUri,
+                                prev = nextPrev,
+                                next = oldCur ?: npCur.next,
+                            )
+                        }
+                        boundState?.updateSongState(
+                            p.coverUri,
+                            p.title,
+                            p.singer,
+                            true,
+                            p.id,
+                            (boundState?.indexOfSongId(p.id) ?: -1).coerceAtLeast(0),
+                            p.album,
+                        )
+                        val prevDur = p.durationMs.toLong()
+                        durationMs = if (prevDur > 0L) prevDur else 0L
+                        pushNotification(p, likedFor(prevUri, library[prevUri] ?: false))
+                    }
+                }
                 return
             }
         }
@@ -4038,11 +4874,46 @@ object SongPlayer {
     /** The list and order of the last play, kept for the replays that name a song only. */
     @Volatile private var playedOrder: Pair<String, List<String>?>? = null
 
-    private fun endSmartShuffle(ctx: String) {
-        if (smartPlayed != ctx) return
+    private fun sameContextUri(a: String?, b: String?): Boolean {
+        if (a.isNullOrBlank() || b.isNullOrBlank()) return a.orEmpty() == b.orEmpty()
+        if (a == b) return true
+        val ca = AppShuffle.canonicalContextUri(a)
+        val cb = AppShuffle.canonicalContextUri(b)
+        return ca.isNotEmpty() && ca == cb
+    }
+
+    /** Turns Smart Shuffle off synchronously and restores original order without interrupting the playing song. */
+    fun disableSmartShuffle(ctx: String? = null) {
+        val targetCtx = ctx?.takeIf { it.isNotBlank() } ?: _nowPlaying.value.contextUri
+        com.music.spotui.ui.screens.SmartShuffle.on.value = null
+        com.music.spotui.ui.screens.SmartShuffle.recommended.value = emptySet()
         smartPlayed = null
-        if (_nowPlaying.value.contextUri != ctx) return
-        restorePlainOrder(ctx)
+        AppShuffle.clearSmartOrder()
+        boundState?.shuffle?.value = false
+        shuffleWanted = false
+        lastTrackPrefs().edit().putBoolean("shuffle", false).apply()
+        if (targetCtx.isNotBlank() && !restorePlainOrder(targetCtx)) {
+            AppShuffle.restoreOriginalOrderAsync(targetCtx, _nowPlaying.value.uri)
+        }
+        if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
+            com.music.spotui.soloist.SoloistEngine.setShuffle(false)
+        } else {
+            command { api.player.setShuffle(false) }
+        }
+        syncEffectiveCrossfade(contextUri = targetCtx, shuffleOn = false)
+        pushNotification(null, boundState?.likeState?.value ?: false)
+    }
+
+    private fun endSmartShuffle(ctx: String) {
+        val sp = smartPlayed
+        if (sp == null || !sameContextUri(sp, ctx)) return
+        smartPlayed = null
+        AppShuffle.clearSmartOrder()
+        val curCtx = _nowPlaying.value.contextUri
+        if (!sameContextUri(curCtx, ctx)) return
+        if (!restorePlainOrder(curCtx)) {
+            AppShuffle.restoreOriginalOrderAsync(curCtx, _nowPlaying.value.uri)
+        }
     }
 
     /**
@@ -4057,8 +4928,8 @@ object SongPlayer {
     ) {
         val currentUri = "spotify:track:${currentSong.spotifyTrackId}"
         val mixedUris = mixed.mapNotNull { s -> s.spotifyTrackId.takeIf { it.isNotBlank() }?.let { "$SPOTIFY_TRACK_PREFIX$it" } }
-        val existingPlain = plainOrder?.takeIf { it.first == ctx }?.second
-            ?: AppShuffle.unshuffled(ctx, playedOrder?.takeIf { it.first == ctx }?.second)
+        val existingPlain = plainOrder?.takeIf { sameContextUri(it.first, ctx) }?.second
+            ?: AppShuffle.unshuffled(ctx, playedOrder?.takeIf { sameContextUri(it.first, ctx) }?.second)
             ?: preservedSongsFor(ctx).mapNotNull { s -> s.spotifyTrackId.takeIf { it.isNotBlank() }?.let { "$SPOTIFY_TRACK_PREFIX$it" } }
                 .takeIf { it.isNotEmpty() }
         if (existingPlain != null) {
@@ -4088,17 +4959,32 @@ object SongPlayer {
         }
     }
 
-    /** Restores the original playlist order in the queue after [ctx] without restarting the current song. */
+    /** Restores original full album/playlist [tracks] around the active track once loaded asynchronously. */
+    internal fun applyRestoredPlainOrder(ctx: String, tracks: List<SongsModel>) {
+        if (tracks.isEmpty()) return
+        preservePlaylistContext(ctx, knownContextName(ctx), tracks)
+        val uris = tracks.mapNotNull { s -> s.spotifyTrackId.takeIf { it.isNotBlank() }?.let { "$SPOTIFY_TRACK_PREFIX$it" } }
+        if (uris.isNotEmpty()) plainOrder = ctx to uris
+        main.post { restorePlainOrder(ctx) }
+    }
+
+    /** Restores the original playlist/album order in the queue after [ctx] without restarting the current song. */
     private fun restorePlainOrder(ctx: String): Boolean {
         plainOrderDue = null
         val uri = _nowPlaying.value.uri
-        if (_nowPlaying.value.contextUri != ctx || uri.isBlank() || LocalPlayer.active.value) return false
-        val back = plainOrder?.takeIf { it.first == ctx }?.second
+        val curCtx = _nowPlaying.value.contextUri
+        if ((!sameContextUri(curCtx, ctx) && curCtx.isNotBlank()) || uri.isBlank() || LocalPlayer.active.value) return false
+        val back = plainOrder?.takeIf { sameContextUri(it.first, ctx) }?.second
             ?: preservedSongsFor(ctx).mapNotNull { s -> s.spotifyTrackId.takeIf { it.isNotBlank() }?.let { "$SPOTIFY_TRACK_PREFIX$it" } }
+                .takeIf { it.isNotEmpty() }
+            ?: preservedSongsFor(curCtx).mapNotNull { s -> s.spotifyTrackId.takeIf { it.isNotBlank() }?.let { "$SPOTIFY_TRACK_PREFIX$it" } }
                 .takeIf { it.isNotEmpty() }
             ?: return false
         val byUri = buildMap<String, SongsModel> {
             preservedSongsFor(ctx).forEach { s ->
+                s.spotifyTrackId.takeIf { it.isNotBlank() }?.let { put("$SPOTIFY_TRACK_PREFIX$it", s) }
+            }
+            preservedSongsFor(curCtx).forEach { s ->
                 s.spotifyTrackId.takeIf { it.isNotBlank() }?.let { put("$SPOTIFY_TRACK_PREFIX$it", s) }
             }
             _queue.value.current?.let { put(uri, it) }
@@ -4113,6 +4999,7 @@ object SongPlayer {
         if (upcomingItems.isNotEmpty()) {
             previewQueueOrder(liveQ.current, liveQ.queued, upcomingItems)
             boundState?.updateQueue(back.mapNotNull(byUri::get))
+            soloistQueue.syncPlainOrderAroundCurrent(uri, curCtx.ifBlank { ctx }, back, liveQ.queued.map { it.uri })
         } else {
             clearShuffleQueueHold()
         }
@@ -4121,7 +5008,7 @@ object SongPlayer {
                 com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(upcomingUris)
             }
         }
-        Log.d(TAG, "smart shuffle off: restored upcoming queue order seamlessly for $ctx")
+        Log.d(TAG, "restored upcoming plain order seamlessly for $ctx (${upcomingUris.size} tracks)")
         return true
     }
 
@@ -4131,19 +5018,88 @@ object SongPlayer {
     fun setShuffle(on: Boolean) {
         if (YtmWebPlayback.active) { boundState?.shuffle?.value = on; YtmWebPlayback.setShuffle(on); pushNotification(null, false); return }
         Haptics.toggle(on)
-        // Neither of these has a page state to bring the news to the media session.
-        if (LocalPlayer.active.value) LocalPlayer.setShuffle(on)
-        else if (!AppShuffle.toggle(on)) { setPageShuffle(on); return }
+        val curCtx = _nowPlaying.value.contextUri
+        if (!on && com.music.spotui.ui.screens.SmartShuffle.matchesContext(curCtx)) {
+            disableSmartShuffle(curCtx)
+            return
+        }
+        lastTrackPrefs().edit().putBoolean("shuffle", on).apply()
+        // Strict ownership by mode: Remote Connect delegates shuffle strictly to the remote device.
+        if (_activeDevice.value != null) {
+            setPageShuffle(on)
+            return
+        }
+        if (LocalPlayer.active.value) {
+            LocalPlayer.setShuffle(on)
+        } else if (AppShuffle.toggle(on)) {
+            if (!on && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
+                soloistQueue.toggleShuffle(false)
+            }
+        } else {
+            setPageShuffle(on)
+            syncEffectiveCrossfade(shuffleOn = on)
+            return
+        }
+        syncEffectiveCrossfade(shuffleOn = isShuffleOn())
         pushNotification(null, boundState?.likeState?.value ?: false)
     }
 
-    /** Spotify's own shuffle, set on the page (Myspoti's, [AppShuffle], keeps it off). */
-    internal fun setPageShuffle(on: Boolean) {
-        shuffleWanted = on
-        shuffleWantedUntil = SystemClock.elapsedRealtime() + SHUFFLE_HOLD_MS
-        boundState?.shuffle?.value = on
-        pushNotification(null, boundState?.likeState?.value ?: false)
-        if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback && com.music.spotui.soloist.SoloistEngine.setShuffle(on)) return
+    /** Atomically syncs SoloistQueueController to unshuffled [plainUris] around [currentUri]. */
+    internal fun syncSoloistPlainOrder(
+        contextUri: String?,
+        currentUri: String,
+        plainUris: List<String>,
+        userQueuedUris: List<String> = emptyList(),
+    ) {
+        if (_activeDevice.value != null) return
+        soloistQueue.syncPlainOrderAroundCurrent(currentUri, contextUri, plainUris, userQueuedUris)
+    }
+
+    /** Spotify's own shuffle, set on the page (Myspoti's, [AppShuffle], keeps it off via [syncLocalQueue] = false). */
+    internal fun setPageShuffle(on: Boolean, syncLocalQueue: Boolean = true) {
+        if (syncLocalQueue) {
+            shuffleWanted = on
+            shuffleWantedUntil = SystemClock.elapsedRealtime() + SHUFFLE_HOLD_MS
+            boundState?.shuffle?.value = on
+            lastTrackPrefs().edit().putBoolean("shuffle", on).apply()
+            syncEffectiveCrossfade(shuffleOn = on)
+            pushNotification(null, boundState?.likeState?.value ?: false)
+        }
+        if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
+            if (syncLocalQueue) {
+                var snap = soloistQueue.toggleShuffle(on)
+                if (!on && snap.orderedUris.isEmpty()) {
+                    val curCtx = _nowPlaying.value.contextUri
+                    val curUri = _nowPlaying.value.uri
+                    val preservedUris = preservedUrisFor(curCtx)
+                    if (preservedUris.isNotEmpty() && curUri.startsWith(SPOTIFY_TRACK_PREFIX)) {
+                        soloistQueue.syncPlainOrderAroundCurrent(curUri, curCtx, preservedUris, _queue.value.queued.map { it.uri })
+                        snap = soloistQueue.snapshot()
+                        boundState?.updateQueue(preservedSongsFor(curCtx))
+                    } else if (curCtx.isNotBlank() && curUri.startsWith(SPOTIFY_TRACK_PREFIX)) {
+                        AppShuffle.restoreOriginalOrderAsync(curCtx, curUri)
+                    }
+                }
+                val contextNextUris = soloistQueue.contextUpcoming()
+                if (snap.orderedUris.isNotEmpty()) {
+                    val liveQ = _queue.value
+                    previewQueueOrder(
+                        liveQ.current,
+                        buildQueueItemsFromUris(snap.userQueuedUris, provider = "queue"),
+                        buildQueueItemsFromUris(contextNextUris, provider = "context"),
+                        holdMs = 30_000L,
+                    )
+                }
+                val handled = com.music.spotui.soloist.SoloistEngine.setShuffle(on)
+                if (contextNextUris.isNotEmpty()) {
+                    soloistQueue.markWindowPushed(contextNextUris.lastOrNull())
+                    scope.launch(Dispatchers.IO) { com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(contextNextUris) }
+                }
+                if (handled) return
+            } else {
+                if (com.music.spotui.soloist.SoloistEngine.setShuffle(on)) return
+            }
+        }
         command { api.player.setShuffle(on) }
     }
 
@@ -4371,24 +5327,10 @@ object SongPlayer {
         if (wantedSaved.add(uri)) { main.removeCallbacks(flushSaved); main.postDelayed(flushSaved, 32) }
     }
 
-    /** The in-app swipe and button: [next], which shows the song it lands on at once. */
-    fun swipeNext() = next()
+    /** Unified swipe forward/backward: routes through the exact same command gate as buttons & hardware keys. */
+    fun swipeNext() = next(by = "swipe")
 
-    fun swipePrevious() {
-        userActed()
-        Haptics.click()
-        if (YtmWebPlayback.active || (!LocalPlayer.active.value && YtmRuntime.chosen && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) {
-            YtmWebPlayback.step(false, restartAllowed = false); return
-        }
-        if (stepWhileRoutingOrCold(forward = false, restartAllowed = false)) return
-        if (LocalPlayer.active.value) { LocalPlayer.previousItem(); return }
-        val np = _nowPlaying.value
-        val target = np.prev ?: return
-        val uri = target.url.takeIf { it.startsWith("spotify:") || it.startsWith("episode:") || it.startsWith("chapter:") }
-            ?: target.spotifyTrackId.takeIf { it.isNotBlank() }?.let { SPOTIFY_TRACK_PREFIX + it } ?: return
-        cancelBurst()
-        playSong(uri, contextUri = np.contextUri.ifBlank { null }, songs = upcomingSongs(target))
-    }
+    fun swipePrevious() = previous(by = "swipe", allowRestart = false)
 
     /**
      * A seek the page has not shown yet: the song, the position asked for, when it was asked and
@@ -4431,6 +5373,7 @@ object SongPlayer {
         seekAt = now
         seekUntil = now + SEEK_HOLD_MS
         reconcileAfter(seekEnded, SEEK_HOLD_MS)
+        persistPlaybackSnapshot()
         // The newest seek only: a drag that ends while the last one is still on its way replaces it.
         val seq = ++seekSeq
         seekJob?.cancel()
@@ -4710,24 +5653,56 @@ object SongPlayer {
     val activeDevice: State<ConnectDevice?> get() = _activeDevice
 
     private fun refreshDevice() {
+        val localActiveBeforeRefresh = hasActiveLocalSession()
+        val localIntentBeforeRefresh = SystemClock.elapsedRealtime() < wantPlayingUntil || pendingTrackId != null
         scope.launch {
             runCatching { api.devices.refresh() }
-            api.devices.devices.value.forEach { com.music.spotui.soloist.SoloistEngine.bindDeviceFromConnect(it.id, it.name, it.active) }
+            api.devices.devices.value.forEach { d ->
+                com.music.spotui.soloist.SoloistEngine.bindDeviceFromConnect(d.id, d.name, d.active)
+                val own = d.local || com.music.spotui.soloist.SoloistEngine.isOwnDevice(d.id, d.name)
+                com.music.spotui.connect.ConnectDeviceCache.observeAndResolve(
+                    context = Graph.app,
+                    id = d.id,
+                    rawName = d.name,
+                    type = d.type,
+                    isActive = d.active,
+                    isSelf = own,
+                )
+            }
             val active = api.devices.devices.value.firstOrNull { it.active }
             val activeIsOwn = active != null && (active.local || com.music.spotui.soloist.SoloistEngine.isOwnDevice(active.id, active.name))
-            _activeDevice.value = active?.takeIf { !activeIsOwn }?.let { ConnectDevice(it.id, it.name, it.type, false, true) }
-            MyspotiRuntime.spotify.player.remoteControl = _activeDevice.value != null
+            val prevRemote = _activeDevice.value
+            val resolvedActiveName = active?.let {
+                com.music.spotui.connect.ConnectDeviceCache.resolveName(Graph.app, it.id, it.name, it.type)
+            }
+            val newRemote = active?.takeIf { !activeIsOwn }?.let {
+                ConnectDevice(it.id, resolvedActiveName ?: "Spotify Connect", it.type, false, true)
+            }
+            _activeDevice.value = newRemote
+            MyspotiRuntime.spotify.player.remoteControl = newRemote != null
             // A negative volume is a device with a fixed one (Web Player: disable_volume): not 0 %.
             // Nor the 0 of a device muted for an ad (RemoteAdMute): the bar keeps the user's level.
-            active?.volume?.takeIf { it >= 0 }?.let { if (SystemClock.elapsedRealtime() > volumeHoldUntil && !com.music.spotui.connect.RemoteAdMute.muting) { _remoteVolume.intValue = (it * 100).toInt().coerceIn(0, 100); remoteVolumeOf = active.id } }
-            PlaybackService.setPlaybackDevice(_activeDevice.value != null, remoteVolume)
-            // A device took playback without being picked here: on the next track change bring it
-            // back instead of leaving the screen on the last song (reported repeatedly with a
-            // foreign Web Player). A transfer alone does not change play/pause, so this cannot
-            // start music the user had paused.
-            if (_activeDevice.value != null && chosenRemote == null && (NativeAudio.on || com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify) &&
-                SystemClock.elapsedRealtime() - lastAutoPullAt > AUTO_PULL_MS) {
-                lastAutoPullAt = SystemClock.elapsedRealtime()
+            active?.volume?.takeIf { it >= 0 }?.let {
+                if (SystemClock.elapsedRealtime() > volumeHoldUntil && !com.music.spotui.connect.RemoteAdMute.muting) {
+                    _remoteVolume.intValue = (it * 100).toInt().coerceIn(0, 100)
+                    remoteVolumeOf = active.id
+                }
+            }
+            PlaybackService.setPlaybackDevice(newRemote != null, remoteVolume)
+            if (newRemote != null && newRemote.id != prevRemote?.id && MyspotiRuntime.spotify.ready.value) {
+                launch { runCatching { MyspotiRuntime.spotify.player.refreshState() } }
+            }
+            val nowMs = SystemClock.elapsedRealtime()
+            if (com.music.spotui.connect.ConnectSyncPolicy.shouldAutoPullFromRefresh(
+                    hasRemoteActive = newRemote != null,
+                    chosenRemoteId = chosenRemote,
+                    hasActiveLocalSession = localActiveBeforeRefresh,
+                    hasLocalIntent = localIntentBeforeRefresh,
+                    nativeOrSoloistLocal = NativeAudio.on || com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify,
+                    msSinceLastAutoPull = nowMs - lastAutoPullAt,
+                )
+            ) {
+                lastAutoPullAt = nowMs
                 takeBackPlayback()
             }
         }
@@ -4737,14 +5712,27 @@ object SongPlayer {
 
     /** Devices of the account, this phone first. */
     suspend fun devices(): List<ConnectDevice> {
-        // What the Web Player's own picker does when it opens: it asks Spotify to look for devices
-        // again. The answer is not known (no device test yet); bounded, and a page without it is fine.
-        kotlinx.coroutines.withTimeoutOrNull(DISCOVERY_WAIT_MS) { runCatching { MyspotiRuntime.spotify.raw.service("ConnectDiscoveryAPI", "startActiveDiscovery") } }
+        runCatching { api.devices.refresh() }
+        kotlinx.coroutines.withTimeoutOrNull(400L) {
+            runCatching { MyspotiRuntime.spotify.raw.service("ConnectDiscoveryAPI", "startActiveDiscovery") }
+        }
         runCatching { api.devices.refresh() }
         api.devices.devices.value.forEach { com.music.spotui.soloist.SoloistEngine.bindDeviceFromConnect(it.id, it.name, it.active) }
         val list = api.devices.devices.value.map {
             val own = it.local || com.music.spotui.soloist.SoloistEngine.isOwnDevice(it.id, it.name)
-            ConnectDevice(it.id, it.name, it.type, own, it.active)
+            val resolvedName = if (own) {
+                it.name.trim().ifBlank { "This phone" }
+            } else {
+                com.music.spotui.connect.ConnectDeviceCache.observeAndResolve(
+                    context = Graph.app,
+                    id = it.id,
+                    rawName = it.name,
+                    type = it.type,
+                    isActive = it.active,
+                    isSelf = false,
+                )
+            }
+            ConnectDevice(it.id, resolvedName, it.type, own, it.active)
         }
             .sortedWith(compareByDescending<ConnectDevice> { it.isSelf }.thenBy { it.name })
         _activeDevice.value = list.firstOrNull { it.isActive && !it.isSelf }
@@ -4815,7 +5803,17 @@ object SongPlayer {
                 (com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify &&
                     com.music.spotui.soloist.SoloistEngine.isOwnDevice(active.id, active.name))
             )
-        _activeDevice.value = active?.takeIf { !activeIsOwn }?.let { ConnectDevice(it.id, it.name, it.type, false, true) }
+        _activeDevice.value = active?.takeIf { !activeIsOwn }?.let {
+            val name = com.music.spotui.connect.ConnectDeviceCache.observeAndResolve(
+                context = Graph.app,
+                id = it.id,
+                rawName = it.name,
+                type = it.type,
+                isActive = true,
+                isSelf = false,
+            )
+            ConnectDevice(it.id, name, it.type, false, true)
+        }
         MyspotiRuntime.spotify.player.remoteControl = _activeDevice.value != null
         val remote = _activeDevice.value ?: return
         if (remote.id == chosenRemote) return
@@ -4888,36 +5886,66 @@ object SongPlayer {
     }
 
     private fun transferNow(device: ConnectDevice) {
-        chosenRemote = if (device.isSelf) null else device.id
-        _activeDevice.value = if (device.isSelf) null else device
-        MyspotiRuntime.spotify.player.remoteControl = !device.isSelf
-        if (!device.isSelf) NativeAudio.leaveForRemoteDevice(device.name)
+        val resolvedDevice = if (device.isSelf) {
+            device
+        } else {
+            val savedName = com.music.spotui.connect.ConnectDeviceCache.recordConnected(
+                context = Graph.app,
+                id = device.id,
+                name = device.name,
+                type = device.type,
+                isSelf = false,
+            )
+            device.copy(name = savedName)
+        }
+        chosenRemote = if (resolvedDevice.isSelf) null else resolvedDevice.id
+        _activeDevice.value = if (resolvedDevice.isSelf) null else resolvedDevice
+        MyspotiRuntime.spotify.player.remoteControl = !resolvedDevice.isSelf
+        if (!resolvedDevice.isSelf) {
+            NativeAudio.leaveForRemoteDevice(resolvedDevice.name)
+            if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback ||
+                com.music.spotui.soloist.SoloistEngine.isConnected ||
+                com.music.spotui.soloist.SoloistAudio.isOutputPlaying
+            ) {
+                com.music.spotui.soloist.SoloistEngine.prepareForRemoteTransfer()
+            }
+            if (YtmWebPlayback.active) YtmWebPlayback.pause()
+        }
         // A downloaded or streamed song plays in Myspoti's own player, which no other device can
         // reach: the device gets the same Spotify song, list and place, played by Spotify.
         val trackId = currentTrackId
-        if (!device.isSelf && LocalPlayer.active.value && trackId.isNotBlank()) {
+        if (!resolvedDevice.isSelf && LocalPlayer.active.value && trackId.isNotBlank()) {
             val track = SPOTIFY_TRACK_PREFIX + trackId
             val context = LocalPlayer.contextUri.ifBlank { track }
             val at = LocalPlayer.position()
             val wasPlaying = LocalPlayer.isPlaying()
-            Log.i(TAG, "local song to ${device.name}: $track in $context at $at ms")
-            AccountSync.listen.leaving(device.name)
+            Log.i(TAG, "local song to ${resolvedDevice.name}: $track in $context at $at ms")
+            AccountSync.listen.leaving(resolvedDevice.name)
             LocalPlayer.stop()
-            command(onFailure = { transferFailed(device) }) {
-                api.devices.transfer(device.id)
+            command(onFailure = { transferFailed(resolvedDevice) }) {
+                api.devices.transfer(resolvedDevice.id)
                 api.player.play(context, trackUri = track.takeIf { it != context }, positionMs = at)
                 if (!wasPlaying) api.player.pause()
-                else com.music.spotui.connect.SonosLocal.afterTransfer(device.id, device.name, true)
+                else com.music.spotui.connect.SonosLocal.afterTransfer(resolvedDevice.id, resolvedDevice.name, true)
             }
             return
         }
         val wanted = isPlaying()
-        val isSoloistTarget = com.music.spotui.soloist.SoloistEngine.isOwnDevice(device.id, device.name)
-        command(onFailure = { transferFailed(device) }) {
-            if (device.isSelf && !isSoloistTarget) api.devices.pullHere() else {
-                api.devices.transfer(device.id)
+        val isSoloistTarget = com.music.spotui.soloist.SoloistEngine.isOwnDevice(resolvedDevice.id, resolvedDevice.name)
+        command(onFailure = { transferFailed(resolvedDevice) }) {
+            if (resolvedDevice.isSelf && !isSoloistTarget) {
+                if (com.music.spotui.soloist.SoloistAudio.isOutputPlaying) {
+                    com.music.spotui.soloist.SoloistEngine.prepareForRemoteTransfer()
+                }
+                api.devices.pullHere()
+            } else if (resolvedDevice.isSelf && isSoloistTarget) {
+                if (!com.music.spotui.soloist.SoloistEngine.transferHere(play = wanted)) {
+                    api.devices.transfer(resolvedDevice.id, play = wanted)
+                }
+            } else {
+                api.devices.transfer(resolvedDevice.id)
                 // A Sonos may take the song and stay paused: its own play is pressed then.
-                com.music.spotui.connect.SonosLocal.afterTransfer(device.id, device.name, wanted)
+                com.music.spotui.connect.SonosLocal.afterTransfer(resolvedDevice.id, resolvedDevice.name, wanted)
             }
         }
     }
@@ -4950,39 +5978,69 @@ object SongPlayer {
     fun knownRemoteVolume(deviceId: String): Int? = remoteVolume.takeIf { remoteVolumeOf == deviceId }
 
     /**
-     * The newest volume asked for, sent one at a time by [volumeSender]. A drag on the player's
-     * volume bar asks for dozens of levels a second: sent each in its own command they could
-     * reach the device out of order and leave it on an older level.
+     * Leading-edge Connect volume dispatcher with 45 ms coalescing and explicit release flush.
+     * The very first volume tick (slider touch or hardware key) fires at 0 ms delay; rapid swipe
+     * steps coalesce cleanly into the newest percentage without queueing HTTP calls.
      */
-    private val volumeToSend = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
+    private val pendingVolumeTarget = java.util.concurrent.atomic.AtomicInteger(-1)
+    private val volumeWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    @Volatile private var lastVolumeSentAtMs = 0L
+    @Volatile private var lastDispatchedVolume = -1
     private val volumeSender by lazy {
         scope.launch {
-            volumeToSend.collect { v ->
-                if (v != null) runCatching {
-                    // Another device plays: its own volume, as Spotify's apps set it; else (or refused) the page's.
-                    val target = _activeDevice.value?.id
-                    val sent = target != null && runCatching { MyspotiRuntime.spotify.devices.setVolume(target, v / 100.0) }
-                        .onFailure { Log.w(TAG, "device volume failed: ${it.message}") }.getOrDefault(false)
-                    if (!sent) api.player.setVolume(v / 100.0)
-                }.onFailure { Log.w(TAG, "volume failed: ${it.message}") }
+            for (ignored in volumeWake) {
+                while (true) {
+                    val v = pendingVolumeTarget.get()
+                    if (v < 0 || v == lastDispatchedVolume) break
+                    val elapsed = SystemClock.elapsedRealtime() - lastVolumeSentAtMs
+                    val waitMs = com.music.spotui.connect.ConnectSyncPolicy.nextVolumeDelayMs(elapsed)
+                    if (waitMs > 0L) kotlinx.coroutines.delay(waitMs)
+                    val latest = pendingVolumeTarget.get()
+                    if (latest < 0 || latest == lastDispatchedVolume) break
+                    lastDispatchedVolume = latest
+                    lastVolumeSentAtMs = SystemClock.elapsedRealtime()
+                    volumeHoldUntil = maxOf(
+                        volumeHoldUntil,
+                        lastVolumeSentAtMs + com.music.spotui.connect.ConnectSyncPolicy.VOLUME_HOLD_AFTER_SEND_MS,
+                    )
+                    runCatching {
+                        val target = _activeDevice.value?.id
+                        val sent = target != null && runCatching { MyspotiRuntime.spotify.devices.setVolume(target, latest / 100.0) }
+                            .onFailure { Log.w(TAG, "device volume failed: ${it.message}") }.getOrDefault(false)
+                        if (!sent) api.player.setVolume(latest / 100.0)
+                    }.onFailure { Log.w(TAG, "volume failed: ${it.message}") }
+                    if (pendingVolumeTarget.get() == lastDispatchedVolume) break
+                }
             }
         }
     }
 
     /** Set the volume of the device that plays (volume keys, system slider, the player's volume bar). */
     fun setRemoteVolume(volume: Int) {
-        _remoteVolume.intValue = volume.coerceIn(0, 100)
+        val clamped = volume.coerceIn(0, 100)
+        _remoteVolume.intValue = clamped
         remoteVolumeOf = _activeDevice.value?.id
-        volumeHoldUntil = SystemClock.elapsedRealtime() + 1500
+        volumeHoldUntil = SystemClock.elapsedRealtime() + com.music.spotui.connect.ConnectSyncPolicy.VOLUME_HOLD_AFTER_SEND_MS
         volumeSender
         // A device muted for an ad is at 0 whatever the bar says: the same level as the last one sent
-        // would not go out through [volumeToSend], so it is sent here.
+        // would not go out through [volumeWake], so force dispatch cleanly.
         if (com.music.spotui.connect.RemoteAdMute.userSetVolume()) {
-            val v = remoteVolume
-            scope.launch { runCatching { api.player.setVolume(v / 100.0) } }
+            lastDispatchedVolume = -1
+            scope.launch { runCatching { api.player.setVolume(clamped / 100.0) } }
         }
-        volumeToSend.value = remoteVolume
+        pendingVolumeTarget.set(clamped)
+        volumeWake.trySend(Unit)
         PlaybackService.setPlaybackDevice(_activeDevice.value != null, remoteVolume)
+    }
+
+    /** Flushes the final slider position immediately on release so remote volume always settles accurately. */
+    fun flushRemoteVolume() {
+        val current = _remoteVolume.intValue
+        if (current != lastDispatchedVolume) {
+            pendingVolumeTarget.set(current)
+            lastVolumeSentAtMs = 0L
+            volumeWake.trySend(Unit)
+        }
     }
 
     // ── Sleep timer ──
@@ -5289,14 +6347,25 @@ object SongPlayer {
                 url = buildSpotifyPlayQuery(trackId, "", ""),
                 spotifyTrackId = trackId,
             )
+        promoteSoloistQueueFromNativeIfNeeded()
         val item = QueueItem(song, uri, "q-${SystemClock.elapsedRealtime()}-$trackId", "queue")
         val liveQ = _queue.value
         val newQueued = if (playNext) listOf(item) + liveQ.queued else liveQ.queued + item
         soloistQueue.addToQueue(uri, playNext = playNext)
-        previewQueueOrder(liveQ.current, newQueued, liveQ.nextUp, holdMs = 30_000L)
+        val contextNextUris = if (AppShuffle.isActive) {
+            liveQ.nextUp.map { it.uri }
+        } else {
+            soloistQueue.contextUpcoming().ifEmpty { liveQ.nextUp.map { it.uri } }
+        }
+        val contextNextItems = if (AppShuffle.isActive) {
+            liveQ.nextUp
+        } else {
+            buildQueueItemsFromUris(contextNextUris, provider = "context").ifEmpty { liveQ.nextUp }
+        }
+        soloistQueue.markWindowPushed(contextNextUris.lastOrNull())
+        previewQueueOrder(liveQ.current, newQueued, contextNextItems, holdMs = 30_000L)
         refreshVideoPrefetchFromQueue()
-        val nextUris = liveQ.nextUp.map { it.uri }
-        AppLog.d("[SOLOIST] user_queue add track=$uri playNext=$playNext queued=${newQueued.size}")
+        AppLog.d("[SOLOIST] user_queue add track=$uri playNext=$playNext queued=${newQueued.size} ctxNext=${contextNextUris.size}")
         scope.launch(Dispatchers.IO) {
             if (song.title == trackId) {
                 runCatching {
@@ -5311,7 +6380,7 @@ object SongPlayer {
                 }
             }
             if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred) {
-                com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(nextUris)
+                com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(contextNextUris)
             }
         }
     }
@@ -5497,11 +6566,17 @@ object SongPlayer {
         val liveQ = _queue.value
         _queue.value = liveQ.copy(queued = emptyList())
         if (isSoloistActiveSession()) {
+            if (!soloistQueue.hasSession()) {
+                command { api.player.clearQueue() }
+                return
+            }
             soloistQueue.clearUserQueued()
+            val ctxUpcoming = soloistQueue.contextUpcoming(60)
+            soloistQueue.markWindowPushed(ctxUpcoming.lastOrNull())
             refreshVideoPrefetchFromQueue()
             if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred) {
                 scope.launch(Dispatchers.IO) {
-                    com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(liveQ.nextUp.map { it.uri })
+                    com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(ctxUpcoming)
                 }
             }
             return
@@ -5604,6 +6679,7 @@ object SongPlayer {
             return
         }
         if (isSoloistActiveSession()) {
+            promoteSoloistQueueFromNativeIfNeeded()
             val curQ = _queue.value
             val inQueued = curQ.queued.any { it.uid == item.uid && it.uri == item.uri }
             val inNext = curQ.nextUp.any { it.uid == item.uid && it.uri == item.uri }
@@ -5635,13 +6711,15 @@ object SongPlayer {
                     if (fromOff >= 0 && tgtOff >= 0) {
                         val adjTarget = if (fromOff < tgtOff) tgtOff - 1 else tgtOff
                         val toOff = (if (after) adjTarget + 1 else adjTarget).coerceIn(0, curQ.nextUp.lastIndex)
-                        val snap = soloistQueue.reorderUpcoming(fromOff, toOff)
-                        val nextItems = buildQueueItemsFromUris(snap.upcomingUris, provider = "context")
+                        soloistQueue.reorderUpcoming(fromOff, toOff)
+                        val contextNextUris = soloistQueue.contextUpcoming()
+                        val nextItems = buildQueueItemsFromUris(contextNextUris, provider = "context")
                         if (nextItems.isNotEmpty()) previewQueueOrder(curQ.current, curQ.queued, nextItems, holdMs = 30_000L)
                         nextItems.map { it.uri }
                     } else null
                 }
                 if (updatedWindow != null) {
+                    soloistQueue.markWindowPushed(updatedWindow.lastOrNull())
                     refreshVideoPrefetchFromQueue()
                     if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred) {
                         scope.launch(Dispatchers.IO) { com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(updatedWindow) }
@@ -5678,6 +6756,7 @@ object SongPlayer {
             return
         }
         if (isSoloistActiveSession()) {
+            promoteSoloistQueueFromNativeIfNeeded()
             val curQ = _queue.value
             val movedItem = item.copy(provider = "queue", uid = "q-${SystemClock.elapsedRealtime()}-${item.uri}")
             val mutableQueued = curQ.queued.filterNot { it.uid == item.uid && it.uri == item.uri }.toMutableList()
@@ -5728,14 +6807,17 @@ object SongPlayer {
         val updatedQ = curQ.copy(queued = curQ.queued - item, nextUp = curQ.nextUp - item)
         _queue.value = updatedQ
         if (isSoloistActiveSession()) {
+            promoteSoloistQueueFromNativeIfNeeded()
             val upcomingUris = if (item.provider == "queue") {
                 soloistQueue.removeUserQueued(item.uri)
                 updatedQ.nextUp.map { it.uri }
             } else if (AppShuffle.isActive) {
                 AppShuffle.removeUpcoming(item.uri) ?: updatedQ.nextUp.map { it.uri }
             } else {
-                soloistQueue.removeUpcoming(item.uri).upcomingUris
+                soloistQueue.removeUpcoming(item.uri)
+                soloistQueue.contextUpcoming()
             }
+            soloistQueue.markWindowPushed(upcomingUris.lastOrNull())
             previewQueueOrder(updatedQ.current, updatedQ.queued, buildQueueItemsFromUris(upcomingUris, provider = "context"), holdMs = 30_000L)
             refreshVideoPrefetchFromQueue()
             if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred) {

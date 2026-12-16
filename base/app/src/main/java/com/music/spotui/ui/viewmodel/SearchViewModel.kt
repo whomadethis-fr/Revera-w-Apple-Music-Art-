@@ -1,63 +1,180 @@
 package com.music.spotui.ui.viewmodel
 
-import com.music.spotui.di.Graph
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.myspoti.api.Category
+import app.myspoti.api.MediaCard
+import app.myspoti.host.android.MyspotiRuntime
+import com.music.spotui.data.api.Api
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.SearchResults
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.CurrentSongState
+import com.music.spotui.di.Graph
 import com.music.spotui.ui.repository.AppRepository
+import com.music.spotui.ui.screens.RankedSearchResults
+import com.music.spotui.ui.screens.SearchFilter
+import com.music.spotui.ui.screens.SearchRanker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-class SearchViewModel constructor(private val repository: AppRepository = Graph.repository, private val currentSongState: CurrentSongState = Graph.currentSongState) : ViewModel() {
+/** In-memory TTL cache for Browse All categories so Search renders instantly on re-entry. */
+object SearchBrowseCache {
+    private const val TTL_MS = 15 * 60_000L
 
-    private val _songs : MutableStateFlow<Response<List<SongsModel>>> = MutableStateFlow(Response.Loading())
-    val songs : StateFlow<Response<List<SongsModel>>> = _songs
+    @Volatile private var fetchedAtMs = 0L
+    @Volatile private var cached: List<Category>? = null
 
-    private val _results : MutableStateFlow<Response<SearchResults>> = MutableStateFlow(Response.Success(SearchResults()))
-    val results : StateFlow<Response<SearchResults>> = _results
+    fun peek(): List<Category>? =
+        cached?.takeIf { it.isNotEmpty() && System.currentTimeMillis() - fetchedAtMs < TTL_MS }
+
+    suspend fun get(): List<Category> {
+        peek()?.let { return it }
+        val fresh = runCatching { MyspotiRuntime.api.home.categories() }.getOrDefault(emptyList())
+        if (fresh.isNotEmpty()) {
+            cached = fresh
+            fetchedAtMs = System.currentTimeMillis()
+        }
+        return fresh.ifEmpty { cached.orEmpty() }
+    }
+}
+
+data class RankedSearchSnapshot(
+    val query: String = "",
+    val rawCatalog: SearchResults = SearchResults(),
+    val effective: SearchResults = SearchResults(),
+    val ranked: RankedSearchResults = EMPTY_RANKED,
+    val hasInstantPreview: Boolean = false,
+) {
+    companion object {
+        val EMPTY_RANKED = RankedSearchResults(
+            topResult = null,
+            songs = emptyList(),
+            artists = emptyList(),
+            albums = emptyList(),
+            playlists = emptyList(),
+            lyricHits = emptyList(),
+            promoteAlbumsFirst = false,
+            promoteLyricsFirst = false,
+        )
+        val EMPTY = RankedSearchSnapshot()
+    }
+}
+
+class SearchViewModel constructor(
+    private val repository: AppRepository = Graph.repository,
+    private val currentSongState: CurrentSongState = Graph.currentSongState,
+) : ViewModel() {
+
+    private val _songs: MutableStateFlow<Response<List<SongsModel>>> = MutableStateFlow(Response.Success(emptyList()))
+    val songs: StateFlow<Response<List<SongsModel>>> = _songs
+
+    private val _results: MutableStateFlow<Response<SearchResults>> = MutableStateFlow(Response.Success(SearchResults()))
+    val results: StateFlow<Response<SearchResults>> = _results
+
+    private val _rankedState = MutableStateFlow(RankedSearchSnapshot.EMPTY)
+    val rankedState: StateFlow<RankedSearchSnapshot> = _rankedState
+
+    private val _suggestions = MutableStateFlow<List<String>>(emptyList())
+    val suggestions: StateFlow<List<String>> = _suggestions
+
+    private val _profiles = MutableStateFlow<List<MediaCard>>(emptyList())
+    val profiles: StateFlow<List<MediaCard>> = _profiles
 
     val likeState = currentSongState.likeState
-
     val currentSongId: State<Int> get() = currentSongState.songId
 
-
-    fun updateLikeState(likeState : Boolean){
+    fun updateLikeState(likeState: Boolean) {
         currentSongState.updateLikeState(likeState)
     }
 
     private var searchJob: Job? = null
+    private var suggestionJob: Job? = null
+    private var profileJob: Job? = null
 
-    /** What is typed and the chip picked: kept here so they are still there back from a result. */
-    var query by androidx.compose.runtime.mutableStateOf("")
-    var filter by androidx.compose.runtime.mutableStateOf(com.music.spotui.ui.screens.SearchFilter.Top)
+    /** What is typed and the filter chip picked: kept across screen navigation. */
+    var query by mutableStateOf("")
+    var filter by mutableStateOf(SearchFilter.Top)
 
     /** Runs the last search again (after an error). */
-    fun retry() = search(query)
+    fun retry() {
+        lastSubmittedNorm = ""
+        runSearchInternal(query)
+    }
 
     init {
-        // Start empty — results come from live searches, not the rate-limited
-        // personalized top-tracks feed (which returned 429 and blanked the screen).
         _songs.value = Response.Success(emptyList())
+        // Warm LikedCache in the background so catalog ranking can personalize liked matches at 0 ms.
+        Api.LikedCache.loadOnce()
     }
+
+    fun ensureProfiles(rawQuery: String, activeFilter: SearchFilter) {
+        if (activeFilter != SearchFilter.Profiles || rawQuery.isBlank()) {
+            profileJob?.cancel()
+            if (_profiles.value.isNotEmpty()) _profiles.value = emptyList()
+            return
+        }
+        val trimmed = rawQuery.trim()
+        val norm = trimmed.lowercase()
+        RecentProfiles.get(norm)?.let { cached ->
+            profileJob?.cancel()
+            _profiles.value = cached
+            return
+        }
+        profileJob?.cancel()
+        profileJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(140)
+            val items = runCatching {
+                MyspotiRuntime.api.search.users(trimmed, limit = 30).items
+            }.getOrDefault(emptyList())
+                .distinctBy { it.uri.ifBlank { it.title } }
+            RecentProfiles.put(norm, items)
+            if (query.trim().lowercase() == norm) {
+                _profiles.value = items
+            }
+        }
+    }
+
+    /**
+     * Resolves a ready snapshot for Compose UI: O(1) when precomputed off-main-thread by this
+     * ViewModel, falling back smoothly only if test code pokes `_results` directly.
+     */
+    fun resolveSnapshot(resultsResponse: Response<SearchResults>): RankedSearchSnapshot {
+        val snap = _rankedState.value
+        val activeQuery = query
+        if (snap.query == activeQuery) {
+            if (resultsResponse is Response.Loading && snap.hasInstantPreview) return snap
+            if (resultsResponse is Response.Success && snap.rawCatalog === resultsResponse.data) return snap
+        }
+        val catalogData = (resultsResponse as? Response.Success)?.data ?: SearchResults()
+        if (activeQuery.isBlank() && catalogData == SearchResults()) return RankedSearchSnapshot.EMPTY
+        val ranked = SearchRanker.rank(activeQuery, catalogData)
+        return RankedSearchSnapshot(
+            query = activeQuery,
+            rawCatalog = catalogData,
+            effective = catalogData,
+            ranked = ranked,
+            hasInstantPreview = false,
+        )
+    }
+
+    fun effectiveResults(catalogData: SearchResults): SearchResults = catalogData
 
     fun updateQueue(songs: List<SongsModel>) = currentSongState.updateQueue(songs)
 
     /**
      * Start playback of a single search result as a *radio*, the way Spotify does:
      * the queue becomes just this track, then Spotify-recommended tracks (seeded from
-     * it) are appended as they load — instead of queuing the rest of the search list
-     * (which made playback "just go down the search results"). The append is skipped
-     * if the user has since started something else.
+     * it) are appended as they load.
      */
     fun startRadioFromSong(song: SongsModel) {
         currentSongState.updateQueue(listOf(song))
@@ -66,7 +183,6 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         viewModelScope.launch(Dispatchers.IO) {
             val recs = repository.provideRecommendations(listOf(seed))
             val current = currentSongState.queue.value
-            // Only extend if this radio is still the active queue (user didn't tap away).
             if (current.size == 1 && current.first().id == song.id) {
                 val fresh = recs.filter { it.id != song.id }
                 if (fresh.isNotEmpty()) currentSongState.updateQueue(current + fresh)
@@ -86,7 +202,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         results: SearchResults,
         context: android.content.Context,
     ) {
-        val matchedArtist = com.music.spotui.ui.screens.SearchRanker.matchedArtistForSong(searchQuery, results, song)
+        val matchedArtist = SearchRanker.matchedArtistForSong(searchQuery, results, song)
         if (matchedArtist != null) {
             val normArtist = matchedArtist.lowercase().trim()
             val artistSongs = results.songs.filter {
@@ -114,62 +230,168 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
 
     private var lastSubmittedNorm = ""
 
-    fun search(query: String) {
-        this.query = query
-        val norm = query.trim().lowercase()
-        if (norm.isBlank()) {
-            searchJob?.cancel()
-            lastSubmittedNorm = ""
-            _results.value = Response.Success(SearchResults())
-            _songs.value = Response.Success(emptyList())
+    fun search(query: String) = runSearchInternal(query)
+
+    private fun refreshSuggestions(trimmed: String) {
+        if (trimmed.isBlank()) {
+            suggestionJob?.cancel()
+            _suggestions.value = emptyList()
             return
         }
-        // Typed again lately (back to a shorter text, a retyped word): return cached results immediately.
-        RecentSearches.get(query)?.let { cached ->
-            searchJob?.cancel()
-            lastSubmittedNorm = norm
-            _results.value = Response.Success(cached)
-            _songs.value = Response.Success(cached.songs)
+        val norm = trimmed.lowercase()
+        RecentSuggestions.get(norm)?.let { cached ->
+            suggestionJob?.cancel()
+            _suggestions.value = cached
             return
         }
-        if (norm == lastSubmittedNorm && searchJob?.isActive == true) return
-        searchJob?.cancel()
-        lastSubmittedNorm = norm
-        searchJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(170) // crisp debounce: fast response without firing per keystroke
-            var last: SearchResults? = null
-            repository.searchEverything(query.trim()).collect { result ->
-                // While the next results load, keep the previous results visible without jarring flashes.
-                val keep = result is Response.Loading && (_results.value as? Response.Success)?.data?.let { it != SearchResults() } == true
-                if (!keep) _results.value = result
-                if (result is Response.Success) last = result.data
-                // Keep the legacy songs flow in sync for any remaining consumers.
-                _songs.value = when (result) {
-                    is Response.Success -> Response.Success(result.data.songs)
-                    is Response.Error -> Response.Error(result.error)
-                    is Response.Loading -> Response.Loading()
-                }
+        suggestionJob?.cancel()
+        suggestionJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(110)
+            val got = runCatching { MyspotiRuntime.api.search.suggestions(trimmed, 6) }.getOrDefault(emptyList())
+                .filter { !it.equals(trimmed, ignoreCase = true) }
+                .distinctBy { it.lowercase() }
+            RecentSuggestions.put(norm, got)
+            if (query.trim().lowercase() == norm) {
+                _suggestions.value = got
             }
-            // Only a search that ran to its end (not one cut by the next letter, nor an error) is remembered.
-            last?.let { RecentSearches.put(query, it) }
         }
     }
 
-    /** The last searches by their text, for a few minutes; shared by every instance. */
-    private object RecentSearches {
-        private const val KEEP = 20
-        private const val FRESH_MS = 3 * 60_000L
-        private val map = object : LinkedHashMap<String, Pair<Long, SearchResults>>(24, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, SearchResults>>) = size > KEEP
+    private fun runSearchInternal(query: String) {
+        this.query = query
+        val trimmed = query.trim()
+        val norm = trimmed.lowercase()
+        if (norm.isBlank()) {
+            searchJob?.cancel()
+            suggestionJob?.cancel()
+            profileJob?.cancel()
+            lastSubmittedNorm = ""
+            _rankedState.value = RankedSearchSnapshot.EMPTY
+            _results.value = Response.Success(SearchResults())
+            _songs.value = Response.Success(emptyList())
+            _suggestions.value = emptyList()
+            _profiles.value = emptyList()
+            return
         }
 
-        @Synchronized fun get(query: String): SearchResults? =
-            map[key(query)]?.takeIf { System.currentTimeMillis() - it.first < FRESH_MS }?.second
+        refreshSuggestions(trimmed)
 
-        @Synchronized fun put(query: String, results: SearchResults) {
-            if (results != SearchResults()) map[key(query)] = System.currentTimeMillis() to results
+        // Cache hit: zero-delay display using pre-ranked snapshot.
+        RecentSearches.get(query)?.let { cached ->
+            searchJob?.cancel()
+            lastSubmittedNorm = norm
+            _rankedState.value = RankedSearchSnapshot(
+                query = query,
+                rawCatalog = cached.catalog,
+                effective = cached.catalog,
+                ranked = cached.rankedCatalog,
+                hasInstantPreview = true,
+            )
+            _results.value = Response.Success(cached.catalog)
+            _songs.value = Response.Success(cached.catalog.songs)
+            return
+        }
+
+        if (norm == lastSubmittedNorm && searchJob?.isActive == true) return
+        searchJob?.cancel()
+        lastSubmittedNorm = norm
+
+        searchJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(85) // Crisp debounce: instant feel without firing on every keystroke
+            var lastCatalog: SearchResults? = null
+            var lastRanked: RankedSearchResults? = null
+            repository.searchEverything(trimmed).collect { result ->
+                when (result) {
+                    is Response.Loading -> {
+                        if ((_results.value as? Response.Success)?.data?.let { it != SearchResults() } != true) {
+                            _results.value = result
+                            _songs.value = Response.Loading()
+                        }
+                    }
+                    is Response.Success -> {
+                        val catalogData = result.data
+                        lastCatalog = catalogData
+                        val ranked = withContext(Dispatchers.Default) {
+                            SearchRanker.rank(trimmed, catalogData)
+                        }
+                        lastRanked = ranked
+                        if (query.trim().lowercase() == norm) {
+                            _rankedState.value = RankedSearchSnapshot(
+                                query = query,
+                                rawCatalog = catalogData,
+                                effective = catalogData,
+                                ranked = ranked,
+                                hasInstantPreview = false,
+                            )
+                            _results.value = result
+                            _songs.value = Response.Success(catalogData.songs)
+                        }
+                    }
+                    is Response.Error -> {
+                        _results.value = result
+                        _songs.value = Response.Error(result.error)
+                    }
+                }
+            }
+            val finishedCatalog = lastCatalog
+            val finishedRanked = lastRanked
+            if (finishedCatalog != null && finishedRanked != null) {
+                RecentSearches.put(query, finishedCatalog, finishedRanked)
+            }
+        }
+    }
+
+    private data class CachedSearchBundle(
+        val atMs: Long,
+        val catalog: SearchResults,
+        val rankedCatalog: RankedSearchResults,
+    )
+
+    /** The last searches by their text + pre-ranked result, shared across instances. */
+    private object RecentSearches {
+        private const val KEEP = 24
+        private const val FRESH_MS = 3 * 60_000L
+        private val map = object : LinkedHashMap<String, CachedSearchBundle>(28, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSearchBundle>) = size > KEEP
+        }
+
+        @Synchronized fun get(query: String): CachedSearchBundle? =
+            map[key(query)]?.takeIf { System.currentTimeMillis() - it.atMs < FRESH_MS }
+
+        @Synchronized fun put(query: String, results: SearchResults, ranked: RankedSearchResults) {
+            if (results != SearchResults()) map[key(query)] = CachedSearchBundle(System.currentTimeMillis(), results, ranked)
         }
 
         private fun key(query: String) = query.trim().lowercase()
+    }
+
+    private object RecentSuggestions {
+        private const val KEEP = 40
+        private const val FRESH_MS = 3 * 60_000L
+        private val map = object : LinkedHashMap<String, Pair<Long, List<String>>>(44, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, List<String>>>) = size > KEEP
+        }
+
+        @Synchronized fun get(normQuery: String): List<String>? =
+            map[normQuery]?.takeIf { System.currentTimeMillis() - it.first < FRESH_MS }?.second
+
+        @Synchronized fun put(normQuery: String, items: List<String>) {
+            map[normQuery] = System.currentTimeMillis() to items
+        }
+    }
+
+    private object RecentProfiles {
+        private const val KEEP = 24
+        private const val FRESH_MS = 2 * 60_000L
+        private val map = object : LinkedHashMap<String, Pair<Long, List<MediaCard>>>(28, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, List<MediaCard>>>) = size > KEEP
+        }
+
+        @Synchronized fun get(normQuery: String): List<MediaCard>? =
+            map[normQuery]?.takeIf { System.currentTimeMillis() - it.first < FRESH_MS }?.second
+
+        @Synchronized fun put(normQuery: String, items: List<MediaCard>) {
+            map[normQuery] = System.currentTimeMillis() to items
+        }
     }
 }

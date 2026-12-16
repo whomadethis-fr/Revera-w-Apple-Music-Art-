@@ -491,23 +491,92 @@ class SpotifyDevices(private val bridge: Bridge, private val http: SpotifyHttp? 
     /** A device id that is this app too (the native engine's, see [AccountAudio.deviceId]); null: none. */
     @Volatile var ownDeviceId: () -> String? = { null }
     @Volatile var staleOwnDeviceIds: () -> Set<String> = { emptySet() }
+    /** Optional app-level friendly name resolver (keeps room names saved across generic Connect reports). */
+    @Volatile var nameResolver: ((id: String, rawName: String, type: String, active: Boolean, local: Boolean, brandModel: String?) -> String)? = null
+    @Volatile private var lastKnownFromId: String? = null
     private val _devices = MutableStateFlow<List<Device>>(emptyList())
     override val devices: StateFlow<List<Device>> = _devices
 
-    override suspend fun refresh() {
+    private fun friendlyTypeName(rawType: String): String = when (rawType.uppercase()) {
+        "COMPUTER" -> "Computer"
+        "SPEAKER" -> "Speaker"
+        "SMARTPHONE" -> "Phone"
+        "TABLET" -> "Tablet"
+        "TV" -> "TV"
+        "AVR" -> "AV Receiver"
+        "STB" -> "Set-Top Box"
+        "AUDIO_DONGLE" -> "Audio Adapter"
+        "GAME_CONSOLE" -> "Game Console"
+        "CAST_VIDEO", "CAST_AUDIO" -> "Cast Device"
+        "AUTOMOBILE" -> "Car Audio"
+        else -> "Spotify Connect"
+    }
+
+    private fun cleanDeviceName(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val lower = trimmed.lowercase()
+        if (lower == "..." || lower == "unknown" || lower.contains("searching")) return null
+        return trimmed
+    }
+
+    private fun parseDevices(array: JsonArray?): List<Device> {
         val own = ownDeviceId()
         val stale = staleOwnDeviceIds()
-        _devices.value = (bridge.service("ConnectDevicesAPI", "getDevices") as? JsonArray).orEmpty().mapNotNull { d ->
-            val id = d.str("id") ?: return@mapNotNull null
+        val resolver = nameResolver
+        return array.orEmpty().mapNotNull { d ->
+            val id = d.str("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val type = d.str("type")?.takeIf { it.isNotBlank() } ?: "unknown"
+            val brandModel = listOfNotNull(
+                cleanDeviceName(d.str("brand")) ?: cleanDeviceName(d.str("brandDisplayName")),
+                cleanDeviceName(d.str("model")) ?: cleanDeviceName(d.str("modelDisplayName")),
+            ).joinToString(" ").takeIf { it.isNotBlank() }
+            val primaryName = cleanDeviceName(d.str("name"))
+                ?: cleanDeviceName(d.str("displayName"))
+                ?: cleanDeviceName(d.str("display_name"))
+                ?: brandModel
+                ?: friendlyTypeName(type)
+            val altFriendly = cleanDeviceName(d.str("displayName"))
+                ?: cleanDeviceName(d.str("display_name"))
+            val candidateName = if (
+                altFriendly != null &&
+                brandModel != null &&
+                primaryName.equals(brandModel, ignoreCase = true) &&
+                !altFriendly.equals(brandModel, ignoreCase = true)
+            ) altFriendly else primaryName
+            val isActive = d.bool("isActive") ?: d.bool("is_active") ?: false
+            val isLocal = (d.bool("isLocal") ?: d.bool("is_local") ?: false) || (own != null && id == own) || id in stale
+            val resolvedName = resolver?.invoke(id, candidateName, type, isActive, isLocal, brandModel)
+                ?.takeIf { it.isNotBlank() }
+                ?: candidateName
+            val rawVol = d.double("volume")
+            val normVol = when {
+                rawVol == null -> null
+                rawVol < 0.0 -> rawVol
+                rawVol > 1.0 && rawVol <= 65535.0 -> (rawVol / 65535.0).coerceIn(0.0, 1.0)
+                else -> rawVol.coerceIn(0.0, 1.0)
+            }
             Device(
                 id = id,
-                name = d.str("name") ?: "",
-                type = d.str("type") ?: "unknown",
-                active = d.bool("isActive") ?: false,
-                volume = d.double("volume"),
-                local = (d.bool("isLocal") ?: false) || (own != null && id == own) || id in stale,
+                name = resolvedName,
+                type = type,
+                active = isActive,
+                volume = normVol,
+                local = isLocal,
             )
         }
+    }
+
+    /** Applies a device list pushed live from the Web Player bridge without an extra round-trip. */
+    fun applyDevicesJson(array: JsonArray) {
+        val list = parseDevices(array)
+        _devices.value = list
+        list.firstOrNull { it.local }?.id?.let { lastKnownFromId = it }
+    }
+
+    override suspend fun refresh() {
+        val list = parseDevices(bridge.service("ConnectDevicesAPI", "getDevices") as? JsonArray)
+        _devices.value = list
+        list.firstOrNull { it.local }?.id?.let { lastKnownFromId = it }
     }
 
     override suspend fun transfer(deviceId: String, play: Boolean) {
@@ -528,12 +597,41 @@ class SpotifyDevices(private val bridge: Bridge, private val http: SpotifyHttp? 
      */
     override suspend fun setVolume(deviceId: String, level: Double): Boolean {
         val http = http ?: return false
-        val from = ownDeviceId() ?: _devices.value.firstOrNull { it.local }?.id
-            ?: runCatching { refresh(); _devices.value.firstOrNull { it.local }?.id }.getOrNull() ?: return false
+        val clamped = level.coerceIn(0.0, 1.0)
+        fun pickFrom(excluding: String? = null): String? =
+            ownDeviceId()?.takeIf { it.isNotBlank() && it != deviceId && it != excluding }
+                ?: _devices.value.firstOrNull { it.local && it.id != deviceId && it.id != excluding }?.id
+                ?: lastKnownFromId?.takeIf { it.isNotBlank() && it != deviceId && it != excluding }
+                ?: _devices.value.firstOrNull { it.id != deviceId && it.id != excluding }?.id
+
+        var from = pickFrom()
+            ?: runCatching {
+                refresh()
+                pickFrom()
+            }.getOrNull()
+            ?: return false
         if (from == deviceId) return false
-        val v = (level.coerceIn(0.0, 1.0) * 65535).toInt()
-        val (code, _) = http.send("PUT", "https://spclient.wg.spotify.com/connect-state/v1/connect/volume/from/$from/to/$deviceId", """{"volume":$v}""")
-        return code in 200..299
+        val v = (clamped * 65535).toInt()
+        val body = """{"volume":$v}"""
+        var (code, _) = http.send("PUT", "https://spclient.wg.spotify.com/connect-state/v1/connect/volume/from/$from/to/$deviceId", body)
+        if (code == 400 || code == 403 || code == 404) {
+            val alternate = pickFrom(excluding = from) ?: runCatching {
+                refresh()
+                pickFrom(excluding = from)
+            }.getOrNull()
+            if (alternate != null && alternate != from && alternate != deviceId) {
+                from = alternate
+                code = http.send("PUT", "https://spclient.wg.spotify.com/connect-state/v1/connect/volume/from/$from/to/$deviceId", body).first
+            }
+        }
+        if (code in 200..299) {
+            lastKnownFromId = from
+            _devices.value = _devices.value.map { d ->
+                if (d.id == deviceId) d.copy(volume = clamped) else d
+            }
+            return true
+        }
+        return false
     }
 }
 

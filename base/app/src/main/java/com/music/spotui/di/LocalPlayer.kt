@@ -160,9 +160,14 @@ object LocalPlayer {
     private fun offload(p: ExoPlayer) {
         val pref = com.music.spotui.data.preferences.EqualizerPref
         val effRate = if (pitchRate() != 1f) pitchRate() else rate()
+        val albumInOrder = inOrderAlbumActive()
         val on = LocalOffload.allowed(
-            eqFlat = Equalizer.current?.flat ?: true, spatialWidth = Spatial.current, autoMix = com.music.spotui.automix.AutoMix.on,
-            crossfadeSeconds = CrossfadePref.seconds, speed = effRate, skipSilence = pref.skipSilence,
+            eqFlat = Equalizer.current?.flat ?: true,
+            spatialWidth = Spatial.current,
+            autoMix = com.music.spotui.automix.AutoMix.on && !albumInOrder,
+            crossfadeSeconds = effectiveCrossfadeSeconds(),
+            speed = effRate,
+            skipSilence = pref.skipSilence,
         )
         val mode = if (on) androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
             else androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
@@ -176,6 +181,10 @@ object LocalPlayer {
 
     /** A setting that decides the offload changed (equalizer, spatial, crossfade, AutoMix): the players follow. */
     fun applyOffload() { android.os.Handler(android.os.Looper.getMainLooper()).post { exo?.let(::offload); outgoing?.let(::offload) } }
+
+    private fun inOrderAlbumActive(): Boolean = listUri.startsWith("spotify:album:") && !shuffled
+
+    private fun effectiveCrossfadeSeconds(): Int = if (inOrderAlbumActive()) 0 else CrossfadePref.seconds
 
     /** The crossfade length changed: the offload follows, and the song playing looks for its fade again. */
     fun crossfadeChanged() {
@@ -567,6 +576,12 @@ object LocalPlayer {
         if (took >= 50) log("setMediaItems: ${order.size} songs in $took ms")
         p.prepare()
         if (shuffle && !whole) setShuffle(true)
+        if (inOrderAlbumActive()) {
+            cancelMix("in-order album")
+            planned = null
+            updateCue()
+        }
+        crossfadeChanged()
         if (!paused) p.play()
         continueIfLast(p)
     }
@@ -585,7 +600,9 @@ object LocalPlayer {
         handler.removeCallbacks(radioSteady)
         exo?.let { it.stop(); it.clearMediaItems() }
         tracks.clear(); unshuffled = null; lastShuffledIds = null
+        listUri = ""
         queued.clear(); playingQueued = null; radioSongs.clear()
+        crossfadeChanged()
         SongPlayer.restoreEngineQueue()
     }
 
@@ -1577,22 +1594,23 @@ object LocalPlayer {
                 if (t >= 1f) endFade() else handler.postDelayed(this, 40)
                 return
             }
-            if (mix != null || (com.music.spotui.automix.AutoMix.on && !CastPlayback.active)) {
+            if (mix != null || (com.music.spotui.automix.AutoMix.on && !CastPlayback.active && !inOrderAlbumActive())) {
                 if (mixTick(p)) handler.postDelayed(this, mixTickDelay(p))
                 return
             }
             if (!p.isPlaying) return
             val length = p.duration.takeIf { it > 0 } ?: 0L
+            val fadeSec = effectiveCrossfadeSeconds()
             if (!preparingFade && p.currentMediaItemIndex != noFadeFor && canFade(p) &&
-                CrossfadeRamp.shouldStart(CrossfadePref.seconds, length, p.currentPosition)) beginFade(p)
+                CrossfadeRamp.shouldStart(fadeSec, length, p.currentPosition)) beginFade(p)
             // No crossfade: nothing to look for until a setting, a play or a seek asks again.
-            CrossfadeRamp.nextLookMs(CrossfadePref.seconds, length, p.currentPosition, p.playbackParameters.speed)
+            CrossfadeRamp.nextLookMs(fadeSec, length, p.currentPosition, p.playbackParameters.speed)
                 ?.let { handler.postDelayed(this, it) }
         }
     }
 
     private fun canFade(p: ExoPlayer): Boolean =
-        CrossfadePref.seconds > 0 && !LocalRepeat.loopsSong(repeat, p.mediaItemCount) && p.nextMediaItemIndex != C.INDEX_UNSET &&
+        effectiveCrossfadeSeconds() > 0 && !LocalRepeat.loopsSong(repeat, p.mediaItemCount) && p.nextMediaItemIndex != C.INDEX_UNSET &&
             p.currentMediaItem != null && p.playWhenReady && !CastPlayback.active
 
     /** How long a crossfade's copy of the song may take to be ready, on Wi-Fi and on a metered network. */
@@ -1603,7 +1621,7 @@ object LocalPlayer {
         val item = p.currentMediaItem ?: return
         val index = p.currentMediaItemIndex
         val remaining = (p.duration - p.currentPosition).coerceAtLeast(0)
-        val fade = minOf(CrossfadeRamp.fadeMs(CrossfadePref.seconds, p.duration), remaining)
+        val fade = minOf(CrossfadeRamp.fadeMs(effectiveCrossfadeSeconds(), p.duration), remaining)
         if (fade < 500) return
         preparingFade = true
         val out = build(false)
@@ -1753,7 +1771,7 @@ object LocalPlayer {
         endFade()
         exo?.let { p ->
             // A seek into the tail of a song is the user's choice: that song then ends as usual.
-            if (CrossfadeRamp.shouldStart(CrossfadePref.seconds, duration(), ms)) noFadeFor = p.currentMediaItemIndex
+            if (CrossfadeRamp.shouldStart(effectiveCrossfadeSeconds(), duration(), ms)) noFadeFor = p.currentMediaItemIndex
             if (CastPlayback.active) { CastPlayback.seek(ms); p.seekTo(ms); return }
             val known = knownLength()
             // To the song's end: it ended, and plays again as its repeat says (never the next song then).
@@ -1787,7 +1805,13 @@ object LocalPlayer {
             val before = unshuffled.orEmpty()
             unshuffled = null
             arrange(LocalQueueOrder.unshuffled(tracks.toList(), cur, before, isQueued))
+            if (inOrderAlbumActive()) {
+                cancelMix("in-order album")
+                planned = null
+                updateCue()
+            }
         }
+        crossfadeChanged()
     }
 
     val shuffled get() = unshuffled != null

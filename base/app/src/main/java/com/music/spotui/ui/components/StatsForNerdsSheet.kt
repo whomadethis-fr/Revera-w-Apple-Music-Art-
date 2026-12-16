@@ -113,6 +113,12 @@ internal object NerdStats {
         com.music.spotui.soloist.SoloistAudio.aheadMs.takeIf { it > 0 }?.let {
             rows += c.getString(R.string.nerd_buffer) to c.getString(R.string.nerd_buffer_value, it / 1000.0)
         }
+        val cacheStats = com.music.spotui.soloist.SoloistSongCache.stats()
+        val cacheBytes = com.music.spotui.soloist.SoloistSongCache.diskCacheBytes(c)
+        if (cacheStats.trackedSongs > 0 || cacheBytes > 0L) {
+            val sizeText = android.text.format.Formatter.formatShortFileSize(c, cacheBytes)
+            rows += "Song cache" to "${cacheStats.trackedSongs} played · ${cacheStats.frequentSongs} frequent · $sizeText"
+        }
         rows += outputRows(c, null)
         val note = s.expiresInDays?.let { "Experimental Soloist engine (lossless depends on Spotify) · build expires in $it days" }
             ?: "Experimental Soloist engine (lossless depends on Spotify)"

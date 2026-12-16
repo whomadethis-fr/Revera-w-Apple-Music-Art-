@@ -36,4 +36,52 @@ class LastSessionTest {
         assertFalse(LastSession.engineStateIsStale(LastSession.SOURCE_LOCAL, 2000, 1000, false))
         assertFalse(LastSession.engineStateIsStale(LastSession.SOURCE_SPOTIFY, 2000, 1000, true))
     }
+
+    @Test fun songRoundTripsAndBadInputIsNull() {
+        val s = song(7)
+        assertEquals(s, LastSession.decodeSong(LastSession.encodeSong(s)))
+        assertEquals("", LastSession.encodeSong(null))
+        assertEquals(null, LastSession.decodeSong("{bad"))
+        assertEquals(null, LastSession.decodeSong(null))
+    }
+
+    @Test fun shouldWakeSoloistOnColdPlayHandlesLocalVsRemoteModes() {
+        assertTrue(
+            LastSession.shouldWakeSoloistOnColdPlay(
+                hasRemoteDevice = false,
+                restoredUri = "spotify:track:abc",
+                soloistHandlingPlayback = false,
+                soloistPrimaryPreferred = true,
+                soloistHasLoadedTrack = false,
+            ),
+        )
+        assertFalse(
+            LastSession.shouldWakeSoloistOnColdPlay(
+                hasRemoteDevice = true,
+                restoredUri = "spotify:track:abc",
+                soloistHandlingPlayback = false,
+                soloistPrimaryPreferred = true,
+                soloistHasLoadedTrack = false,
+            ),
+        )
+        assertFalse(
+            LastSession.shouldWakeSoloistOnColdPlay(
+                hasRemoteDevice = false,
+                restoredUri = "spotify:track:abc",
+                soloistHandlingPlayback = true,
+                soloistPrimaryPreferred = true,
+                soloistHasLoadedTrack = true,
+            ),
+        )
+        assertFalse(
+            LastSession.shouldWakeSoloistOnColdPlay(
+                hasRemoteDevice = false,
+                restoredUri = "ytmusic:track:xyz",
+                soloistHandlingPlayback = false,
+                soloistPrimaryPreferred = true,
+                soloistHasLoadedTrack = false,
+            ),
+        )
+    }
 }
+

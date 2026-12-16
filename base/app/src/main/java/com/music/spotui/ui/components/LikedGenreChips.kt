@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -34,7 +35,11 @@ data class LikedGenreState(val byArtist: Map<String, Set<LikedGenre>> = emptyMap
 fun rememberLikedGenres(tracks: List<SongsModel>): LikedGenreState {
     val context = androidx.compose.ui.platform.LocalContext.current
     val state by produceState(initialValue = LikedGenreState(), tracks) {
-        LikedGenres.load(context, tracks) { value = LikedGenreState(it) }
+        if (tracks.isEmpty()) {
+            value = LikedGenreState(emptyMap(), loading = false)
+            return@produceState
+        }
+        LikedGenres.load(context, tracks) { value = LikedGenreState(it, loading = true) }
         value = value.copy(loading = false)
     }
     return state
@@ -48,8 +53,8 @@ fun LikedGenreChips(
     onSelect: (LikedGenre?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val available = LikedGenre.entries.filter { genre ->
-        tracks.any { song -> song.artistIds.any { genre in state.byArtist[it.substringAfterLast(':')].orEmpty() } }
+    val available = remember(tracks, state.byArtist) {
+        LikedGenres.availableGenres(tracks, state.byArtist)
     }
     if (available.isEmpty() && !state.loading && selected == null) return
     Row(
@@ -61,13 +66,28 @@ fun LikedGenreChips(
             containerColor = tone(0xFF292929), labelColor = AppText,
             selectedContainerColor = AppAccent, selectedLabelColor = Color.Black,
         )
-        FilterChip(selected = selected == null, onClick = { onSelect(null) },
-            label = { Text(stringResource(R.string.liked_genre_all)) }, colors = colors, border = null)
+        FilterChip(
+            selected = selected == null,
+            onClick = { onSelect(null) },
+            label = { Text(stringResource(R.string.liked_genre_all), maxLines = 1, softWrap = false) },
+            colors = colors,
+            border = null,
+        )
         available.forEach { genre ->
-            FilterChip(selected = selected == genre, onClick = { onSelect(if (selected == genre) null else genre) },
-                label = { Text(stringResource(genre.label)) }, colors = colors, border = null, enabled = !state.loading)
+            FilterChip(
+                selected = selected == genre,
+                onClick = { onSelect(if (selected == genre) null else genre) },
+                label = { Text(stringResource(genre.label), maxLines = 1, softWrap = false) },
+                colors = colors,
+                border = null,
+            )
         }
-        if (state.loading) CircularProgressIndicator(color = AppMuted, strokeWidth = 2.dp,
-            modifier = Modifier.padding(start = 4.dp).size(18.dp))
+        if (state.loading && available.isEmpty()) {
+            CircularProgressIndicator(
+                color = AppMuted,
+                strokeWidth = 2.dp,
+                modifier = Modifier.padding(start = 4.dp).size(18.dp),
+            )
+        }
     }
 }

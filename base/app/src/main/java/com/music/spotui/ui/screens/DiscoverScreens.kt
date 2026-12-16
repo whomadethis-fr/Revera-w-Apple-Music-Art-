@@ -7,6 +7,8 @@ import com.music.spotui.ui.theme.AppMuted
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -266,9 +268,16 @@ fun RecapScreen(navController: NavController) {
         StatsTabs(tab) { tab = it }
         if (tab == 0) SpotifyStatsTab(navController) else LazyColumn(contentPadding = PaddingValues(bottom = com.music.spotui.ui.components.bottomBarsSpace())) {
             item {
-                Row(Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(androidx.compose.foundation.rememberScrollState())
+                        .padding(16.dp, 12.dp, 16.dp, 0.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     periods.forEachIndexed { i, (label, _) ->
-                        FilterChip(selected = i == period, onClick = { period = i }, label = { Text(stringResource(label)) },
+                        FilterChip(selected = i == period, onClick = { period = i },
+                            label = { Text(stringResource(label), maxLines = 1, softWrap = false) },
                             colors = FilterChipDefaults.filterChipColors(selectedContainerColor = AppAccent, selectedLabelColor = Color.Black,
                                 labelColor = AppText, containerColor = tone(0xFF2A2A2A)))
                     }

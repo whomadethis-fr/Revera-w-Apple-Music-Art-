@@ -32,7 +32,12 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.bumptech.glide.load.engine.DiskCacheStrategy
+import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.ui.components.spotifyImageUrl
@@ -49,7 +54,8 @@ fun Modifier.immersiveThumbnailBorder(shape: Shape): Modifier =
  * `spotify:image:` uri (see `spotifyImageUrl`); null or blank draws [placeholderIcon] instead.
  *
  * The size comes from [modifier]: `ImmersiveCover(url, Modifier.size(52.dp))`,
- * `Modifier.fillMaxWidth().aspectRatio(1f)`. Use `CircleShape` for artists.
+ * `Modifier.fillMaxWidth().aspectRatio(1f)`. Use `CircleShape` for artists. Pass [decodeSize] on
+ * list rows and cards to downsample textures at decode time for steady 120 Hz flings.
  */
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
@@ -60,8 +66,23 @@ fun ImmersiveCover(
     contentDescription: String? = null,
     border: Boolean = true,
     placeholderIcon: ImageVector = Icons.Rounded.MusicNote,
+    decodeSize: Dp = Dp.Unspecified,
 ) {
     val model = spotifyImageUrl(url)
+    val density = LocalDensity.current
+    val decodePx = if (decodeSize != Dp.Unspecified) {
+        with(density) { decodeSize.roundToPx().coerceAtLeast(1) }
+    } else {
+        0
+    }
+    val thumbTransform = remember(decodePx) {
+        { req: com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> ->
+            req.dontAnimate()
+                .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                .downsample(DownsampleStrategy.CENTER_OUTSIDE)
+                .let { if (decodePx > 0) it.override(decodePx, decodePx) else it }
+        }
+    }
     Box(
         modifier = modifier
             .clip(shape)
@@ -76,6 +97,7 @@ fun ImmersiveCover(
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
+                requestBuilderTransform = thumbTransform,
             )
         }
     }

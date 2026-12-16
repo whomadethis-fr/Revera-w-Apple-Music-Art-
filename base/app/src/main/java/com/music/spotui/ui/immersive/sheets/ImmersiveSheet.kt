@@ -84,6 +84,11 @@ val ImmersiveSheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 
 /** The ground of a sheet that is not about one cover (BitChord's player drawer, without its blur). */
 private val FlatSheetColor = Color(0xFF121212)
+private val SheetWashDecodeTransform: (com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable>) -> com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> = {
+    it.dontAnimate()
+        .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.AUTOMATIC)
+        .override(96)
+}
 
 /** What a sheet is painted in: [background] under everything, [accent] for values, ticks and highlights. */
 @Immutable
@@ -231,6 +236,14 @@ fun ImmersiveSheet(
                     }
                     .then(glassSurfaceMod),
             ) {
+                val washScrim = remember(tint.background, liquidActive) {
+                    Brush.verticalGradient(
+                        0f to tint.background.copy(alpha = if (liquidActive) 0.18f else 0.44f),
+                        0.25f to tint.background.copy(alpha = if (liquidActive) 0.30f else 0.62f),
+                        0.60f to tint.background.copy(alpha = if (liquidActive) 0.44f else 0.86f),
+                        WASH_FRACTION to tint.background.copy(alpha = if (liquidActive) 0.56f else 0.97f),
+                    )
+                }
                 Box(Modifier.matchParentSize()) {
                     if (canBlur && !imageUrl.isNullOrBlank()) {
                         GlideImage(
@@ -245,19 +258,11 @@ fun ImmersiveSheet(
                                     scaleY = 1.35f
                                     alpha = if (liquidActive) 0.32f else 0.56f
                                 }
-                                .blur(56.dp, BlurredEdgeTreatment.Rectangle),
+                                .blur(28.dp, BlurredEdgeTreatment.Rectangle),
+                            requestBuilderTransform = SheetWashDecodeTransform,
                         )
                     }
-                    Box(
-                        Modifier.fillMaxSize().background(
-                            Brush.verticalGradient(
-                                0f to tint.background.copy(alpha = if (liquidActive) 0.18f else 0.44f),
-                                0.25f to tint.background.copy(alpha = if (liquidActive) 0.30f else 0.62f),
-                                0.60f to tint.background.copy(alpha = if (liquidActive) 0.44f else 0.86f),
-                                WASH_FRACTION to tint.background.copy(alpha = if (liquidActive) 0.56f else 0.97f),
-                            ),
-                        ),
-                    )
+                    Box(Modifier.fillMaxSize().background(washScrim))
                 }
                 Column(
                     Modifier

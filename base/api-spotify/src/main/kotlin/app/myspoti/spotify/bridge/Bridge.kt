@@ -127,7 +127,7 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
                 // Results are logged by call(); never write their values (tokens) here.
             } else if (type == "net" && !netWorthLogging(msg)) {
                 // A playback request that went through, or a licence answer (counted in the 402 summary).
-            } else if (type != "queue") log("page $type: " + raw.take(300))
+            } else if (type != "queue" && type != "devices") log("page $type: " + raw.take(300))
         }
         when (type) {
             "ready" -> { gone = false; _ready.value = true }
@@ -139,6 +139,7 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
             }
             "state" -> _events.tryEmit("state" to (msg["state"] ?: JsonNull))
             "queue" -> _events.tryEmit("queue" to (msg["queue"] ?: JsonNull))
+            "devices" -> _events.tryEmit("devices" to (msg["devices"] ?: JsonNull))
             // Spotify refused a playback command (HTTP 402/403 on Connect), see ControlRelay.
             "refused" -> _events.tryEmit("refused" to msg)
             // The page's EME probe (see player-bridge.js): whether Widevine works in this WebView.

@@ -663,7 +663,7 @@ internal fun LibraryList(
                             .immersiveClickable(onClick = { navController.navigate(artistRoute(artist.name, artist.id)) }, pressedScale = 0.98f)
                             .padding(horizontal = Immersive.Gutter, vertical = 4.dp),
                     ) {
-                        ImmersiveCover(artist.coverUri, Modifier.size(52.dp), CircleShape)
+                        ImmersiveCover(artist.coverUri, Modifier.size(52.dp), CircleShape, decodeSize = 52.dp)
                         Column(Modifier.padding(start = 14.dp)) {
                             Text(
                                 text = artist.name,
@@ -705,6 +705,7 @@ private fun LibraryEntryRow(entry: LibraryEntry, onMenu: () -> Unit, modifier: M
         LibraryEntryCover(
             entry,
             Modifier.size(52.dp).clip(shape).background(Immersive.Raised).immersiveThumbnailBorder(shape),
+            decodeSize = 52.dp,
         )
         Column(modifier = Modifier.padding(start = 14.dp).weight(1f)) {
             Text(
@@ -809,6 +810,7 @@ private fun LibraryGrid(
 
     LazyVerticalGrid(
         state = gridState,
+        flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
         // 1:1 Apple Music 2-column album grid on phones, expanding cleanly on tablets.
         columns = GridCells.Fixed(com.music.spotui.ui.components.windowSize().columns(2, 180.dp)),
         modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),
@@ -872,6 +874,7 @@ private fun LibraryGrid(
                 LibraryEntryCover(
                     entry,
                     Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).background(Immersive.Raised).immersiveThumbnailBorder(shape),
+                    decodeSize = 180.dp,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(

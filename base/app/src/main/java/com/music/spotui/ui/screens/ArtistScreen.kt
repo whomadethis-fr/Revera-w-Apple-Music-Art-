@@ -23,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +42,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -854,17 +856,21 @@ fun ArtistReleasesScreen(navController: NavController, artistName: String, artis
                 }
             }
             item {
-                Row(modifier = Modifier.padding(12.dp, 0.dp, 12.dp, 8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(12.dp, 0.dp, 12.dp, 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     ReleaseFilterChip(stringResource(R.string.artist_releases_albums), filter == "albums") {
                         filter = if (filter == "albums") "" else "albums"
                     }
-                    Spacer(Modifier.width(8.dp))
                     ReleaseFilterChip(stringResource(R.string.artist_releases_singles), filter == "singles") {
                         filter = if (filter == "singles") "" else "singles"
                     }
                     if (featuredOn.isNotEmpty()) {
-                        Spacer(Modifier.width(8.dp))
-                        ReleaseFilterChip("Featured on", filter == "featured") {
+                        ReleaseFilterChip(stringResource(R.string.immersive_detail_featured_on), filter == "featured") {
                             filter = if (filter == "featured") "" else "featured"
                         }
                     }
@@ -934,7 +940,9 @@ private fun ReleaseFilterChip(label: String, selected: Boolean, onClick: () -> U
             color = if (selected) Color.Black else AppText,
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
-            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            maxLines = 1,
+            softWrap = false,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
     }
 }

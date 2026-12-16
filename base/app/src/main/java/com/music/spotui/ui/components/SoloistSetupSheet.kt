@@ -353,6 +353,21 @@ fun SoloistSetupSheet(onDismiss: () -> Unit) {
                             fontSize = 12.sp,
                         )
                     }
+                    val cacheStats = remember(com.music.spotui.soloist.SoloistSongCache.revision) {
+                        com.music.spotui.soloist.SoloistSongCache.init(context)
+                        com.music.spotui.soloist.SoloistSongCache.stats()
+                    }
+                    val cacheBytes = remember(com.music.spotui.soloist.SoloistSongCache.revision) {
+                        com.music.spotui.soloist.SoloistSongCache.diskCacheBytes(context)
+                    }
+                    if (cacheStats.trackedSongs > 0 || cacheBytes > 0L) {
+                        val sizeText = android.text.format.Formatter.formatShortFileSize(context, cacheBytes)
+                        Text(
+                            text = "Song cache · ${cacheStats.trackedSongs} played (${cacheStats.frequentSongs} frequent) · $sizeText",
+                            color = muted,
+                            fontSize = 12.sp,
+                        )
+                    }
                     Row(
                         modifier = Modifier.padding(top = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
