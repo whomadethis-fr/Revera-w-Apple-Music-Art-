@@ -249,7 +249,11 @@ private fun SpotifyStatsBlock(navController: NavController) {
                 }
                 if (top.artists.isNotEmpty()) {
                     SectionHeader(stringResource(R.string.recap_top_artists))
-                    LazyRow(contentPadding = PaddingValues(horizontal = Immersive.Gutter), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = Immersive.Gutter),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
+                    ) {
                         itemsIndexed(top.artists, key = { _, a -> a.uri }) { i, a ->
                             ImmersiveShelfCard(
                                 title = "${i + 1}. ${a.name}", subtitle = null,

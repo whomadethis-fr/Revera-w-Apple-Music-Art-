@@ -40,32 +40,32 @@ object ImmersiveMotion {
 
     /**
      * The floating chrome folding and unfolding (the tab bar minimizing to a pill, the top bar's
-     * controls shrinking): a soft spring with a hint of overshoot. Snaps under "reduce motion".
+     * controls shrinking): a crisp 120Hz spring with a hint of overshoot. Snaps under "reduce motion".
      */
     fun <T> chromeSpring(reduce: Boolean = false): androidx.compose.animation.core.FiniteAnimationSpec<T> =
-        if (reduce) androidx.compose.animation.core.snap() else spring(dampingRatio = 0.86f, stiffness = 340f)
+        if (reduce) androidx.compose.animation.core.snap() else spring(dampingRatio = 0.84f, stiffness = 380f)
 
     /**
      * The one set of durations and springs of the Immersive look (iOS 26 feel): everything that
      * moves on a finger uses a spring, everything that fades uses these. Screens pick from here
      * instead of writing their own numbers.
      */
-    const val FADE_MS = 150
-    const val MEDIUM_MS = 320
-    const val LONG_MS = 420
-    const val TINT_MS = 600
+    const val FADE_MS = 140
+    const val MEDIUM_MS = 280
+    const val LONG_MS = 380
+    const val TINT_MS = 520
 
     /** A sheet warming into its cover's colours the first time it is seen: quicker than the player's [TINT_MS], as a sheet is brief. */
-    const val SHEET_TINT_MS = 400
+    const val SHEET_TINT_MS = 360
 
     /** Press feedback (scale under the finger): stiff and fully damped, it never wobbles. */
-    fun <T> pressSpring() = spring<T>(stiffness = 900f)
+    fun <T> pressSpring() = spring<T>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 950f)
 
     /**
      * Glass objects that travel (the tab selection pill, a lens): one soft pass beyond the mark,
-     * then settled. Damping 0.72, stiffness 320.
+     * then settled. Damping 0.72, stiffness 340.
      */
-    fun <T> glassSpring() = spring<T>(dampingRatio = 0.72f, stiffness = 320f)
+    fun <T> glassSpring() = spring<T>(dampingRatio = 0.72f, stiffness = 340f)
 
     /** Release of a glass surface after a press: a touch of overshoot. */
     fun <T> releaseSpring() = spring<T>(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium)
@@ -74,25 +74,36 @@ object ImmersiveMotion {
     fun <T> sizeSpring() = spring<T>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
 
     /**
-     * The full player rising from the mini player and going back: critically damped with a long
-     * soft landing. Snaps under "reduce motion".
+     * The full player rising from the mini player and going back: critically damped with a smooth
+     * 120Hz landing. Snaps under "reduce motion".
      */
     fun slideSpring(reduce: Boolean = false): androidx.compose.animation.core.AnimationSpec<Float> =
         if (reduce) androidx.compose.animation.core.snap()
-        else spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 195f, visibilityThreshold = 0.5f)
+        else spring(dampingRatio = 0.92f, stiffness = 260f, visibilityThreshold = 0.5f)
 
     /** A page pushed or popped by the nav host. */
-    private const val PAGE_MS = 360
+    private const val PAGE_MS = 320
+
+    private fun pageSlideSpring() = spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 380f,
+        visibilityThreshold = IntOffset(1, 1),
+    )
+
+    private fun albumScaleSpring() = spring<Float>(
+        dampingRatio = 0.92f,
+        stiffness = 400f,
+        visibilityThreshold = 0.001f,
+    )
 
     /**
      * Enter/exit specs for `NavHost` in the Immersive look. Switching between the three tabs is
      * a short fade, as in Classic (tabs are siblings, not a stack); with "reduce motion" every
      * page change is that short fade. Pass them as `enterTransition`, `exitTransition`,
      * `popEnterTransition`, `popExitTransition`.
-     */
-    /**
-     * Page transitions: the slides here, the fades run by the page itself ([PageFade], see
-     * MyNavHost's `page`), so the Liquid Glass sampling a page fades with it frame by frame
+     *
+     * Page transitions: spring-driven slides here, fades run by the page itself ([PageFade], see
+     * MyNavHost's `page`), so Liquid Glass sampling a page fades with it frame by frame at 120Hz
      * instead of jumping once the transition is over.
      */
     object Pages {
@@ -107,14 +118,14 @@ object ImmersiveMotion {
         fun enter(reduce: Boolean): AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition = {
             val still = reduce || isTabSwitch()
             val toAlbum = !reduce && isAlbumRoute(targetState.destination.route)
-            PageFade.enterMs = if (still) FADE_MS else if (toAlbum) 240 else PAGE_MS / 2
+            PageFade.enterMs = if (still) FADE_MS else if (toAlbum) 200 else 160
             when {
                 still -> fadeIn(tween(FADE_MS))
                 toAlbum -> androidx.compose.animation.scaleIn(
-                    initialScale = 0.92f,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
-                ) + fadeIn(tween(240))
-                else -> slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset(1, 1))) { it }
+                    initialScale = 0.93f,
+                    animationSpec = albumScaleSpring(),
+                ) + fadeIn(tween(200, easing = FastOutSlowInEasing))
+                else -> slideInHorizontally(pageSlideSpring()) { it }
             }
         }
 
@@ -126,9 +137,9 @@ object ImmersiveMotion {
                 still -> ExitTransition.None
                 toAlbum -> androidx.compose.animation.scaleOut(
                     targetScale = 0.97f,
-                    animationSpec = tween(280, easing = FastOutSlowInEasing),
+                    animationSpec = albumScaleSpring(),
                 )
-                else -> slideOutHorizontally(tween(PAGE_MS, easing = FastOutSlowInEasing)) { -it / 3 }
+                else -> slideOutHorizontally(pageSlideSpring()) { -it / 3 }
             }
         }
 
@@ -140,23 +151,23 @@ object ImmersiveMotion {
                 still -> fadeIn(tween(FADE_MS))
                 fromAlbum -> androidx.compose.animation.scaleIn(
                     initialScale = 0.97f,
-                    animationSpec = tween(260, easing = FastOutSlowInEasing),
-                ) + fadeIn(tween(200, easing = FastOutSlowInEasing))
-                else -> slideInHorizontally(tween(PAGE_MS, easing = FastOutSlowInEasing)) { -it / 3 }
+                    animationSpec = albumScaleSpring(),
+                ) + fadeIn(tween(180, easing = FastOutSlowInEasing))
+                else -> slideInHorizontally(pageSlideSpring()) { -it / 3 }
             }
         }
 
         fun popExit(reduce: Boolean): AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition = {
             val still = reduce || isTabSwitch()
             val fromAlbum = !reduce && isAlbumRoute(initialState.destination.route)
-            PageFade.exitMs = if (still) FADE_MS else PAGE_MS / 2
+            PageFade.exitMs = if (still) FADE_MS else 180
             when {
                 still -> ExitTransition.None
                 fromAlbum -> androidx.compose.animation.scaleOut(
-                    targetScale = 0.92f,
-                    animationSpec = tween(240, easing = FastOutSlowInEasing),
-                ) + androidx.compose.animation.fadeOut(tween(220, easing = FastOutSlowInEasing))
-                else -> slideOutHorizontally(tween(PAGE_MS, easing = FastOutSlowInEasing)) { it }
+                    targetScale = 0.93f,
+                    animationSpec = albumScaleSpring(),
+                ) + androidx.compose.animation.fadeOut(tween(180, easing = FastOutSlowInEasing))
+                else -> slideOutHorizontally(pageSlideSpring()) { it }
             }
         }
     }
@@ -186,9 +197,9 @@ fun LazyItemScope.immersiveItemPlacement(): Modifier {
 }
 
 /**
- * Momentum-based kinetic fling behavior modeled after iOS UIScrollView: uses a low-friction
- * exponential deceleration curve with a gentle carry boost on brisk flicks so queues, albums,
- * libraries, and lyrics coast smoothly to a natural stop while slow drags remain 1:1.
+ * Momentum-based kinetic fling behavior modeled after iOS UIScrollView: uses a tunable
+ * exponential deceleration curve with a gentle carry boost on brisk flicks so lists coast
+ * smoothly and settle crisply without a long slow crawl at the end.
  */
 private class KineticFlingBehavior(
     private val decay: DecayAnimationSpec<Float>,
@@ -196,8 +207,8 @@ private class KineticFlingBehavior(
     override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
         if (abs(initialVelocity) <= 1f) return initialVelocity
         val speed = abs(initialVelocity)
-        val boost = if (speed > 600f) {
-            1f + ((speed - 600f) / 3600f).coerceIn(0f, 0.22f)
+        val boost = if (speed > 650f) {
+            1f + ((speed - 650f) / 3600f).coerceIn(0f, 0.22f)
         } else {
             1f
         }
@@ -221,12 +232,15 @@ private class KineticFlingBehavior(
 
 /** Smooth kinetic momentum fling for Immersive list views and queue; falls back cleanly under Reduce Motion. */
 @Composable
-fun rememberKineticFlingBehavior(): FlingBehavior {
+fun rememberKineticFlingBehavior(
+    frictionMultiplier: Float = 0.82f,
+    absVelocityThreshold: Float = 18f,
+): FlingBehavior {
     if (rememberReduceMotion()) return ScrollableDefaults.flingBehavior()
-    val decay = remember {
+    val decay = remember(frictionMultiplier, absVelocityThreshold) {
         exponentialDecay<Float>(
-            frictionMultiplier = 0.68f,
-            absVelocityThreshold = 0.5f,
+            frictionMultiplier = frictionMultiplier,
+            absVelocityThreshold = absVelocityThreshold,
         )
     }
     return remember(decay) { KineticFlingBehavior(decay) }

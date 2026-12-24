@@ -37,6 +37,7 @@ import com.music.spotui.ui.immersive.components.ImmersiveShelfCard
 import com.music.spotui.ui.immersive.components.ImmersiveShimmerBox
 import com.music.spotui.ui.immersive.shell.ImmersiveLargeTitle
 import com.music.spotui.ui.immersive.shell.ImmersiveTopBar
+import com.music.spotui.ui.immersive.shell.immersiveChromeScroll
 import com.music.spotui.ui.immersive.shell.immersiveTopContentPadding
 import com.music.spotui.ui.screens.ContextViewModel
 import com.music.spotui.ui.viewmodel.CategoryViewModel
@@ -58,13 +59,14 @@ fun ImmersiveCategoryScreen(navController: NavController, genre: String, title: 
         LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Fixed(com.music.spotui.ui.components.windowSize().columns(2, 200.dp)),
+            flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
             contentPadding = PaddingValues(
                 start = Immersive.Gutter, end = Immersive.Gutter,
                 top = immersiveTopContentPadding(), bottom = Immersive.BottomChrome,
             ),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
-            modifier = Modifier.fillMaxSize().immersiveHazeSource(),
+            modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),
         ) {
             item(key = "category:title", span = { GridItemSpan(maxLineSpan) }) {
                 Box(Modifier.immersiveBleed(Immersive.Gutter)) { ImmersiveLargeTitle(title) }
