@@ -99,6 +99,7 @@ fun ImmersivePlayerOverlay(navController: NavController) {
     var primed by remember { mutableStateOf(false) }
     // The finger's hold on the sheet, or NaN when it has none.
     var held by remember { mutableFloatStateOf(Float.NaN) }
+    var openVelocity by remember { mutableFloatStateOf(0f) }
     var closeVelocity by remember { mutableFloatStateOf(0f) }
     val settled = remember { mutableStateOf(false) }
 
@@ -107,6 +108,51 @@ fun ImmersivePlayerOverlay(navController: NavController) {
     // The page under the player gives up the keyboard's focus: a search field kept it, and its
     // cursor handle, drawn by the system in a window of its own, stayed over the player.
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+
+    androidx.compose.runtime.DisposableEffect(focusManager) {
+        val handler = object : com.music.spotui.ui.navigation.PlayerOpenDrag {
+            override fun start(initialDeltaY: Float) {
+                focusManager.clearFocus(force = true)
+                settled.value = false
+                shown = true
+                primed = true
+                val span = travelSpan()
+                held = (span + initialDeltaY).coerceIn(0f, span)
+                PlayerSheet.dismissProgress = (held / span).coerceIn(0f, 1f)
+            }
+
+            override fun drag(deltaY: Float) {
+                if (held.isNaN()) return
+                val span = travelSpan()
+                held = (held + deltaY).coerceIn(0f, span)
+                PlayerSheet.dismissProgress = (held / span).coerceIn(0f, 1f)
+            }
+
+            override fun release(velocityY: Float) {
+                if (held.isNaN()) return
+                val from = held
+                val span = travelSpan()
+                val shouldOpen = velocityY <= -FLING_VELOCITY || (velocityY < FLING_VELOCITY && from < span * 0.80f)
+                scope.launch {
+                    offset.snapTo(from)
+                    held = Float.NaN
+                    if (shouldOpen) {
+                        com.music.spotui.di.Haptics.light()
+                        openVelocity = velocityY.coerceAtMost(0f)
+                        PlayerSheet.show()
+                    } else {
+                        offset.animateTo(span, flightSpec(reduce), initialVelocity = velocityY)
+                        PlayerSheet.dismissProgress = 1f
+                        shown = false
+                        primed = false
+                    }
+                }
+            }
+        }
+        PlayerSheet.openDrag = handler
+        onDispose { if (PlayerSheet.openDrag === handler) PlayerSheet.openDrag = null }
+    }
+
     LaunchedEffect(open) {
         if (open) {
             focusManager.clearFocus(force = true)
@@ -122,7 +168,9 @@ fun ImmersivePlayerOverlay(navController: NavController) {
                 withFrameNanos { }
                 primed = true
             }
-            offset.animateTo(0f, flightSpec(reduce))
+            val v = openVelocity
+            openVelocity = 0f
+            offset.animateTo(0f, flightSpec(reduce), initialVelocity = v)
             PlayerSheet.dismissProgress = 0f
             settled.value = true
         } else if (shown) {

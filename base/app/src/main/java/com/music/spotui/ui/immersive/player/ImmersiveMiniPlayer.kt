@@ -457,10 +457,28 @@ private fun Modifier.miniPlayerGestures(
         val moved = slopped.position - down.position
         if (abs(moved.y) > abs(moved.x)) {
             if (moved.y < 0f) {
-                Haptics.light()
-                PlayerSheet.show()
+                val openDrag = PlayerSheet.openDrag
+                if (openDrag != null) {
+                    val vTracker = VelocityTracker()
+                    vTracker.addPointerInputChange(down)
+                    vTracker.addPointerInputChange(slopped)
+                    openDrag.start(moved.y)
+                    val finished = drag(slopped.id) { change ->
+                        vTracker.addPointerInputChange(change)
+                        val dy = change.positionChange().y
+                        change.consume()
+                        openDrag.drag(dy)
+                    }
+                    val vy = if (finished) vTracker.calculateVelocity().y else 0f
+                    openDrag.release(vy)
+                } else {
+                    Haptics.light()
+                    PlayerSheet.show()
+                    drag(slopped.id) { it.consume() }
+                }
+            } else {
+                drag(slopped.id) { it.consume() }
             }
-            drag(slopped.id) { it.consume() }
             return@awaitEachGesture
         }
         val velocity = VelocityTracker()

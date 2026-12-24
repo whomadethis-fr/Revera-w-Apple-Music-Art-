@@ -28,6 +28,13 @@ import kotlinx.coroutines.flow.drop
  * app: pulled down, it uncovers the page it was opened from, with the mini player and the
  * tabs already in place, and closing it leaves them there.
  */
+/** Callback for interactive finger-tracked opening from the mini-player. */
+interface PlayerOpenDrag {
+    fun start(initialDeltaY: Float)
+    fun drag(deltaY: Float)
+    fun release(velocityY: Float)
+}
+
 object PlayerSheet {
     val open = mutableStateOf(false)
 
@@ -42,6 +49,9 @@ object PlayerSheet {
 
     /** 0f when expanded, 1f when fully collapsed into the mini-player (updated during swipe-down). */
     var dismissProgress by mutableFloatStateOf(1f)
+
+    /** Registered by ImmersivePlayerOverlay so pulling up on the mini-player tracks the finger 1:1. */
+    var openDrag: PlayerOpenDrag? = null
 }
 
 /**
