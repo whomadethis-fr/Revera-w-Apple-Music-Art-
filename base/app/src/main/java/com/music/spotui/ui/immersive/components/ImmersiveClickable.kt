@@ -29,15 +29,16 @@ import androidx.compose.ui.semantics.Role
 fun Modifier.immersiveClickable(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
-    pressedScale: Float = 0.97f,
+    pressedScale: Float = 0.96f,
     enabled: Boolean = true,
     role: Role? = Role.Button,
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = com.music.spotui.ui.immersive.motion.ImmersiveMotion.pressSpring(),
+        animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else com.music.spotui.ui.immersive.motion.ImmersiveMotion.pressSpring(),
         label = "immersiveClickableScale",
     )
     val haptics = LocalHapticFeedback.current
