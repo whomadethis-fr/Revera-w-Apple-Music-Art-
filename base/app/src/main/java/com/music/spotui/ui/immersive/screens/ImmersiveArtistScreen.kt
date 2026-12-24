@@ -463,7 +463,7 @@ private fun ArtistOverviewContent(
                     ) {
                         items(
                             items = tracks.take(MAX_ARTIST_SONGS).withIndex().chunked(SONGS_PER_COLUMN),
-                            key = { col -> col.first().value.song.id.ifBlank { col.first().index } },
+                            key = { col -> col.first().value.song.url.ifBlank { col.first().index.toString() } },
                         ) { column ->
                             Column(Modifier.width(columnWidth)) {
                                 column.forEach { (index, item) ->
