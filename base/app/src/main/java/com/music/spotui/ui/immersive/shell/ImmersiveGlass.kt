@@ -199,8 +199,10 @@ internal fun Modifier.immersiveLiquidGlass(
     val reflectionInt = LiquidGlassPref.reflectionIntensity
     val rimInt = LiquidGlassPref.rimIntensity
 
+    val chromeMinimized = LocalImmersiveChrome.current?.minimized == true
     val scale = when {
         lowPerf || powerSave || LiquidGlassPref.preset == LiquidGlassPreset.LIGHTWEIGHT -> 0.22f
+        chromeMinimized -> 0.20f
         LiquidGlassPref.preset == LiquidGlassPreset.FULL -> 0.30f
         else -> GLASS_RESOLUTION_SCALE
     }

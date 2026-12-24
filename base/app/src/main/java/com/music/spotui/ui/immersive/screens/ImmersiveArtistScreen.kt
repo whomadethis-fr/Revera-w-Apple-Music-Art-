@@ -461,7 +461,10 @@ private fun ArtistOverviewContent(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         flingBehavior = rememberSnapFlingBehavior(lazyListState = topSongsState),
                     ) {
-                        items(tracks.take(MAX_ARTIST_SONGS).withIndex().chunked(SONGS_PER_COLUMN)) { column ->
+                        items(
+                            items = tracks.take(MAX_ARTIST_SONGS).withIndex().chunked(SONGS_PER_COLUMN),
+                            key = { col -> col.first().value.song.id.ifBlank { col.first().index } },
+                        ) { column ->
                             Column(Modifier.width(columnWidth)) {
                                 column.forEach { (index, item) ->
                                     ArtistCompactSongRow(
@@ -499,7 +502,10 @@ private fun ArtistOverviewContent(
                     title = stringResource(R.string.appears_on_section_title),
                     onSeeAll = if (overview.appearsOn.size > ARTIST_ROW_MAX_ITEMS) openReleases else null,
                 ) {
-                    items(overview.appearsOn.take(ARTIST_ROW_MAX_ITEMS)) { album ->
+                    items(
+                        items = overview.appearsOn.take(ARTIST_ROW_MAX_ITEMS),
+                        key = { album -> album.spotifyId.ifBlank { "${album.name}:${album.artists}" } },
+                    ) { album ->
                         ImmersiveShelfCard(
                             title = album.name,
                             subtitle = album.artists,
@@ -512,7 +518,10 @@ private fun ArtistOverviewContent(
 
             if (overview.relatedArtists.isNotEmpty()) item(key = "related") {
                 ImmersiveShelf(title = stringResource(R.string.fans_also_like_section_title)) {
-                    items(overview.relatedArtists) { artist ->
+                    items(
+                        items = overview.relatedArtists,
+                        key = { artist -> artist.id.ifBlank { artist.name } },
+                    ) { artist ->
                         ImmersiveShelfCard(
                             title = artist.name,
                             subtitle = stringResource(R.string.artist_subtitle),
@@ -570,7 +579,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.releaseShelf(
             title = stringResource(titleRes),
             onSeeAll = if (releases.size > 1) onSeeAll else null,
         ) {
-            items(releases.take(ARTIST_ROW_MAX_ITEMS)) { album ->
+            items(
+                items = releases.take(ARTIST_ROW_MAX_ITEMS),
+                key = { album -> album.spotifyId.ifBlank { "${album.name}:${album.year}" } },
+            ) { album ->
                 ImmersiveShelfCard(
                     title = album.name,
                     subtitle = releaseDetail(album),

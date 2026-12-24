@@ -81,7 +81,10 @@ fun ImmersiveCategoryScreen(navController: NavController, genre: String, title: 
                             ImmersiveMessageState(stringResource(R.string.nothing_here))
                         }
                     } else {
-                        items(state.data) { entry ->
+                        items(
+                            items = state.data,
+                            key = { entry -> entry.uri.ifBlank { "${entry.spotifyId}:${entry.name}" } },
+                        ) { entry ->
                             CategoryCard(entry, navController)
                         }
                     }
