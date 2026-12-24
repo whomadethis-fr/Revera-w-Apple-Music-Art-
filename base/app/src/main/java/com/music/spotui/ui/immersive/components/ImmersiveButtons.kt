@@ -113,9 +113,9 @@ fun ImmersiveCircleButton(
     }
 }
 
-/** A colour changing with a control's state: a short fade, a cut under "reduce motion". */
+/** A colour changing with a control's state: a fast spring, a cut under "reduce motion". */
 private fun stateFade(reduce: Boolean): androidx.compose.animation.core.AnimationSpec<Color> =
-    if (reduce) snap() else tween(ImmersiveMotion.FADE_MS)
+    ImmersiveMotion.fadeSpring(reduce)
 
 /**
  * The Play / Shuffle pair under an album's or a playlist's header: two equal-width buttons, side

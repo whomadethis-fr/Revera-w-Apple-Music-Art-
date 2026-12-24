@@ -67,7 +67,7 @@ fun ImmersiveGlassSheet(
     val fadeIn = remember { Animatable(if (reduceMotion) 1f else 0f) }
     LaunchedEffect(Unit) {
         if (!reduceMotion) {
-            fadeIn.animateTo(1f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
+            fadeIn.animateTo(1f, ImmersiveMotion.fadeSpring(reduceMotion))
         }
     }
     // Keep Material's expand -> partial-expand back behavior for sheets with that anchor.
@@ -135,12 +135,20 @@ fun ImmersiveGlassSheet(
                     .clip(ImmersiveSheetShape)
                     .background(
                         Brush.verticalGradient(
-                            0f to Color(0xFF22222A).copy(alpha = 0.97f),
+                            0f to Color(0xFF22222A).copy(alpha = 0.96f),
                             0.18f to Color(0xFF17171D).copy(alpha = 0.98f),
                             1f to Color(0xFF121217).copy(alpha = 0.99f),
                         ),
                     )
-                    .border(0.75.dp, Color.White.copy(alpha = 0.13f), ImmersiveSheetShape)
+                    .border(
+                        0.85.dp,
+                        Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = 0.24f),
+                            0.25f to Color.White.copy(alpha = 0.08f),
+                            1f to Color.White.copy(alpha = 0.04f),
+                        ),
+                        ImmersiveSheetShape,
+                    )
             } else {
                 Modifier.immersiveGlassSurface(ImmersiveSheetShape)
             }
@@ -149,7 +157,7 @@ fun ImmersiveGlassSheet(
                 Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp), contentAlignment = Alignment.Center) {
                     Box(
                         Modifier
-                            .size(width = 34.dp, height = 4.dp)
+                            .size(width = 36.dp, height = 4.dp)
                             .clip(CircleShape)
                             .background(handleColor),
                     )

@@ -197,31 +197,34 @@ fun ImmersiveSheet(
                 if (!reduceMotion) {
                     coroutineScope {
                         launch {
-                            fadeIn.animateTo(
-                                1f,
-                                tween(210, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-                            )
+                            fadeIn.animateTo(1f, ImmersiveMotion.fadeSpring(reduceMotion))
                         }
                         launch {
-                            entrance.animateTo(
-                                1f,
-                                androidx.compose.animation.core.spring(
-                                    dampingRatio = 0.90f,
-                                    stiffness = 380f,
-                                ),
-                            )
+                            entrance.animateTo(1f, ImmersiveMotion.bouncySpring(reduceMotion))
                         }
                     }
                 }
             }
-            val borderCol = if (sheetLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.13f)
+            val borderBrush = if (sheetLight) {
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = 0.7f),
+                    0.3f to Color.Black.copy(alpha = 0.08f),
+                    1f to Color.Black.copy(alpha = 0.04f),
+                )
+            } else {
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = 0.24f),
+                    0.28f to Color.White.copy(alpha = 0.09f),
+                    1f to Color.White.copy(alpha = 0.04f),
+                )
+            }
             val glassSurfaceMod = if (liquidActive) {
                 Modifier.immersiveGlassSurface(ImmersiveSheetShape)
             } else {
                 Modifier
                     .clip(ImmersiveSheetShape)
                     .background(tint.background.copy(alpha = 0.97f))
-                    .border(0.75.dp, borderCol, ImmersiveSheetShape)
+                    .border(0.85.dp, borderBrush, ImmersiveSheetShape)
             }
             val handleCol = if (sheetLight) Color(0xFF111114).copy(alpha = 0.28f) else Color.White.copy(alpha = 0.35f)
             Box(

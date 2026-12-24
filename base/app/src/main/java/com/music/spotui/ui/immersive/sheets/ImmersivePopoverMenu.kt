@@ -137,7 +137,7 @@ fun ImmersivePopoverMenu(
         scope.launch {
             progress.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                animationSpec = com.music.spotui.ui.immersive.motion.ImmersiveMotion.fadeSpring(reduceMotion),
             )
             after()
         }
@@ -150,10 +150,7 @@ fun ImmersivePopoverMenu(
         if (!reduceMotion) {
             progress.animateTo(
                 1f,
-                spring(
-                    dampingRatio = 0.88f,
-                    stiffness = 360f,
-                ),
+                com.music.spotui.ui.immersive.motion.ImmersiveMotion.bouncySpring(reduceMotion),
             )
         }
     }
@@ -227,7 +224,7 @@ fun ImmersivePopoverMenu(
                             alpha = smooth
                             if (!reduceMotion) {
                                 transformOrigin = TransformOrigin(0.92f, if (anchorTop) 0.04f else 0.92f)
-                                val scale = 0.78f + 0.22f * p
+                                val scale = 0.84f + 0.16f * p
                                 scaleX = scale
                                 scaleY = scale
                                 translationY = (if (anchorTop) -8.dp else 8.dp).toPx() * (1f - p)
@@ -246,15 +243,30 @@ fun ImmersivePopoverMenu(
                     val popoverScrim = remember(lightSurface, liquidActive) {
                         if (lightSurface) {
                             Brush.verticalGradient(
-                                0f to Color.White.copy(alpha = if (liquidActive) 0.42f else 0.72f),
-                                0.5f to Color(0xFFF6F6FA).copy(alpha = if (liquidActive) 0.52f else 0.82f),
-                                1f to Color(0xFFEEEEF4).copy(alpha = if (liquidActive) 0.60f else 0.90f),
+                                0f to Color.White.copy(alpha = if (liquidActive) 0.34f else 0.72f),
+                                0.5f to Color(0xFFF6F6FA).copy(alpha = if (liquidActive) 0.44f else 0.82f),
+                                1f to Color(0xFFEEEEF4).copy(alpha = if (liquidActive) 0.54f else 0.90f),
                             )
                         } else {
                             Brush.verticalGradient(
-                                0f to Color(0xFF1C1C22).copy(alpha = if (liquidActive) 0.34f else 0.50f),
-                                0.5f to Color(0xFF16161B).copy(alpha = if (liquidActive) 0.46f else 0.66f),
-                                1f to Color(0xFF121216).copy(alpha = if (liquidActive) 0.58f else 0.78f),
+                                0f to Color(0xFF1C1C22).copy(alpha = if (liquidActive) 0.26f else 0.50f),
+                                0.5f to Color(0xFF16161B).copy(alpha = if (liquidActive) 0.38f else 0.66f),
+                                1f to Color(0xFF121216).copy(alpha = if (liquidActive) 0.48f else 0.78f),
+                            )
+                        }
+                    }
+                    val specularRim = remember(lightSurface) {
+                        if (lightSurface) {
+                            Brush.verticalGradient(
+                                0f to Color.White.copy(alpha = 0.75f),
+                                0.35f to Color.Black.copy(alpha = 0.08f),
+                                1f to Color.Black.copy(alpha = 0.12f),
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                0f to Color.White.copy(alpha = 0.28f),
+                                0.32f to Color.White.copy(alpha = 0.10f),
+                                1f to Color.White.copy(alpha = 0.16f),
                             )
                         }
                     }
@@ -269,7 +281,7 @@ fun ImmersivePopoverMenu(
                                     .graphicsLayer {
                                         scaleX = 1.35f
                                         scaleY = 1.35f
-                                        alpha = if (liquidActive) 0.28f else 0.44f
+                                        alpha = if (liquidActive) 0.24f else 0.44f
                                     }
                                     .blur(24.dp, BlurredEdgeTreatment.Rectangle),
                                 requestBuilderTransform = PopoverWashDecodeTransform,
@@ -278,13 +290,13 @@ fun ImmersivePopoverMenu(
                         Box(Modifier.fillMaxSize().background(popoverScrim))
                     }
 
-                    // Menu rows with crisp glass rim.
+                    // Menu rows with crisp specular liquid glass rim.
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(
-                                0.75.dp,
-                                if (lightSurface) Color.Black.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.14f),
+                                0.85.dp,
+                                specularRim,
                                 PopoverShape,
                             )
                             .padding(vertical = 8.dp)

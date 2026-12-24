@@ -35,20 +35,32 @@ import kotlin.math.abs
  * the way as the new one covers it.
  */
 object ImmersiveMotion {
+    /**
+     * Revera's signature bouncy spring (BitChord feel): dampingRatio 0.75, MediumLow stiffness.
+     * Snaps under "reduce motion".
+     */
+    fun <T> bouncySpring(reduce: Boolean = false): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (reduce) androidx.compose.animation.core.snap()
+        else spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow)
+
+    /** Fast, critically damped spring for opacity/color/state fades (replaces fixed-duration tweens). */
+    fun <T> fadeSpring(reduce: Boolean = false): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (reduce) androidx.compose.animation.core.snap()
+        else spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+
     /** Placement of rows in a list (reorder, insert, filter). */
-    fun <T> placementSpring() = spring<T>(stiffness = Spring.StiffnessMediumLow)
+    fun <T> placementSpring() = bouncySpring<T>()
 
     /**
      * The floating chrome folding and unfolding (the tab bar minimizing to a pill, the top bar's
      * controls shrinking): a crisp 120Hz spring with a hint of overshoot. Snaps under "reduce motion".
      */
     fun <T> chromeSpring(reduce: Boolean = false): androidx.compose.animation.core.FiniteAnimationSpec<T> =
-        if (reduce) androidx.compose.animation.core.snap() else spring(dampingRatio = 0.84f, stiffness = 380f)
+        if (reduce) androidx.compose.animation.core.snap() else spring(dampingRatio = 0.78f, stiffness = 360f)
 
     /**
      * The one set of durations and springs of the Immersive look (iOS 26 feel): everything that
-     * moves on a finger uses a spring, everything that fades uses these. Screens pick from here
-     * instead of writing their own numbers.
+     * moves on a finger uses a spring, everything that fades uses [fadeSpring] or these fallbacks.
      */
     const val FADE_MS = 140
     const val MEDIUM_MS = 280
@@ -58,8 +70,8 @@ object ImmersiveMotion {
     /** A sheet warming into its cover's colours the first time it is seen: quicker than the player's [TINT_MS], as a sheet is brief. */
     const val SHEET_TINT_MS = 360
 
-    /** Press feedback (scale under the finger): stiff and fully damped, it never wobbles. */
-    fun <T> pressSpring() = spring<T>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 950f)
+    /** Press feedback (scale under the finger): bouncy settle back to 1f. */
+    fun <T> pressSpring() = spring<T>(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium)
 
     /**
      * Glass objects that travel (the tab selection pill, a lens): one soft pass beyond the mark,
@@ -71,7 +83,7 @@ object ImmersiveMotion {
     fun <T> releaseSpring() = spring<T>(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium)
 
     /** Content that resizes inside a floating container (controls opening in a pill). */
-    fun <T> sizeSpring() = spring<T>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+    fun <T> sizeSpring() = bouncySpring<T>()
 
     /**
      * The full player rising from the mini player and going back: critically damped with a smooth
@@ -79,7 +91,7 @@ object ImmersiveMotion {
      */
     fun slideSpring(reduce: Boolean = false): androidx.compose.animation.core.AnimationSpec<Float> =
         if (reduce) androidx.compose.animation.core.snap()
-        else spring(dampingRatio = 0.92f, stiffness = 260f, visibilityThreshold = 0.5f)
+        else spring(dampingRatio = 0.88f, stiffness = 280f, visibilityThreshold = 0.5f)
 
     /** A page pushed or popped by the nav host. */
     private const val PAGE_MS = 320
@@ -91,20 +103,18 @@ object ImmersiveMotion {
     )
 
     private fun albumScaleSpring() = spring<Float>(
-        dampingRatio = 0.92f,
-        stiffness = 400f,
+        dampingRatio = 0.75f,
+        stiffness = Spring.StiffnessMediumLow,
         visibilityThreshold = 0.001f,
     )
 
     /**
      * Enter/exit specs for `NavHost` in the Immersive look. Switching between the three tabs is
-     * a short fade, as in Classic (tabs are siblings, not a stack); with "reduce motion" every
-     * page change is that short fade. Pass them as `enterTransition`, `exitTransition`,
-     * `popEnterTransition`, `popExitTransition`.
+     * a short spring fade, as in Classic (tabs are siblings, not a stack); with "reduce motion" every
+     * page change is that short fade.
      *
-     * Page transitions: spring-driven slides here, fades run by the page itself ([PageFade], see
-     * MyNavHost's `page`), so Liquid Glass sampling a page fades with it frame by frame at 120Hz
-     * instead of jumping once the transition is over.
+     * Page transitions: spring-driven slides and fades here, with [PageFade] keeping Liquid Glass
+     * sampling synchronized frame by frame at 120Hz.
      */
     object Pages {
         private val tabRoutes = setOf(Routes.Home.route, Routes.Search.route, Routes.Library.route)
@@ -120,11 +130,11 @@ object ImmersiveMotion {
             val toAlbum = !reduce && isAlbumRoute(targetState.destination.route)
             PageFade.enterMs = if (still) FADE_MS else if (toAlbum) 200 else 160
             when {
-                still -> fadeIn(tween(FADE_MS))
+                still -> fadeIn(fadeSpring(reduce))
                 toAlbum -> androidx.compose.animation.scaleIn(
                     initialScale = 0.93f,
                     animationSpec = albumScaleSpring(),
-                ) + fadeIn(tween(200, easing = FastOutSlowInEasing))
+                ) + fadeIn(fadeSpring(reduce))
                 else -> slideInHorizontally(pageSlideSpring()) { it }
             }
         }
@@ -148,11 +158,11 @@ object ImmersiveMotion {
             val fromAlbum = !reduce && isAlbumRoute(initialState.destination.route)
             PageFade.enterMs = if (still) FADE_MS else PAGE_MS
             when {
-                still -> fadeIn(tween(FADE_MS))
+                still -> fadeIn(fadeSpring(reduce))
                 fromAlbum -> androidx.compose.animation.scaleIn(
                     initialScale = 0.97f,
                     animationSpec = albumScaleSpring(),
-                ) + fadeIn(tween(180, easing = FastOutSlowInEasing))
+                ) + fadeIn(fadeSpring(reduce))
                 else -> slideInHorizontally(pageSlideSpring()) { -it / 3 }
             }
         }
@@ -166,7 +176,7 @@ object ImmersiveMotion {
                 fromAlbum -> androidx.compose.animation.scaleOut(
                     targetScale = 0.93f,
                     animationSpec = albumScaleSpring(),
-                ) + androidx.compose.animation.fadeOut(tween(180, easing = FastOutSlowInEasing))
+                ) + androidx.compose.animation.fadeOut(fadeSpring(reduce))
                 else -> slideOutHorizontally(pageSlideSpring()) { it }
             }
         }

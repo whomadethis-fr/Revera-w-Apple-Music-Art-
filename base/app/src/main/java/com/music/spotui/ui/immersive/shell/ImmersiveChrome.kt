@@ -55,8 +55,9 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sign
 
-/** How far a page has to scroll one way before the chrome folds or unfolds. */
-private val FOLD_DISTANCE = 32.dp
+/** How far a page has to scroll down before the chrome folds, and up before it unfolds. */
+private val FOLD_DOWN_DISTANCE = 28.dp
+private val FOLD_UP_DISTANCE = 40.dp
 
 /**
  * The floating chrome's fold, as iOS 26 does it: scrolling a page down minimizes the tab bar to a
@@ -67,7 +68,10 @@ private val FOLD_DISTANCE = 32.dp
  * talk to it: they attach its [scrollConnection] with [immersiveChromeScroll].
  */
 @Stable
-class ImmersiveChromeState internal constructor(private val foldDistancePx: Float) {
+class ImmersiveChromeState internal constructor(
+    private val foldDownPx: Float,
+    private val foldUpPx: Float,
+) {
     /** True while the chrome is folded. */
     var minimized by mutableStateOf(false)
         private set
@@ -87,9 +91,9 @@ class ImmersiveChromeState internal constructor(private val foldDistancePx: Floa
     }
 
     /**
-     * Reads what the page actually scrolled (never consumes anything): [FOLD_DISTANCE] of it
-     * downwards folds the chrome, as much upwards unfolds it, and a pull down at the very top
-     * (nothing left to scroll) unfolds it at once. A page too short to scroll never folds it.
+     * Reads what the page actually scrolled (never consumes anything): [FOLD_DOWN_DISTANCE] of it
+     * downwards folds the chrome, [FOLD_UP_DISTANCE] upwards unfolds it, and a pull down at the very
+     * top (nothing left to scroll) unfolds it at once. A page too short to scroll never folds it.
      */
     val scrollConnection: NestedScrollConnection = object : NestedScrollConnection {
         override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
@@ -97,8 +101,8 @@ class ImmersiveChromeState internal constructor(private val foldDistancePx: Floa
             if (dy != 0f) {
                 if (travel != 0f && sign(travel) != sign(dy)) travel = 0f
                 travel += dy
-                if (travel <= -foldDistancePx) minimize()
-                else if (travel >= foldDistancePx) expand()
+                if (travel <= -foldDownPx) minimize()
+                else if (travel >= foldUpPx) expand()
             } else if (available.y > 0f && minimized) {
                 expand()
             }
@@ -116,8 +120,10 @@ val LocalImmersiveChrome = staticCompositionLocalOf<ImmersiveChromeState?> { nul
 /** The app's chrome state, kept for the lifetime of the calling composition. Provide it with [LocalImmersiveChrome]. */
 @Composable
 fun rememberImmersiveChromeState(): ImmersiveChromeState {
-    val px = with(LocalDensity.current) { FOLD_DISTANCE.toPx() }
-    return remember { ImmersiveChromeState(px) }
+    val density = LocalDensity.current
+    val downPx = with(density) { FOLD_DOWN_DISTANCE.toPx() }
+    val upPx = with(density) { FOLD_UP_DISTANCE.toPx() }
+    return remember(downPx, upPx) { ImmersiveChromeState(downPx, upPx) }
 }
 
 /**
