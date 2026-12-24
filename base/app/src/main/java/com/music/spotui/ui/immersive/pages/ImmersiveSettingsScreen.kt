@@ -1279,13 +1279,6 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
     }
     ImmersivePage(title = stringResource(R.string.settings_section_display), onBack = back) {
         immersiveGroup("look") {
-            row {
-                ImmersiveGroupRow(
-                    stringResource(R.string.settings_look_title),
-                    value = stringResource(if (look == com.music.spotui.data.preferences.Look.CLASSIC) R.string.look_classic else R.string.look_immersive),
-                    chevron = true, onClick = { open(SettingsPage.Look) },
-                )
-            }
             row { AccentRow(com.music.spotui.data.preferences.Look.IMMERSIVE) }
             row {
                 ImmersiveGroupRow(
