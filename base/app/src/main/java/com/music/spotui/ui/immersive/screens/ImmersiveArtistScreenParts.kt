@@ -79,25 +79,19 @@ private val SoftFootMask = Brush.verticalGradient(
 )
 
 /**
- * Where the top of the artwork currently is.
- *
- * The list is the one being scrolled; the background only has to agree with it. While the header
- * is item zero and on screen, how far it has been scrolled off the top is exactly the offset the
- * picture behind it needs. Once it isn't, the picture parks two artwork-heights up — far enough
- * that no part of it comes back down.
+ * Where the top of the artwork currently is, with 0.45x parallax travel.
  */
-private fun LazyListState.headerTop(artHeightPx: Float): Float =
-    if (firstVisibleItemIndex == 0) -firstVisibleItemScrollOffset.toFloat() else -artHeightPx * 2f
+private fun LazyListState.headerScrollPx(artHeightPx: Float): Float =
+    if (firstVisibleItemIndex == 0) firstVisibleItemScrollOffset.toFloat() else artHeightPx * 2f
 
 /**
  * Everything on an artist page that is colour rather than words: the photo, full bleed up under
  * the bar, with its foot dissolved into the page. A layer of its own so the list can be scrolled
- * over it rather than carry it: it follows the scroll (read in the offset block, so a scroll moves
- * it without recomposing anything) instead of being scrolled.
+ * over it rather than carry it: it follows the scroll with smooth 0.45x sub-pixel parallax (read
+ * in graphicsLayer, so a scroll moves it at 120Hz without recomposing anything).
  *
  * A blurred copy of the photo is faded in over the lower half, so the picture loses its detail
- * before it loses its colour — a merge rather than a fade to flat black. Drawn once: nothing
- * about it changes as the page moves, so it is rasterised on the first frame and composited after.
+ * before it loses its colour — a merge rather than a fade to flat black.
  */
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
@@ -111,12 +105,22 @@ internal fun ArtistBackdrop(
     val model = spotifyImageUrl(imageUrl)
     val artHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) { artHeight.toPx() }
     val softenFoot = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
     Box(modifier.clipToBounds()) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(artHeight)
-                .offset { IntOffset(0, listState.headerTop(artHeightPx).roundToInt()) },
+                .graphicsLayer {
+                    val scroll = listState.headerScrollPx(artHeightPx)
+                    val progress = (scroll / artHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    translationY = -scroll * 0.45f
+                    if (!reduceMotion) {
+                        val s = 1f + 0.04f * (1f - progress)
+                        scaleX = s
+                        scaleY = s
+                    }
+                },
         ) {
             Box(Modifier.matchParentSize().background(Immersive.Raised))
             if (model != null) {

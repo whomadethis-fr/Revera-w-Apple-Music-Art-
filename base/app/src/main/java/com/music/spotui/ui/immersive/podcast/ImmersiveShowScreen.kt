@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -123,6 +124,7 @@ fun ImmersiveShowScreen(navController: NavController, showId: String, showName: 
         Box(Modifier.fillMaxSize().background(Immersive.PageFill)) {
             LazyColumn(
                 state = listState,
+                flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
                 contentPadding = PaddingValues(bottom = Immersive.BottomChrome),
                 modifier = Modifier.fillMaxSize().immersiveHazeSource(),
             ) {
@@ -135,6 +137,9 @@ fun ImmersiveShowScreen(navController: NavController, showId: String, showName: 
                         onFollow = { on ->
                             Haptics.toggle(on)
                             vm.setFollow(showId, on)
+                        },
+                        scrollOffset = {
+                            if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else 10_000f
                         },
                     )
                 }
@@ -232,14 +237,42 @@ private fun ShowHeader(
     cover: String,
     following: Boolean,
     onFollow: (Boolean) -> Unit,
+    scrollOffset: () -> Float = { 0f },
 ) {
+    val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
+    val refPx = with(androidx.compose.ui.platform.LocalDensity.current) { ShowCover.toPx().coerceAtLeast(1f) }
     Box(Modifier.fillMaxWidth()) {
-        CoverGlow(cover, height = 420.dp)
+        CoverGlow(
+            cover,
+            height = 420.dp,
+            modifier = Modifier.graphicsLayer {
+                if (!reduceMotion) {
+                    translationY = -scrollOffset().coerceAtLeast(0f) * 0.32f
+                }
+            },
+        )
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.fillMaxWidth().padding(top = immersiveTopContentPadding() + 8.dp, bottom = 8.dp),
         ) {
-            ImmersiveCover(cover, Modifier.size(ShowCover), Immersive.CoverLarge, placeholderIcon = Icons.Rounded.Podcasts)
+            ImmersiveCover(
+                cover,
+                Modifier
+                    .size(ShowCover)
+                    .graphicsLayer {
+                        if (!reduceMotion) {
+                            val scrollPx = scrollOffset().coerceAtLeast(0f)
+                            val p = (scrollPx / refPx).coerceIn(0f, 1f)
+                            val s = 1f - 0.06f * p
+                            scaleX = s
+                            scaleY = s
+                            translationY = scrollPx * 0.25f
+                            alpha = 1f - 0.34f * p
+                        }
+                    },
+                Immersive.CoverLarge,
+                placeholderIcon = Icons.Rounded.Podcasts,
+            )
             Spacer(Modifier.height(20.dp))
             Text(
                 text = name,

@@ -618,6 +618,9 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                     onToggleSaved = { vm.toggleContextSaved(p) },
                     members = crew,
                     onMembers = { showMembers = true },
+                    scrollOffset = {
+                        if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else 10_000f
+                    },
                 )
             }
             // Right under the header ([FIND_ITEM_INDEX]), above "About".
@@ -916,6 +919,7 @@ private fun ContextHeader(
     onToggleSaved: () -> Unit,
     members: List<app.myspoti.api.PlaylistMember> = emptyList(),
     onMembers: () -> Unit = {},
+    scrollOffset: () -> Float = { 0f },
 ) {
     val isAlbum = p.type == "album"
     val coverShape = RoundedCornerShape(22.dp)
@@ -931,13 +935,14 @@ private fun ContextHeader(
             allowWhenFullscreen = window.large || window.shortAndWide,
         ) else null
     val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
+    val parallaxRefPx = with(LocalDensity.current) { sleeve.toPx().coerceAtLeast(1f) }
     // Coordinated artwork-into-album-page expansion so opening an album feels visually connected.
     val artExpand = remember(p.uri) { androidx.compose.animation.core.Animatable(if (reduceMotion) 1f else 0.91f) }
     LaunchedEffect(p.uri, reduceMotion) {
         if (!reduceMotion) {
             artExpand.animateTo(
                 1f,
-                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                com.music.spotui.ui.immersive.motion.ImmersiveMotion.bouncySpring(reduceMotion),
             )
         }
     }
@@ -952,9 +957,15 @@ private fun ContextHeader(
                 Modifier
                     .fillMaxWidth()
                     .graphicsLayer {
-                        val s = artExpand.value
+                        val scrollPx = scrollOffset().coerceAtLeast(0f)
+                        val progress = (scrollPx / (parallaxRefPx * 1.3f)).coerceIn(0f, 1f)
+                        val s = artExpand.value * (if (reduceMotion) 1f else 1f - 0.05f * progress)
                         scaleX = s
                         scaleY = s
+                        if (!reduceMotion) {
+                            translationY = scrollPx * 0.28f
+                            alpha = 1f - 0.30f * progress
+                        }
                     },
             ) {
                 com.music.spotui.ui.components.AlbumMotionHero(motion, p.coverUri, pageColor)
@@ -970,9 +981,15 @@ private fun ContextHeader(
                     Modifier
                         .size(sleeve)
                         .graphicsLayer {
-                            val s = artExpand.value
+                            val scrollPx = scrollOffset().coerceAtLeast(0f)
+                            val progress = (scrollPx / parallaxRefPx).coerceIn(0f, 1f)
+                            val s = artExpand.value * (if (reduceMotion) 1f else 1f - 0.06f * progress)
                             scaleX = s
                             scaleY = s
+                            if (!reduceMotion) {
+                                translationY = scrollPx * 0.26f
+                                alpha = 1f - 0.34f * progress
+                            }
                         }
                         .shadow(SleeveShadow, coverShape)
                         .clip(coverShape),
