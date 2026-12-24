@@ -41,8 +41,9 @@ private const val rubberBandConstant = 0.55f
 private const val fallbackContainerPx = 2_000f
 private const val maxBounceVelocity = 10_000f
 private const val highVelocityThreshold = 5_000f
-private const val normalBounceStiffness = 247f
-private const val fastBounceStiffness = 130f
+private const val normalBounceStiffness = Spring.StiffnessMediumLow
+private const val fastBounceStiffness = 280f
+private const val bounceDampingRatio = 0.75f
 
 /**
  * Converts raw pull distance to UIKit's self-limiting rubber-band curve.
@@ -59,7 +60,7 @@ private fun rubberBand(rawDistance: Float, containerPx: Float): Float {
  * An iOS-style overscroll effect for Compose scroll containers.
  *
  * It replaces Android's stretch/glow with a UIScrollView-like rubber band during a
- * drag, then critically damps the content back to its resting position on release.
+ * drag, then springs the content back to its resting position on release with a soft bounce.
  */
 private class IosOverscrollEffect : OverscrollEffect {
     private val rawPullX = mutableFloatStateOf(0f)
@@ -131,7 +132,7 @@ private class IosOverscrollEffect : OverscrollEffect {
             targetValue = 0f,
             initialVelocity = velocity,
             animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
+                dampingRatio = bounceDampingRatio,
                 stiffness = if (abs(velocity) > highVelocityThreshold) {
                     fastBounceStiffness
                 } else {
