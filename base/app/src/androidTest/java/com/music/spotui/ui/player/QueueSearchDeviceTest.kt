@@ -10,16 +10,14 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.immersive.pages.ImmersiveQueueScreen
-import com.music.spotui.ui.screens.QueueScreen
 import com.music.spotui.ui.theme.SpotuiTheme
 import org.junit.Assert.*
 import org.junit.Test
 
 class QueueSearchDeviceTest {
-    @Test fun classic() = exercise(false)
-    @Test fun immersive() = exercise(true)
+    @Test fun immersive() = exercise()
 
-    private fun exercise(immersive: Boolean) {
+    private fun exercise() {
         val inst = InstrumentationRegistry.getInstrumentation()
         fun row(id: Int, title: String, artist: String) = SongPlayer.QueueItem(
             SongsModel(id, title, "Album", artist, "", "", spotifyTrackId = ""), "local:$id", "$id", SongPlayer.LOCAL)
@@ -38,7 +36,7 @@ class QueueSearchDeviceTest {
         ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
             scenario.onActivity { a ->
                 SongPlayer.showProbeQueue(queue)
-                a.setContent { SpotuiTheme { val nav = rememberNavController(); if (immersive) ImmersiveQueueScreen(nav) else QueueScreen(nav) } }
+                a.setContent { SpotuiTheme { val nav = rememberNavController(); ImmersiveQueueScreen(nav) } }
             }
             fun visible(rows: List<AccessibilityNodeInfo>, s: String) = rows.any { it.text?.toString()?.contains(s) == true && !it.isEditable }
             fun query(value: String) = waitFor { rows -> rows.firstOrNull { it.isEditable }?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) }) == true }

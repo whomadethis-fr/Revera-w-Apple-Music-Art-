@@ -43,22 +43,6 @@ import com.music.spotui.ui.theme.tone
  * Settings. The Immersive look has its own page (ImmersiveWallpaperPage).
  */
 
-/** The row in the Appearance tab: what is set, one line; the choices on their own page. */
-@Composable
-internal fun WallpaperLink(onOpen: () -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.wallpaper_title), color = AppText, fontSize = 16.sp)
-            Text(stringResource(R.string.wallpaper_detail), color = AppMuted, fontSize = 12.sp)
-        }
-        Text(wallpaperValue(), color = AppAccent, fontSize = 14.sp, maxLines = 1, modifier = Modifier.padding(start = 12.dp).weight(0.6f, fill = false))
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = AppMuted)
-    }
-}
-
 /** The page: where the wallpaper comes from, the dimming, and removing it. */
 @Composable
 internal fun WallpaperPage() {

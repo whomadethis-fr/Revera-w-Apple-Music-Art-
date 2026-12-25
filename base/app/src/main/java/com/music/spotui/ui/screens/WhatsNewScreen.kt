@@ -254,74 +254,6 @@ internal fun whatsNewDate(item: WhatsNewItem): String {
     }
 }
 
-/**
- * "What's New", behind the bell on Home: the releases of the artists the account follows and the
- * episodes of its shows, newest first, under "New" and "Earlier" as on the Web Player's page.
- */
-@Composable
-fun WhatsNewScreen(navController: NavController) {
-    var content by remember { mutableStateOf(WhatsNewContent.ALL) }
-    var attempt by remember { mutableStateOf(0) }
-    val podcastsShown = com.music.spotui.data.api.Features.PODCASTS
-    val effectiveContent = if (podcastsShown) content else WhatsNewContent.MUSIC
-    val feed = rememberWhatsNewFeed(effectiveContent, attempt)
-
-    Column(Modifier.fillMaxSize().background(com.music.spotui.ui.theme.PageFill).statusBarsPadding()) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 8.dp),
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = stringResource(R.string.accessibility_navigate_back),
-                tint = AppText,
-                modifier = Modifier.wideClickable(horizontal = 8.dp, vertical = 10.dp) { navController.popBackStack() }
-                    .size(40.dp).padding(8.dp),
-            )
-            Text(
-                stringResource(R.string.whats_new_title),
-                fontWeight = FontWeight.Bold, color = AppText, fontSize = 24.sp, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 4.dp),
-            )
-        }
-        Text(
-            stringResource(R.string.whats_new_subtitle),
-            color = AppMuted, fontSize = 13.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp),
-        )
-        if (podcastsShown) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                FilterPill(stringResource(R.string.recents_filter_music), content == WhatsNewContent.MUSIC) {
-                    content = content.toggled(WhatsNewContent.MUSIC)
-                }
-                FilterPill(stringResource(R.string.recents_filter_podcasts), content == WhatsNewContent.PODCASTS) {
-                    content = content.toggled(WhatsNewContent.PODCASTS)
-                }
-            }
-        }
-        val sections = feed.sections
-        when {
-            sections == null && feed.failure != null -> Column(Modifier.padding(20.dp)) {
-                Text(stringResource(R.string.whats_new_failed, feed.failure.orEmpty()), color = AppMuted, fontSize = 14.sp)
-                Text(
-                    stringResource(R.string.home_retry), color = AppText, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 12.dp).clickable { attempt++ },
-                )
-            }
-            sections == null -> com.music.spotui.ui.components.SkeletonList(count = 9)
-            sections.fresh.isEmpty() && sections.earlier.isEmpty() -> Text(
-                stringResource(R.string.whats_new_empty), color = AppMuted, fontSize = 14.sp, modifier = Modifier.padding(20.dp),
-            )
-            else -> LazyColumn(contentPadding = PaddingValues(bottom = com.music.spotui.ui.components.bottomBarsSpace())) {
-                section(R.string.whats_new_section_new, sections.fresh, navController)
-                section(R.string.whats_new_section_earlier, sections.earlier, navController)
-            }
-        }
-    }
-}
-
 private fun LazyListScope.section(title: Int, list: List<WhatsNewItem>, navController: NavController) {
     if (list.isEmpty()) return
     item(key = "title:$title") {
@@ -381,17 +313,5 @@ private fun WhatsNewRow(item: WhatsNewItem, onClick: () -> Unit) {
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier.clip(RoundedCornerShape(50))
-            .background(if (selected) AppText else tone(0xFF282828))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
-    ) {
-        Text(label, color = if (selected) Color.Black else AppText, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
