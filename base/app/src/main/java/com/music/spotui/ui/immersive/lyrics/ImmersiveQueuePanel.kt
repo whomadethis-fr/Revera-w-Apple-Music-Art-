@@ -11,6 +11,7 @@
  * the autoplay heading are left out for now.
  */
 package com.music.spotui.ui.immersive.lyrics
+import com.music.spotui.ui.immersive.components.immersiveClickable
 import app.myspoti.host.android.AppLog
 
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -685,15 +686,29 @@ private fun QueueHeader(
 /** A round toggle: lit white when on, a quiet disc when off. */
 @Composable
 private fun QueueToggle(icon: ImageVector, description: String, on: Boolean, onClick: () -> Unit) {
+    val reduce = com.music.spotui.ui.look.rememberReduceMotion()
+    val bg by androidx.compose.animation.animateColorAsState(
+        targetValue = if (on) Color.White else Color.White.copy(alpha = 0.14f),
+        animationSpec = com.music.spotui.ui.immersive.motion.ImmersiveMotion.fadeSpring(reduce),
+        label = "queueToggleBg",
+    )
+    val fg by androidx.compose.animation.animateColorAsState(
+        targetValue = if (on) Color.Black else Color.White,
+        animationSpec = com.music.spotui.ui.immersive.motion.ImmersiveMotion.fadeSpring(reduce),
+        label = "queueToggleFg",
+    )
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(36.dp)
             .clip(CircleShape)
-            .background(if (on) Color.White else Color.White.copy(alpha = 0.14f))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
+            .background(bg)
+            .immersiveClickable(
+                onClick = { com.music.spotui.di.Haptics.light(); onClick() },
+                pressedScale = 0.90f,
+            ),
     ) {
-        Icon(icon, contentDescription = description, tint = if (on) Color.Black else Color.White, modifier = Modifier.size(20.dp))
+        Icon(icon, contentDescription = description, tint = fg, modifier = Modifier.size(20.dp))
     }
 }
 

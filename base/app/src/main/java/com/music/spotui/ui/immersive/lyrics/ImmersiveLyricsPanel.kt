@@ -427,13 +427,28 @@ private fun LyricsToggle(
     modifier: Modifier = Modifier,
     loading: Boolean = false,
 ) {
+    val reduce = com.music.spotui.ui.look.rememberReduceMotion()
+    val bg by androidx.compose.animation.animateColorAsState(
+        targetValue = if (on) Color.White else Color.White.copy(alpha = 0.14f),
+        animationSpec = com.music.spotui.ui.immersive.motion.ImmersiveMotion.fadeSpring(reduce),
+        label = "lyricsToggleBg",
+    )
+    val fg by androidx.compose.animation.animateColorAsState(
+        targetValue = if (on) Color.Black else Color.White,
+        animationSpec = com.music.spotui.ui.immersive.motion.ImmersiveMotion.fadeSpring(reduce),
+        label = "lyricsToggleFg",
+    )
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(36.dp)
             .clip(CircleShape)
-            .background(if (on) Color.White else Color.White.copy(alpha = 0.14f))
-            .immersiveClickable(onClick = onClick, enabled = !loading, pressedScale = 0.9f),
+            .background(bg)
+            .immersiveClickable(
+                onClick = { com.music.spotui.di.Haptics.light(); onClick() },
+                enabled = !loading,
+                pressedScale = 0.9f,
+            ),
     ) {
         if (loading) {
             CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
@@ -441,7 +456,7 @@ private fun LyricsToggle(
             Icon(
                 icon,
                 contentDescription = description,
-                tint = if (on) Color.Black else Color.White,
+                tint = fg,
                 modifier = Modifier.size(20.dp),
             )
         }
