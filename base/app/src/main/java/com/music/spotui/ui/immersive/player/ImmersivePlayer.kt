@@ -296,10 +296,29 @@ private fun CoverArtworkImage(
     crossfade: Boolean = true,
 ) {
     val cleanUrl = coverUrl?.takeIf { it.isNotBlank() }
+    val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
+    val appCtx = LocalContext.current.applicationContext
+    // Hold the previous decoded cover while the incoming track's bitmap prewarms so track changes
+    // crossfade directly art-to-art without flashing the placeholder.
+    var displayedUrl by remember { mutableStateOf(cleanUrl) }
+    LaunchedEffect(cleanUrl) {
+        if (cleanUrl == null || cleanUrl == displayedUrl) {
+            displayedUrl = cleanUrl
+            return@LaunchedEffect
+        }
+        if (PlayerCoverBitmapCache.get(cleanUrl) != null) {
+            displayedUrl = cleanUrl
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.withTimeoutOrNull(300L) {
+            PlayerCoverBitmapCache.prewarm(appCtx, cleanUrl)
+        }
+        displayedUrl = cleanUrl
+    }
     if (crossfade) {
         Crossfade(
-            targetState = cleanUrl,
-            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            targetState = displayedUrl,
+            animationSpec = if (reduceMotion) snap() else tween(durationMillis = 240, easing = FastOutSlowInEasing),
             label = "coverArtworkCrossfade",
         ) { url ->
             CoverArtworkSlot(coverUrl = url, modifier = modifier)

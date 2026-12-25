@@ -230,16 +230,45 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
                         .clip(RoundedCornerShape(ART_CORNER))
                         .background(Color.Black.copy(alpha = if (isLight) 0.08f else 0.18f)),
                 ) {
-                    androidx.compose.runtime.key(cover) {
-                        GlideImage(
-                            model = cover.takeIf { it.isNotBlank() },
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            loading = placeholder(R.drawable.placeholder),
-                            failure = placeholder(R.drawable.placeholder),
-                            modifier = Modifier.size(40.dp),
-                            requestBuilderTransform = MiniArtDecodeTransform,
-                        )
+                    val cleanMiniCover = cover.takeIf { it.isNotBlank() }
+                    var displayedMiniCover by remember { androidx.compose.runtime.mutableStateOf(cleanMiniCover) }
+                    LaunchedEffect(cleanMiniCover) {
+                        if (cleanMiniCover == null || cleanMiniCover == displayedMiniCover) {
+                            displayedMiniCover = cleanMiniCover
+                            return@LaunchedEffect
+                        }
+                        if (PlayerCoverBitmapCache.get(cleanMiniCover) == null) {
+                            kotlinx.coroutines.withTimeoutOrNull(300L) {
+                                PlayerCoverBitmapCache.prewarm(context.applicationContext, cleanMiniCover)
+                            }
+                        }
+                        displayedMiniCover = cleanMiniCover
+                    }
+                    androidx.compose.animation.Crossfade(
+                        targetState = displayedMiniCover,
+                        animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else tween(200, easing = FastOutSlowInEasing),
+                        label = "miniCoverCrossfade",
+                    ) { shownUrl ->
+                        val cacheVersion = PlayerCoverBitmapCache.version
+                        val cached = remember(shownUrl, cacheVersion) { PlayerCoverBitmapCache.get(shownUrl) }
+                        if (cached != null) {
+                            androidx.compose.foundation.Image(
+                                bitmap = cached,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(40.dp),
+                            )
+                        } else {
+                            GlideImage(
+                                model = shownUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                loading = placeholder(R.drawable.placeholder),
+                                failure = placeholder(R.drawable.placeholder),
+                                modifier = Modifier.size(40.dp),
+                                requestBuilderTransform = MiniArtDecodeTransform,
+                            )
+                        }
                     }
                     com.music.spotui.ui.components.SongBlendCover(blend, Modifier.size(40.dp))
                 }
@@ -302,7 +331,7 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
             val playPressed by playSource.collectIsPressedAsState()
             val playScale by animateFloatAsState(
                 targetValue = if (playPressed) 0.85f else 1f,
-                animationSpec = spring(dampingRatio = 0.60f, stiffness = 700f),
+                animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else spring(dampingRatio = 0.60f, stiffness = 700f),
                 label = "miniPlayScale",
             )
             Box(
@@ -331,7 +360,7 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
         val nextPressed by nextSource.collectIsPressedAsState()
         val nextPressScale by animateFloatAsState(
             targetValue = if (nextPressed) 0.85f else 1f,
-            animationSpec = spring(dampingRatio = 0.60f, stiffness = 700f),
+            animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else spring(dampingRatio = 0.60f, stiffness = 700f),
             label = "miniNextScale",
         )
         Box(
