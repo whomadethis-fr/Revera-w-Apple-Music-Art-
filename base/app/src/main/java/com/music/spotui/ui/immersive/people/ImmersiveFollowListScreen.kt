@@ -26,6 +26,7 @@ import com.music.spotui.ui.immersive.components.immersiveSongListSkeleton
 import com.music.spotui.ui.immersive.podcast.ImmersiveOverscrollHost
 import com.music.spotui.ui.immersive.podcast.rowPlacement
 import com.music.spotui.ui.immersive.shell.ImmersiveTopBar
+import com.music.spotui.ui.immersive.shell.immersiveChromeScroll
 import com.music.spotui.ui.immersive.shell.immersiveHazeSource
 import com.music.spotui.ui.immersive.shell.immersiveLargeTitle
 import com.music.spotui.ui.immersive.shell.immersiveTopContentPadding
@@ -53,8 +54,9 @@ fun ImmersiveFollowListScreen(navController: NavController, userId: String, foll
         Box(Modifier.fillMaxSize().background(Immersive.PageFill)) {
             LazyColumn(
                 state = listState,
+                flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
                 contentPadding = PaddingValues(top = immersiveTopContentPadding(), bottom = Immersive.BottomChrome),
-                modifier = Modifier.fillMaxSize().immersiveHazeSource(),
+                modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),
             ) {
                 immersiveLargeTitle(title = title)
                 when {

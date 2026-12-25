@@ -60,6 +60,7 @@ import com.music.spotui.ui.immersive.podcast.ImmersiveOverscrollHost
 import com.music.spotui.ui.immersive.podcast.rememberHeaderCollapse
 import com.music.spotui.ui.immersive.podcast.rowPlacement
 import com.music.spotui.ui.immersive.shell.ImmersiveTopBar
+import com.music.spotui.ui.immersive.shell.immersiveChromeScroll
 import com.music.spotui.ui.immersive.shell.immersiveHazeSource
 import com.music.spotui.ui.immersive.shell.immersiveTopContentPadding
 import com.music.spotui.ui.navigation.playlistRoute
@@ -111,8 +112,9 @@ fun ImmersiveProfileScreen(navController: NavController, userId: String, userNam
         Box(Modifier.fillMaxSize().background(Immersive.PageFill)) {
             LazyColumn(
                 state = listState,
+                flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
                 contentPadding = PaddingValues(bottom = Immersive.BottomChrome),
-                modifier = Modifier.fillMaxSize().immersiveHazeSource(),
+                modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),
             ) {
                 item(key = "header") {
                     Box(Modifier.fillMaxWidth()) {

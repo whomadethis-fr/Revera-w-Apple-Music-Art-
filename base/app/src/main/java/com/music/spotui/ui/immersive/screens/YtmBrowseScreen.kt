@@ -66,18 +66,24 @@ fun YtmBrowseScreen(nav: NavController, id: String, params: String?, title: Stri
             .collect { (last, count) -> if (!loading && !error && last != null && last >= count - 3) { loading = true; request++ } }
     }
     menu?.let { item -> HomeItemMenu(item, nav, { menu = null }, { onHomeItemClick(nav, item) }) }
-    Box(Modifier.fillMaxSize().background(Immersive.PageFill)) {
-        LazyColumn(state = state, contentPadding = PaddingValues(top = immersiveTopContentPadding(), bottom = Immersive.BottomChrome),
-            modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll()) {
-            feed?.sections?.forEachIndexed { index, section ->
-                section.items.chunked(8).forEachIndexed { chunk, items ->
-                    item(key = "$index:$chunk") { ShortcutGrid(nav, items, playing, section.pinnedUris) { menu = it } }
+    com.music.spotui.ui.immersive.components.ImmersiveOverscrollHost {
+        Box(Modifier.fillMaxSize().background(Immersive.PageFill)) {
+            LazyColumn(
+                state = state,
+                flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
+                contentPadding = PaddingValues(top = immersiveTopContentPadding(), bottom = Immersive.BottomChrome),
+                modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),
+            ) {
+                feed?.sections?.forEachIndexed { index, section ->
+                    section.items.chunked(8).forEachIndexed { chunk, items ->
+                        item(key = "$index:$chunk") { ShortcutGrid(nav, items, playing, section.pinnedUris) { menu = it } }
+                    }
                 }
+                if (loading) item(key = "ytm:loading") { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Immersive.Accent) } }
+                if (error) item(key = "ytm:error") { ImmersiveMessageState(stringResource(R.string.ytm_browse_error),
+                    actionLabel = stringResource(R.string.home_retry), onAction = { request++ }) }
             }
-            if (loading) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Immersive.Accent) } }
-            if (error) item { ImmersiveMessageState(stringResource(R.string.ytm_browse_error),
-                actionLabel = stringResource(R.string.home_retry), onAction = { request++ }) }
+            ImmersiveTopBar(title, state, onBack = { nav.popBackStack() })
         }
-        ImmersiveTopBar(title, state, onBack = { nav.popBackStack() })
     }
 }
