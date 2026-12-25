@@ -137,10 +137,17 @@ fun ImmersivePodcastPlayer(navController: NavController) {
     var showQuality by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    val palette = rememberArtworkColors(state.coverUrl.takeIf { it.isNotBlank() })
-    val tint by animateColorAsState(playerTintOf(palette), tween(com.music.spotui.ui.immersive.motion.ImmersiveMotion.TINT_MS), label = "podcastTint")
     val reduce = rememberReduceMotion()
+    val palette = rememberArtworkColors(state.coverUrl.takeIf { it.isNotBlank() })
+    val tint by animateColorAsState(
+        playerTintOf(palette),
+        if (reduce) androidx.compose.animation.core.snap() else tween(com.music.spotui.ui.immersive.motion.ImmersiveMotion.TINT_MS),
+        label = "podcastTint",
+    )
     val pauseScale = rememberPauseScale(state.playing)
+    val podcastCoverTransform = remember {
+        { req: com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> -> req.override(COVER_DECODE_PX) }
+    }
 
     fun openShow() {
         com.music.spotui.ui.screens.openEpisodeShow(navController, np.contextUri, np.uri, showName)
@@ -169,7 +176,7 @@ fun ImmersivePodcastPlayer(navController: NavController) {
                 loading = placeholder(R.drawable.placeholder),
                 failure = placeholder(R.drawable.placeholder),
                 modifier = Modifier.fillMaxSize(),
-                requestBuilderTransform = { it.override(COVER_DECODE_PX) },
+                requestBuilderTransform = podcastCoverTransform,
             )
         }
     }
@@ -178,7 +185,11 @@ fun ImmersivePodcastPlayer(navController: NavController) {
         // The source line's room is kept from the start (it is known a moment after the
         // episode starts): it fades in below the title and the show instead of moving them.
         val sourceLabel = playingSourceLabel()
-        val sourceAlpha by animateFloatAsState(if (sourceLabel.isNotBlank()) 1f else 0f, tween(250), label = "sourceLine")
+        val sourceAlpha by animateFloatAsState(
+            if (sourceLabel.isNotBlank()) 1f else 0f,
+            if (reduce) androidx.compose.animation.core.snap() else tween(250),
+            label = "sourceLine",
+        )
         Column(Modifier.weight(1f)) {
             Text(
                 text = title,
