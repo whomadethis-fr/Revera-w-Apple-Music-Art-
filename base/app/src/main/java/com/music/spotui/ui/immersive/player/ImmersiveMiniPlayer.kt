@@ -155,23 +155,26 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
     var trackAreaWidthPx by remember { mutableFloatStateOf(with(density) { 220.dp.toPx() }) }
     val isLight = Immersive.isLight
     val miniPalette = com.music.spotui.ui.look.rememberArtworkColors(cover.takeIf { it.isNotBlank() })
+    val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
+    val glowSpec: androidx.compose.animation.core.AnimationSpec<Color> =
+        if (reduceMotion) androidx.compose.animation.core.snap() else tween(700)
     val primaryGlowState = animateColorAsState(
         targetValue = (miniPalette.colors.firstOrNull() ?: Color.Transparent).copy(
             alpha = if (cover.isNotBlank()) (if (isLight) 0.14f else 0.34f) else 0f,
         ),
-        animationSpec = tween(700),
+        animationSpec = glowSpec,
         label = "miniPrimaryGlow",
     )
     val secondaryGlowState = animateColorAsState(
         targetValue = (miniPalette.colors.getOrNull(1) ?: miniPalette.colors.firstOrNull() ?: Color.Transparent).copy(
             alpha = if (cover.isNotBlank()) (if (isLight) 0.06f else 0.20f) else 0f,
         ),
-        animationSpec = tween(700),
+        animationSpec = glowSpec,
         label = "miniSecondaryGlow",
     )
     val miniTint by animateColorAsState(
         targetValue = if (isLight) Immersive.TextSecondary else playerTintOf(miniPalette),
-        animationSpec = tween(700),
+        animationSpec = glowSpec,
         label = "miniTint",
     )
 

@@ -135,13 +135,18 @@ fun ImmersiveSettingsScreen(navController: NavController) {
         targetState = page,
         transitionSpec = {
             when {
-                reduce -> fadeIn(tween(com.music.spotui.ui.immersive.motion.ImmersiveMotion.FADE_MS)) togetherWith fadeOut(tween(com.music.spotui.ui.immersive.motion.ImmersiveMotion.FADE_MS))
+                reduce -> fadeIn(com.music.spotui.ui.immersive.motion.ImmersiveMotion.fadeSpring(reduce = true)) togetherWith
+                    fadeOut(com.music.spotui.ui.immersive.motion.ImmersiveMotion.fadeSpring(reduce = true))
                 !pushing ->
-                    (slideInHorizontally(tween(com.music.spotui.ui.immersive.motion.ImmersiveMotion.MEDIUM_MS)) { -it / 3 } + fadeIn(tween(com.music.spotui.ui.immersive.motion.ImmersiveMotion.MEDIUM_MS))) togetherWith
-                        (slideOutHorizontally(tween(com.music.spotui.ui.immersive.motion.ImmersiveMotion.MEDIUM_MS)) { it } + fadeOut(tween(160)))
+                    (slideInHorizontally(com.music.spotui.ui.immersive.motion.ImmersiveMotion.pageSlideSpring()) { -it / 3 } +
+                        fadeIn(com.music.spotui.ui.immersive.motion.ImmersiveMotion.fadeSpring())) togetherWith
+                        (slideOutHorizontally(com.music.spotui.ui.immersive.motion.ImmersiveMotion.pageSlideSpring()) { it } +
+                            fadeOut(com.music.spotui.ui.immersive.motion.ImmersiveMotion.fadeSpring()))
                 else ->
-                    (slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset(1, 1))) { it } + fadeIn(tween(160))) togetherWith
-                        (slideOutHorizontally(tween(com.music.spotui.ui.immersive.motion.ImmersiveMotion.MEDIUM_MS)) { -it / 3 } + fadeOut(tween(com.music.spotui.ui.immersive.motion.ImmersiveMotion.MEDIUM_MS)))
+                    (slideInHorizontally(com.music.spotui.ui.immersive.motion.ImmersiveMotion.pageSlideSpring()) { it } +
+                        fadeIn(com.music.spotui.ui.immersive.motion.ImmersiveMotion.fadeSpring())) togetherWith
+                        (slideOutHorizontally(com.music.spotui.ui.immersive.motion.ImmersiveMotion.pageSlideSpring()) { -it / 3 } +
+                            fadeOut(com.music.spotui.ui.immersive.motion.ImmersiveMotion.fadeSpring()))
             }
         },
         label = "settings pages",

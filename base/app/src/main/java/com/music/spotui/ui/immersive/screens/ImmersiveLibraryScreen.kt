@@ -618,10 +618,8 @@ internal fun LibraryList(
                         // gesture detector below and cancel the drag as soon as it starts.
                         .animateItem(
                             fadeInSpec = null, fadeOutSpec = null,
-                            placementSpec = if (dragged) null else spring(
-                                stiffness = Spring.StiffnessMediumLow,
-                                visibilityThreshold = IntOffset.VisibilityThreshold,
-                            ),
+                            placementSpec = if (dragged || com.music.spotui.ui.look.rememberReduceMotion()) null
+                            else com.music.spotui.ui.immersive.motion.ImmersiveMotion.intOffsetPlacementSpring(),
                         )
                         .zIndex(if (dragged) 1f else 0f)
                         .graphicsLayer {
@@ -839,10 +837,8 @@ private fun LibraryGrid(
                     // Same modifier chain while dragging (see the list view).
                     .animateItem(
                         fadeInSpec = null, fadeOutSpec = null,
-                        placementSpec = if (dragged) null else spring(
-                            stiffness = Spring.StiffnessMediumLow,
-                            visibilityThreshold = IntOffset.VisibilityThreshold,
-                        ),
+                        placementSpec = if (dragged || com.music.spotui.ui.look.rememberReduceMotion()) null
+                        else com.music.spotui.ui.immersive.motion.ImmersiveMotion.intOffsetPlacementSpring(),
                     )
                     .zIndex(if (dragged) 1f else 0f)
                     .graphicsLayer {

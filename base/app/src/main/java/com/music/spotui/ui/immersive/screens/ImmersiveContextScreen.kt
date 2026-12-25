@@ -1212,7 +1212,11 @@ private fun AboutSection(title: String, text: String, pal: ContextVisualPalette)
             onTextLayout = { result -> if (!expanded) clipped = result.hasVisualOverflow },
             modifier = Modifier
                 .fillMaxWidth()
-                .animateContentSize(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 360f))
+                .animateContentSize(
+                    animationSpec = com.music.spotui.ui.immersive.motion.ImmersiveMotion.sizeSpring(
+                        com.music.spotui.ui.look.rememberReduceMotion(),
+                    ),
+                )
                 .padding(horizontal = Immersive.Gutter)
                 .let { m -> if (clipped || expanded) m.clickable { expanded = !expanded } else m },
         )

@@ -181,14 +181,14 @@ internal fun ImmersiveSwipeToRemove(key: Any, onRemove: () -> Unit, content: @Co
                     detectHorizontalDragGestures(
                         onDragEnd = {
                             if (armed) scope.launch {
-                                offset.animateTo(-width.coerceAtLeast(threshold), if (reduceMotion) snap() else tween(180))
+                                offset.animateTo(-width.coerceAtLeast(threshold), ImmersiveMotion.bouncySpring(reduceMotion))
                                 onRemove()
-                            } else scope.launch { offset.animateTo(0f, if (reduceMotion) snap() else spring()) }
+                            } else scope.launch { offset.animateTo(0f, ImmersiveMotion.bouncySpring(reduceMotion)) }
                             armed = false
                         },
                         onDragCancel = {
                             armed = false
-                            scope.launch { offset.animateTo(0f, if (reduceMotion) snap() else spring()) }
+                            scope.launch { offset.animateTo(0f, ImmersiveMotion.bouncySpring(reduceMotion)) }
                         },
                     ) { change, dx ->
                         change.consume()

@@ -49,7 +49,13 @@ object ImmersiveMotion {
         else spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
 
     /** Placement of rows in a list (reorder, insert, filter). */
-    fun <T> placementSpring() = bouncySpring<T>()
+    fun <T> placementSpring(reduce: Boolean = false): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        bouncySpring(reduce)
+
+    /** Placement of rows in a lazy list with pixel-accurate visibility threshold. */
+    fun intOffsetPlacementSpring(reduce: Boolean = false): androidx.compose.animation.core.FiniteAnimationSpec<IntOffset> =
+        if (reduce) androidx.compose.animation.core.snap()
+        else spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset(1, 1))
 
     /**
      * The floating chrome folding and unfolding (the tab bar minimizing to a pill, the top bar's
@@ -71,19 +77,26 @@ object ImmersiveMotion {
     const val SHEET_TINT_MS = 360
 
     /** Press feedback (scale under the finger): bouncy settle back to 1f. */
-    fun <T> pressSpring() = spring<T>(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium)
+    fun <T> pressSpring(reduce: Boolean = false): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (reduce) androidx.compose.animation.core.snap()
+        else spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium)
 
     /**
      * Glass objects that travel (the tab selection pill, a lens): one soft pass beyond the mark,
      * then settled. Damping 0.72, stiffness 340.
      */
-    fun <T> glassSpring() = spring<T>(dampingRatio = 0.72f, stiffness = 340f)
+    fun <T> glassSpring(reduce: Boolean = false): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (reduce) androidx.compose.animation.core.snap()
+        else spring(dampingRatio = 0.72f, stiffness = 340f)
 
     /** Release of a glass surface after a press: a touch of overshoot. */
-    fun <T> releaseSpring() = spring<T>(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium)
+    fun <T> releaseSpring(reduce: Boolean = false): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (reduce) androidx.compose.animation.core.snap()
+        else spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium)
 
     /** Content that resizes inside a floating container (controls opening in a pill). */
-    fun <T> sizeSpring() = bouncySpring<T>()
+    fun <T> sizeSpring(reduce: Boolean = false): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        bouncySpring(reduce)
 
     /**
      * The full player rising from the mini player and going back: critically damped with a smooth
@@ -93,14 +106,25 @@ object ImmersiveMotion {
         if (reduce) androidx.compose.animation.core.snap()
         else spring(dampingRatio = 0.88f, stiffness = 280f, visibilityThreshold = 0.5f)
 
+    /**
+     * Critically damped BitChord spring for fluid artwork-to-mini-player flight. Counts as arrived
+     * a few px short of the end so the page beneath becomes interactive without waiting for the
+     * invisible tail.
+     */
+    fun playerFlightSpring(reduce: Boolean = false): androidx.compose.animation.core.FiniteAnimationSpec<Float> =
+        if (reduce) androidx.compose.animation.core.snap()
+        else spring(dampingRatio = 0.90f, stiffness = 240f, visibilityThreshold = 1.5f)
+
     /** A page pushed or popped by the nav host. */
     private const val PAGE_MS = 320
 
-    private fun pageSlideSpring() = spring(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 380f,
-        visibilityThreshold = IntOffset(1, 1),
-    )
+    fun pageSlideSpring(reduce: Boolean = false): androidx.compose.animation.core.FiniteAnimationSpec<IntOffset> =
+        if (reduce) androidx.compose.animation.core.snap()
+        else spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = 380f,
+            visibilityThreshold = IntOffset(1, 1),
+        )
 
     private fun albumScaleSpring() = spring<Float>(
         dampingRatio = 0.75f,

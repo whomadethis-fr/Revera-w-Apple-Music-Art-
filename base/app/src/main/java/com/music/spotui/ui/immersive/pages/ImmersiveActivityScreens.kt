@@ -374,7 +374,13 @@ fun ImmersiveEpisodeScreen(navController: NavController, episodeId: String, fall
             }
             if (ep.description.isNotBlank()) item(key = "description") {
                 Column(
-                    Modifier.fillMaxWidth().animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)).padding(Immersive.Gutter),
+                    Modifier.fillMaxWidth()
+                        .animateContentSize(
+                            com.music.spotui.ui.immersive.motion.ImmersiveMotion.sizeSpring(
+                                com.music.spotui.ui.look.rememberReduceMotion(),
+                            ),
+                        )
+                        .padding(Immersive.Gutter),
                 ) {
                     Text(
                         com.music.spotui.ui.components.rememberLinkedText(ep.description, Immersive.Accent), style = Immersive.Body.copy(color = Immersive.Text.copy(alpha = 0.8f)),

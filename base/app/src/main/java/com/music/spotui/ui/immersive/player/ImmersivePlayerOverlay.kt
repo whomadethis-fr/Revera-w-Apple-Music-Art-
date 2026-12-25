@@ -58,11 +58,8 @@ private const val FLING_VELOCITY = 1_000f
  * few px short of the end: Float's default threshold (0.01 px) held the sheet on screen, and the
  * page under it out of reach, for the spring's whole invisible tail (about a second).
  */
-private fun flightSpec(reduce: Boolean) = if (reduce) {
-    snap<Float>()
-} else {
-    spring<Float>(dampingRatio = 0.90f, stiffness = 240f, visibilityThreshold = 1.5f)
-}
+private fun flightSpec(reduce: Boolean) =
+    com.music.spotui.ui.immersive.motion.ImmersiveMotion.playerFlightSpring(reduce)
 
 /**
  * Takes the content out of touch testing while keeping it drawn: Compose only reaches a child

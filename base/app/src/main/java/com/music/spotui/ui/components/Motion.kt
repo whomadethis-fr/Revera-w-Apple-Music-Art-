@@ -86,9 +86,10 @@ fun Modifier.pressHint(onHint: () -> Unit): Modifier = composed {
 /** The shrink of [pressable], for a control whose clickable sits further down the chain. */
 fun Modifier.pressScale(source: MutableInteractionSource, pressedScale: Float = 0.9f): Modifier = composed {
     val pressed by source.collectIsPressedAsState()
+    val reduce = com.music.spotui.ui.look.rememberReduceMotion()
     val scale by animateFloatAsState(
         if (pressed) pressedScale else 1f,
-        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        com.music.spotui.ui.immersive.motion.ImmersiveMotion.pressSpring(reduce),
         label = "press",
     )
     graphicsLayer { scaleX = scale; scaleY = scale }
