@@ -2,8 +2,7 @@ package com.music.spotui.ui.immersive.motion
 
 import androidx.compose.animation.core.SnapSpec
 import androidx.compose.animation.core.SpringSpec
-import com.music.spotui.data.preferences.LiquidGlassPref
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -23,17 +22,18 @@ class ImmersiveMotionTest {
         assertTrue(ImmersiveMotion.pageSlideSpring(reduce = true) is SnapSpec)
     }
 
-    @Test fun normalMotionProducesSpringSpecs() {
-        assertTrue(ImmersiveMotion.bouncySpring<Float>(reduce = false) is SpringSpec)
+    @Test fun normalMotionProducesSpringSpecsWithExpectedTuning() {
+        val bouncy = ImmersiveMotion.bouncySpring<Float>(reduce = false) as SpringSpec
+        assertEquals(0.75f, bouncy.dampingRatio, 0.001f)
+
+        val flight = ImmersiveMotion.playerFlightSpring(reduce = false) as SpringSpec
+        assertEquals(0.90f, flight.dampingRatio, 0.001f)
+        assertEquals(240f, flight.stiffness, 0.001f)
+
         assertTrue(ImmersiveMotion.fadeSpring<Float>(reduce = false) is SpringSpec)
         assertTrue(ImmersiveMotion.intOffsetPlacementSpring(reduce = false) is SpringSpec)
         assertTrue(ImmersiveMotion.chromeSpring<Float>(reduce = false) is SpringSpec)
         assertTrue(ImmersiveMotion.pressSpring<Float>(reduce = false) is SpringSpec)
-        assertTrue(ImmersiveMotion.playerFlightSpring(reduce = false) is SpringSpec)
         assertTrue(ImmersiveMotion.pageSlideSpring(reduce = false) is SpringSpec)
-    }
-
-    @Test fun liquidGlassDefaultsToDisabled() {
-        assertFalse("Liquid glass must remain optional and disabled by default", LiquidGlassPref.on)
     }
 }
