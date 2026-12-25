@@ -359,6 +359,183 @@ fun BlendInviteSheet(link: com.music.spotui.data.api.InviteLinks.BlendLink, navC
     }
 }
 
+@Composable
+private fun PageHeader(title: String, subtitle: String?, navController: NavController, onMenu: (() -> Unit)?) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(8.dp, 8.dp, 8.dp, 4.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(44.dp).clip(CircleShape).pressable { navController.navigateUp() },
+        ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.accessibility_navigate_back), tint = AppText) }
+        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+            Text(title, color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle != null) Text(subtitle, color = AppMuted, fontSize = 13.sp)
+        }
+        if (onMenu != null) Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(44.dp).clip(CircleShape).pressable { onMenu() },
+        ) { Icon(Icons.Default.MoreVert, stringResource(R.string.content_description_context_menu), tint = AppText) }
+    }
+}
+
+/** A Spotify library folder: its folders and playlists, opened level by level. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FolderScreen(navController: NavController, uri: String, initialName: String) {
+    val context = LocalContext.current
+    var name by remember { mutableStateOf(initialName) }
+    // The folder as Spotify gave it; [entries] is that with the changes Spotify has not caught up with.
+    var server by remember { mutableStateOf<List<LibraryEntry>?>(null) }
+    val edits by com.music.spotui.data.api.LibraryEdits.version.collectAsState()
+    val entries = remember(server, edits) { server?.let { com.music.spotui.data.api.LibraryEdits.applyTo(uri, it) } }
+    var menu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var newPlaylist by remember { mutableStateOf(false) }
+    var deletingFolder by remember { mutableStateOf(false) }
+    var generation by remember { mutableStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(uri, generation) {
+        withContext(Dispatchers.IO) {
+            Graph.repository.provideLibraryFolder(uri).collect { r -> if (r is Response.Success) server = r.data else if (r is Response.Error && server == null) server = emptyList() }
+        }
+        refreshing = false
+    }
+    // A change just written: the folder is read again once Spotify's list has had time to catch up.
+    LaunchedEffect(uri) { com.music.spotui.data.api.LibraryEdits.reloads.collect { generation++ } }
+    if (menu) com.music.spotui.ui.components.LookSheet(onDismissRequest = { menu = false }, containerColor = SheetColor) {
+        Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
+            SheetRow(Icons.AutoMirrored.Filled.PlaylistAdd, stringResource(R.string.add_to_playlist_new_playlist_button_text)) { menu = false; newPlaylist = true }
+            SheetRow(Icons.Outlined.Edit, stringResource(R.string.context_menu_rename_folder)) { menu = false; renaming = true }
+            SheetRow(Icons.Outlined.Delete, stringResource(R.string.folder_delete)) { menu = false; deletingFolder = true }
+        }
+    }
+    if (deletingFolder) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { deletingFolder = false },
+        containerColor = SheetColor,
+        text = { Text(stringResource(R.string.folder_delete_confirm, name), color = AppText) },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = {
+                deletingFolder = false
+                // The folder is gone from the library at once; a refusal brings it back.
+                LibraryFolders.delete(context, uri)
+                navController.navigateUp()
+            }) { Text(stringResource(R.string.actions_picker_delete), color = AppDestructive) }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { deletingFolder = false }) { Text(stringResource(R.string.cancel), color = AppText) } },
+    )
+    // A Spotify playlist created straight inside this folder.
+    if (newPlaylist) NameDialog(stringResource(R.string.create_playlist_content_description), context.getString(R.string.my_playlist),
+        stringResource(R.string.create_playlist_create_button), onDismiss = { newPlaylist = false }) { playlistName ->
+        newPlaylist = false
+        SpotifySync.createPlaylistWithTrack(context, playlistName, "", folderUri = uri)
+    }
+    if (renaming) NameDialog(stringResource(R.string.context_menu_rename_folder), name, stringResource(R.string.local_rename),
+        onDismiss = { renaming = false }) { newName ->
+        renaming = false
+        val before = name
+        name = newName
+        LibraryFolders.rename(context, uri, newName) { ok -> if (!ok) name = before }
+    }
+    Column(Modifier.fillMaxSize().background(com.music.spotui.ui.theme.PageFill)) {
+        val n = entries?.size
+        PageHeader(name, n?.let { pluralStringResource(R.plurals.add_to_playlist_folder_subtitle_playlists_count, it, it.toString()) }, navController) { menu = true }
+        when (val list = entries) {
+            null -> Loader(SkeletonKind.Header)
+            else -> {
+                com.music.spotui.data.local.LibraryOrder.version
+                val arranged = com.music.spotui.data.local.LibraryOrder.run { arrange(list, sort, custom(uri), 0) }
+                androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                    isRefreshing = refreshing, onRefresh = { refreshing = true; generation++ }, modifier = Modifier.fillMaxSize(),
+                ) {
+                    SumUpLibraryScreen(PaddingValues(0.dp), arranged, emptyList(), navController, reorderLevel = uri, onChanged = { generation++ })
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun LocalItemRow(item: LocalItem, current: Boolean, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().pressable(0.97f, onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        GlideImage(
+            model = item.artUri, contentDescription = null, contentScale = ContentScale.Crop,
+            loading = placeholder(R.drawable.placeholder), failure = placeholder(R.drawable.local_files_cover),
+            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)),
+        )
+        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+            Text(item.title, color = if (current) Green else AppText, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (item.artist.isNotBlank()) Text(item.artist, color = AppMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** Phone files in a list ([items]), played by the local player; swipe right to left to remove. */
+fun androidx.compose.foundation.lazy.LazyListScope.localItems(items: List<LocalItem>, context: String, onRemove: (LocalItem) -> Unit) {
+    itemsIndexed(items, key = { _, i -> i.key }) { index, item ->
+        val np = SongPlayer.nowPlaying.value
+        val track = item.toTrack()
+        SwipeToRemove(item.key, onRemove = { onRemove(item) }) {
+            LocalItemRow(item, LocalPlayer.active.value && np.uri == "local:${track.id}") {
+                LocalPlayer.play(items.map { it.toTrack() }, index, context = context)
+            }
+        }
+    }
+}
+
+/** A playlist kept on this phone. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LocalPlaylistScreen(navController: NavController, id: String) {
+    val playlist = LocalPlaylists.playlists[id]
+    var menu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    if (playlist == null) {
+        LaunchedEffect(Unit) { navController.navigateUp() }
+        return
+    }
+    if (menu) com.music.spotui.ui.components.LookSheet(onDismissRequest = { menu = false }, containerColor = SheetColor) {
+        Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
+            SheetRow(Icons.Outlined.Edit, stringResource(R.string.local_rename)) { menu = false; renaming = true }
+            SheetRow(Icons.Outlined.Delete, stringResource(R.string.local_delete_playlist)) {
+                menu = false
+                navController.navigateUp()
+                LocalPlaylists.delete(id)
+            }
+        }
+    }
+    if (renaming) NameDialog(stringResource(R.string.local_rename), playlist.name, stringResource(R.string.local_rename),
+        onDismiss = { renaming = false }) { renaming = false; LocalPlaylists.rename(id, it) }
+    Column(Modifier.fillMaxSize().background(com.music.spotui.ui.theme.PageFill)) {
+        PageHeader(playlist.name, stringResource(R.string.local_playlist_subtitle) + " • " +
+            pluralStringResource(R.plurals.add_to_playlist_subtitle_songs_count, playlist.items.size, playlist.items.size.toString()),
+            navController) { menu = true }
+        if (playlist.items.isEmpty()) Text(stringResource(R.string.local_playlist_empty), color = AppMuted, fontSize = 14.sp,
+            modifier = Modifier.padding(20.dp))
+        else LazyColumn(contentPadding = PaddingValues(bottom = com.music.spotui.ui.components.bottomBarsSpace()), modifier = Modifier.fillMaxSize()) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(16.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(52.dp).pressable(0.92f) {
+                            LocalPlayer.play(playlist.items.map { it.toTrack() }, 0, context = playlist.name)
+                        }.clip(CircleShape).background(Green),
+                    ) {
+                        Icon(painterResource(R.drawable.play_svgrepo_com), stringResource(R.string.content_description_play_button), tint = Color.Black, modifier = Modifier.size(24.dp))
+                    }
+                }
+            }
+            localItems(playlist.items, playlist.name) { LocalPlaylists.remove(id, it.key) }
+        }
+    }
+}
+
 /**
  * "Add to playlist" for a phone file: a playlist on this phone (or a new one), or one of
  * the user's Spotify playlists, where it is shown under "Added on this device" (Spotify

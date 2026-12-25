@@ -390,6 +390,17 @@ internal fun networkEditors(id: String, s: Setting): List<Setting> {
     )
 }
 
+/**
+ * An extension's settings announced in Settings → Playback or Downloads (manifest `section`),
+ * under a discreet "<name> settings", drawn as on its page.
+ */
+@Composable
+internal fun ExtensionSectionSettings(p: com.music.spotui.extensions.SectionPlacement) {
+    Text(stringResource(R.string.ext_section_settings, p.name), color = AppMuted, fontSize = 12.sp,
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 2.dp))
+    p.settings.forEach { s -> networkEditors(p.extensionId, s).forEach { SettingEditor(p.extensionId, it) } }
+}
+
 /** One of the extension's options (manifest `settings`), saved as JSON as it changes. */
 @Composable
 private fun SettingEditor(id: String, s: Setting) {

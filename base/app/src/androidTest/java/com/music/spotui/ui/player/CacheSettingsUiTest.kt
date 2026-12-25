@@ -14,9 +14,10 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class CacheSettingsUiTest {
-    @Test fun immersiveSwitchPersistsBothPositions() = verify()
+    @Test fun classicSwitchPersistsBothPositions() = verify(false)
+    @Test fun immersiveSwitchPersistsBothPositions() = verify(true)
 
-    private fun verify() {
+    private fun verify(immersive: Boolean) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val previous = AppStorage.clearMediaOnNewSession
@@ -24,7 +25,8 @@ class CacheSettingsUiTest {
         try {
             ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent {
-                    com.music.spotui.ui.immersive.pages.StoragePage {}
+                    if (immersive) com.music.spotui.ui.immersive.pages.StoragePage {}
+                    else Column { com.music.spotui.ui.screens.StorageRows() }
                 } }
                 val title = context.getString(app.myspoti.engine.R.string.settings_storage_clear_on_start)
                 for (on in listOf(true, false)) {

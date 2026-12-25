@@ -34,6 +34,16 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
+import com.music.spotui.ui.screens.AlbumByIdScreen
+import com.music.spotui.ui.screens.ContextScreen
+import com.music.spotui.ui.screens.ArtistReleasesScreen
+import com.music.spotui.ui.screens.ArtistScreen
+import com.music.spotui.ui.screens.CategoryScreen
+import com.music.spotui.ui.screens.HomeScreen
+import com.music.spotui.ui.screens.LibraryScreen
+import com.music.spotui.ui.screens.ShowScreen
+import com.music.spotui.ui.screens.QueueScreen
+import com.music.spotui.ui.screens.SearchScreen
 import com.music.spotui.ui.immersive.motion.ImmersiveMotion.Pages as IPages
 import com.music.spotui.ui.immersive.motion.ImmersiveMotion.PageFade as IFade
 
@@ -273,10 +283,62 @@ fun MyNavHost(
 }
 
 private val tabRoutes = setOf(Routes.Home.route, Routes.Search.route, Routes.Library.route)
+// Full-height sheets over the current page (the official player / queue).
+private val sheetRoutes = setOf(Routes.Player.route, Routes.Queue.route)
+
 private fun isTabSwitch(from: NavBackStackEntry, to: NavBackStackEntry) =
     from.destination.route in tabRoutes && to.destination.route in tabRoutes
+private fun NavBackStackEntry.isSheet() = destination.route in sheetRoutes
+
+// Material 3 emphasized curves: quick start, long soft landing (and the reverse to leave).
+internal val Decelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
+internal val Accelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
 private const val PAGE_MS = 300
+private const val TAB_MS = 150
+internal const val SHEET_IN_MS = 340
+internal const val SHEET_OUT_MS = 240
+
+// Pages: Material's shared axis with a fade-through. The page leaving fades out over the first
+// 90 ms while it moves a step aside; the page coming in moves the same short step and fades in
+// over the rest. Two opaque pages sliding across the whole screen (as before) read as a heavy
+// block with a hard edge running over the content; a short shift and a fade at the hand-over
+// read as the official apps' quick page change. Tabs: the new one fades in, nothing moves.
+private const val SHIFT = 0.08f
+private const val FADE_OUT_MS = 90
 private val Standard = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
+private fun pageIn(fromRight: Boolean): EnterTransition =
+    slideInHorizontally(tween(PAGE_MS, easing = Standard)) { (it * SHIFT).toInt() * if (fromRight) 1 else -1 } +
+        fadeIn(tween(PAGE_MS - FADE_OUT_MS, delayMillis = FADE_OUT_MS, easing = Decelerate))
+
+private fun pageOut(toLeft: Boolean): ExitTransition =
+    slideOutHorizontally(tween(PAGE_MS, easing = Standard)) { (it * SHIFT).toInt() * if (toLeft) -1 else 1 } +
+        fadeOut(tween(FADE_OUT_MS, easing = Accelerate))
+
+private fun navEnter(from: NavBackStackEntry, to: NavBackStackEntry): EnterTransition = when {
+    isTabSwitch(from, to) -> fadeIn(tween(TAB_MS, easing = Decelerate))
+    to.isSheet() -> slideInVertically(tween(SHEET_IN_MS, easing = Decelerate)) { it }
+    else -> pageIn(fromRight = true)
+}
+
+private fun navExit(from: NavBackStackEntry, to: NavBackStackEntry): ExitTransition = when {
+    isTabSwitch(from, to) -> ExitTransition.None
+    // The page stays still under the rising sheet until it covers it.
+    to.isSheet() -> fadeOut(tween(durationMillis = 1, delayMillis = SHEET_IN_MS))
+    else -> pageOut(toLeft = true)
+}
+
+private fun navPopEnter(from: NavBackStackEntry, to: NavBackStackEntry): EnterTransition = when {
+    isTabSwitch(from, to) -> fadeIn(tween(TAB_MS, easing = Decelerate))
+    from.isSheet() -> EnterTransition.None
+    else -> pageIn(fromRight = false)
+}
+
+private fun navPopExit(from: NavBackStackEntry, to: NavBackStackEntry): ExitTransition = when {
+    isTabSwitch(from, to) -> ExitTransition.None
+    from.isSheet() -> slideOutVertically(tween(SHEET_OUT_MS, easing = Accelerate)) { it }
+    else -> pageOut(toLeft = false)
+}
 
 /** A destination on an opaque background, so sliding pages never show through each other. */
 private fun NavGraphBuilder.page(

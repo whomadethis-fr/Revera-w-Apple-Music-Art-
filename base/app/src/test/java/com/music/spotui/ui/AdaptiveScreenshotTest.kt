@@ -255,6 +255,29 @@ abstract class AdaptiveScreenshotTest(private val size: String) {
 
     // ---- shells ----
 
+    /** Classic: the rail on large windows and phones on their side, the bottom bar (mini player + tabs), the page capped as MyNavHost does. */
+    @Composable
+    private fun ClassicShell(route: String, capped: Boolean, page: @Composable (NavHostController) -> Unit) {
+        val nav = rememberNavController()
+        val large = windowSize().large
+        Row(Modifier.fillMaxSize()) {
+            if (windowSize().navigationRail) com.music.spotui.ui.navigation.MainNavigationRail(nav)
+            Scaffold(modifier = Modifier.weight(1f), bottomBar = { com.music.spotui.ui.navigation.MainBottomNavigation(nav) }) { _ ->
+                NavHost(nav, startDestination = route) {
+                    listOf(Routes.Home.route, Routes.Search.route, Routes.Library.route, "detail").forEach { r ->
+                        composable(r) { CompositionLocalProvider(androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner provides rule.activity) {
+                            Box(Modifier.fillMaxSize().background(Color(0xFF121212))) {
+                                Box(Modifier.fillMaxHeight().then(
+                                    if (large && capped) Modifier.fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = WindowSize.MaxPageWidth)
+                                    else Modifier.fillMaxWidth())) { page(nav) }
+                            }
+                        } }
+                    }
+                }
+            }
+        }
+    }
+
     /** Immersive: the page on black, the floating tab bar and mini player over it. */
     @Composable
     private fun ImmersiveShell(route: String, capped: Boolean, page: @Composable (NavHostController) -> Unit) {
@@ -280,6 +303,20 @@ abstract class AdaptiveScreenshotTest(private val size: String) {
                 )
             }
         }
+    }
+
+    // ---- classic ----
+
+    @Test fun classicHome() = shoot("classic-home") {
+        ClassicShell(Routes.Home.route, capped = false) { nav -> com.music.spotui.ui.screens.HomeFeedContent(nav, feed) }
+    }
+
+    @Test fun classicLibrary() = shoot("classic-library") {
+        ClassicShell(Routes.Library.route, capped = false) { nav -> com.music.spotui.ui.screens.SumUpLibraryScreen(PaddingValues(0.dp), entries, artists, nav) }
+    }
+
+    @Test fun classicLibraryGrid() = shoot("classic-librarygrid") {
+        ClassicShell(Routes.Library.route, capped = false) { nav -> com.music.spotui.ui.screens.LibraryGridScreen(PaddingValues(0.dp), entries, artists, nav) }
     }
 
     /**
@@ -311,13 +348,80 @@ abstract class AdaptiveScreenshotTest(private val size: String) {
         }
     }
 
+    @Test fun classicPlayerTakesTheFocus() = playerTakesTheFocus(Look.CLASSIC) {
+        com.music.spotui.ui.navigation.PlayerOverlay(rememberNavController())
+    }
+
     @Test fun immersivePlayerTakesTheFocus() = playerTakesTheFocus(Look.IMMERSIVE) {
         com.music.spotui.ui.immersive.player.ImmersivePlayerOverlay(rememberNavController())
+    }
+
+    /**
+     * The Classic search field's hint in French, the longest: on one line, at the field's start after
+     * the magnifier, where the typed text goes (it wrapped onto two lines centred in the bar).
+     */
+    @Test fun classicSearchHintAtTheStart() {
+        org.robolectric.RuntimeEnvironment.setQualifiers("+fr")
+        rule.setContent {
+            SpotuiTheme { ProvideWindowSize { Box(Modifier.fillMaxSize().background(Color(0xFF121212))) {
+                com.music.spotui.ui.screens.SearchStickyBar(text = "", onTextChange = {})
+            } } }
+        }
+        rule.waitForIdle()
+        rule.onRoot().captureRoboImage("build/outputs/roborazzi/adaptive-$size-classic-search-hint-fr.png")
+        val d = rule.activity.resources.displayMetrics.density
+        val text = rule.activity.getString(app.myspoti.engine.R.string.search_header_field_hint)
+        org.junit.Assert.assertTrue("not the French hint: $text", text.startsWith("Que souhaitez"))
+        val hint = rule.onNodeWithText(text, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue("hint on more than one line: $hint", hint.height / d < 30f)
+        org.junit.Assert.assertTrue("hint not at the field's start: $hint", hint.left / d < 90f)
+    }
+
+    @Test fun classicSearch() {
+        val vm = seedSearch()
+        shoot("classic-search") {
+            ClassicShell(Routes.Search.route, capped = false) { nav -> com.music.spotui.ui.screens.SumUpSearchScreen(nav, results, vm) }
+        }
+    }
+
+    @Test fun classicAlbum() {
+        seedAlbum()
+        shoot("classic-album") {
+            ClassicShell("detail", capped = true) { nav -> com.music.spotui.ui.screens.ContextScreen(nav, "album", "al1") }
+        }
+    }
+
+    @Test fun classicArtist() {
+        seedArtist()
+        shoot("classic-artist") {
+            ClassicShell("detail", capped = true) { nav -> com.music.spotui.ui.screens.ArtistScreen(nav, "Tame Impala", "a1") }
+        }
     }
 
     @After fun dropHost() {
         app.myspoti.host.android.MyspotiRuntime::class.java.getDeclaredField("host").apply { isAccessible = true }
             .set(app.myspoti.host.android.MyspotiRuntime, null)
+    }
+
+    @Test fun classicSettings() = bareHost().let { shoot("classic-settings") {
+        ClassicShell("detail", capped = true) { nav -> com.music.spotui.ui.screens.SettingsScreen(nav) }
+    } }
+
+    @Test fun classicPlayer() = shoot("classic-player") {
+        com.music.spotui.ui.screens.PlayerScreen(rememberNavController())
+    }
+
+    // The whole tab pages, their view models reading the made-up feed and library from the
+    // process caches (the stand-in API is never ready, so nothing replaces them).
+    @Test fun classicHomeScreen() {
+        com.music.spotui.data.api.Api.HomeCache.home = feed
+        shoot("classic-homescreen") { ClassicShell(Routes.Home.route, capped = false) { nav -> com.music.spotui.ui.screens.HomeScreen(nav) } }
+    }
+
+    @Test fun classicLibraryScreen() {
+        com.music.spotui.data.api.Api.HomeCache.libraryRoot = entries
+        shoot("classic-libraryscreen") { ClassicShell(Routes.Library.route, capped = false) { nav -> com.music.spotui.ui.screens.LibraryScreen(nav) } }
     }
 
     // ---- immersive ----
@@ -461,6 +565,10 @@ abstract class AdaptiveScreenshotTest(private val size: String) {
                 kotlin.math.abs(r.top - withLyrics.top) / d < 1f && kotlin.math.abs(r.left - withLyrics.left) / d < 1f)
     }
 
+    @Test fun classicPlayerWithoutLyrics() = keepsItsControlsWithoutLyrics("classic-player", Look.CLASSIC) {
+        com.music.spotui.ui.screens.PlayerScreen(rememberNavController())
+    }
+
     @Test fun immersivePlayerWithoutLyrics() = keepsItsControlsWithoutLyrics("immersive-player", Look.IMMERSIVE) {
         ImmersivePlayer(
             ImmersivePlayerState(title = "A song", artist = "An artist", album = "An album", playing = true,
@@ -468,6 +576,10 @@ abstract class AdaptiveScreenshotTest(private val size: String) {
             ImmersivePlayerActions(),
             navController = rememberNavController(),
         )
+    }
+
+    @Test fun classicPlayerPassingHeight() = keepsItsControls("classic-player", Look.CLASSIC) {
+        com.music.spotui.ui.screens.PlayerScreen(rememberNavController())
     }
 
     @Test fun immersivePlayerPassingHeight() = keepsItsControls("immersive-player", Look.IMMERSIVE) {

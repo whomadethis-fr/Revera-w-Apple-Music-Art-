@@ -39,6 +39,22 @@ import com.music.spotui.ui.theme.tone
  * has its own page (ImmersiveThemePage).
  */
 
+/** The row in the Appearance tab: the picked theme, one line. */
+@Composable
+internal fun ThemesLink(onOpen: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.themes_title), color = AppText, fontSize = 16.sp)
+            Text(stringResource(R.string.themes_detail), color = AppMuted, fontSize = 12.sp)
+        }
+        Text(themeValue(), color = AppAccent, fontSize = 14.sp, maxLines = 1, modifier = Modifier.padding(start = 12.dp).weight(0.6f, fill = false))
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = AppMuted)
+    }
+}
+
 /** The page: the themes, the picked theme's colour schemes, adding a theme, removing one. */
 @Composable
 internal fun ThemesPage() {

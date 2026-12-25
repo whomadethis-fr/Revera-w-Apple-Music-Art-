@@ -18,6 +18,45 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LyricsAppearanceTest {
+    @Test fun classicLyricsSettingsExposeAppearance() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent {
+                com.music.spotui.ui.screens.SettingsScreen(androidx.navigation.compose.rememberNavController())
+            } }
+            fun find(label: String): android.view.accessibility.AccessibilityNodeInfo? {
+                fun visit(node: android.view.accessibility.AccessibilityNodeInfo): android.view.accessibility.AccessibilityNodeInfo? {
+                    if (node.text?.toString() == label) return node
+                    for (i in 0 until node.childCount) node.getChild(i)?.let { child -> visit(child)?.let { return it } }
+                    return null
+                }
+                return instrumentation.uiAutomation.rootInActiveWindow?.let(::visit)
+            }
+            val label = instrumentation.targetContext.getString(app.myspoti.engine.R.string.settings_section_lyrics)
+            var clicked = false
+            repeat(50) {
+                var node = find(label)
+                while (node != null && !node.isClickable) node = node.parent
+                if (!clicked) clicked = node?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
+                if (!clicked) Thread.sleep(100)
+            }
+            assertTrue("Lyrics tab must be reachable", clicked)
+            var found = false
+            repeat(40) {
+                if (!found) found = find("140%") != null
+                if (!found) {
+                    fun scroll(node: android.view.accessibility.AccessibilityNodeInfo): Boolean {
+                        if (node.isScrollable && node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return true
+                        for (i in 0 until node.childCount) if (node.getChild(i)?.let(::scroll) == true) return true
+                        return false
+                    }
+                    instrumentation.uiAutomation.rootInActiveWindow?.let(::scroll)
+                    Thread.sleep(150)
+                }
+            }
+            assertTrue("Appearance must be reachable in Classic Lyrics settings", found)
+        }
+    }
 
     @Test fun immersiveLyricsSettingsExposeAppearance() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

@@ -84,6 +84,143 @@ private const val LIKED_URI = "spotify:collection:tracks"
 /** The saved-episodes collection: a podcast context whose page is the app's own Episodes screen. */
 private const val YOUR_EPISODES_URI = "spotify:collection:your-episodes"
 
+/**
+ * "Récents", from Spotify's own list for the account (see [app.myspoti.api.Recents]): the plays of
+ * every device, grouped by context the way the official page groups them — one row per album,
+ * playlist, artist or show, dated, with the plays behind an expand chevron.
+ */
+@Composable
+fun RecentlyPlayedScreen(navController: NavController) {
+    var entries by remember { mutableStateOf<List<RecentEntry>?>(null) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    // Spotify's list holds thousands of rows: the next pages load as the end comes into view.
+    var nextOffset by remember { mutableStateOf<Int?>(null) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var podcasts by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(emptySet<String>()) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(Unit) {
+        runCatching { MyspotiRuntime.api.recents.recentEntries(0, PAGE) }
+            .onSuccess { page ->
+                entries = page.items
+                nextOffset = page.nextOffset
+            }
+            .onFailure { failure = it.message ?: it.toString() }
+    }
+
+    val atEnd by remember {
+        derivedStateOf {
+            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return@derivedStateOf false
+            last >= (entries?.size ?: 0) - 5
+        }
+    }
+    LaunchedEffect(atEnd, nextOffset) {
+        val offset = nextOffset ?: return@LaunchedEffect
+        if (!atEnd || loadingMore) return@LaunchedEffect
+        loadingMore = true
+        runCatching { MyspotiRuntime.api.recents.recentEntries(offset, PAGE) }
+            .onSuccess { page ->
+                entries = entries.orEmpty() + page.items
+                nextOffset = page.nextOffset
+            }
+        loadingMore = false
+    }
+
+    // Grouping runs on the raw rows, then the pill drops what the tab does not show: a heading
+    // whose rows are all gone disappears with them.
+    val podcastsShown = com.music.spotui.data.api.Features.PODCASTS
+    val effectivePodcasts = podcasts && podcastsShown
+    val sections = remember(entries, effectivePodcasts) {
+        groupRecents(entries.orEmpty()).mapNotNull { section ->
+            val groups = section.groups.filter { it.music != effectivePodcasts }
+            if (groups.isEmpty()) null else RecentSection(section.dayMs, groups)
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(Background).statusBarsPadding()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = stringResource(R.string.accessibility_navigate_back),
+                tint = AppText,
+                modifier = Modifier.wideClickable(horizontal = 8.dp, vertical = 10.dp) { navController.popBackStack() }
+                    .size(40.dp).padding(8.dp),
+            )
+            Text(
+                stringResource(R.string.recents_title),
+                fontWeight = FontWeight.Bold, color = AppText, fontSize = 24.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 4.dp),
+            )
+        }
+        if (podcastsShown) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                Pill(stringResource(R.string.recents_filter_music), selected = !podcasts) { podcasts = false }
+                Pill(stringResource(R.string.recents_filter_podcasts), selected = podcasts) { podcasts = true }
+            }
+        }
+        when {
+            entries == null && failure != null -> Text(
+                stringResource(R.string.recently_played_failed, failure.orEmpty()),
+                color = Subtle, fontSize = 14.sp, modifier = Modifier.padding(20.dp),
+            )
+            entries == null -> com.music.spotui.ui.components.SkeletonList(count = 9)
+            sections.isEmpty() -> Text(
+                stringResource(R.string.recently_played_empty),
+                color = Subtle, fontSize = 14.sp, modifier = Modifier.padding(20.dp),
+            )
+            else -> LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(bottom = com.music.spotui.ui.components.bottomBarsSpace()),
+            ) {
+                sections.forEach { section ->
+                    item(key = "day:${section.dayMs}") { DayHeader(section.dayMs) }
+                    section.groups.forEach { group ->
+                        val key = group.context.uri
+                        item(key = "row:$key") {
+                            GroupRow(
+                                modifier = Modifier.animateItem(),
+                                group = group,
+                                expanded = key in expanded,
+                                onToggle = {
+                                    expanded = if (key in expanded) expanded - key else expanded + key
+                                },
+                                onOpen = { openContext(group.context, navController) },
+                            )
+                        }
+                        if (key in expanded) {
+                            itemsIndexed(
+                                group.plays,
+                                key = { index, play -> "play:$key:$index:${play.uri}" },
+                            ) { _, play ->
+                                // Unfolded plays fade in and push the rows below down, as in the official app.
+                                PlayRow(play, Modifier.animateItem()) {
+                                    SongPlayer.playSong(playUri(play), contextUri = group.context.uri)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DayHeader(dayMs: Long?) {
+    Text(
+        dayLabel(dayMs),
+        color = AppText, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 6.dp),
+    )
+}
+
 @Composable
 private fun Pill(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
