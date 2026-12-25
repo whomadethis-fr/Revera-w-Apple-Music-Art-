@@ -156,7 +156,7 @@ private fun WhatsNewRow(item: WhatsNewItem, onClick: () -> Unit) {
             .immersiveClickable(onClick = onClick, pressedScale = 0.98f)
             .padding(start = Immersive.Gutter, end = Immersive.Gutter, top = 8.dp, bottom = 4.dp),
     ) {
-        ImmersiveCover(item.coverUrl, Modifier.size(52.dp), Immersive.CoverSmall)
+        ImmersiveCover(item.coverUrl, Modifier.size(52.dp), Immersive.CoverSmall, decodeSize = 52.dp)
         Column(Modifier.padding(start = 14.dp).weight(1f)) {
             Text(
                 item.title, style = Immersive.Body.copy(fontWeight = FontWeight.Medium, color = if (playback.current) Immersive.Accent else Immersive.Text),

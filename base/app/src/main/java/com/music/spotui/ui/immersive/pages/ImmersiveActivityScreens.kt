@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -167,7 +168,7 @@ private fun ImmersiveFriendRow(f: FriendActivity, now: Long, navController: NavC
             }
         }
         f.trackImageUrl?.let { cover ->
-            ImmersiveCover(cover.replaceFirst("http://", "https://"), Modifier.padding(start = 10.dp).size(44.dp), Immersive.CoverSmall)
+            ImmersiveCover(cover.replaceFirst("http://", "https://"), Modifier.padding(start = 10.dp).size(44.dp), Immersive.CoverSmall, decodeSize = 44.dp)
         }
     }
 }
@@ -303,7 +304,7 @@ fun ImmersiveEpisodeScreen(navController: NavController, episodeId: String, fall
     val context = LocalContext.current
     LaunchedEffect(episodeId) { vm.load(episodeId) }
 
-    val episode by vm.episode.collectAsState()
+    val episode by vm.episode.collectAsStateWithLifecycle()
     val finished = vm.finished.value
     var menuOpen by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }

@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -135,10 +136,10 @@ import com.music.spotui.data.preferences.toSong
 @Composable
 fun ImmersiveSearchScreen(navController: NavController) {
     val vm: SearchViewModel = viewModel()
-    val results by vm.results.collectAsState()
-    val rankedSnap by vm.rankedState.collectAsState()
-    val suggestions by vm.suggestions.collectAsState()
-    val profiles by vm.profiles.collectAsState()
+    val results by vm.results.collectAsStateWithLifecycle()
+    val rankedSnap by vm.rankedState.collectAsStateWithLifecycle()
+    val suggestions by vm.suggestions.collectAsStateWithLifecycle()
+    val profiles by vm.profiles.collectAsStateWithLifecycle()
     val text = vm.query
     val resolved = remember(rankedSnap, results, text) { vm.resolveSnapshot(results) }
     val data = resolved.effective

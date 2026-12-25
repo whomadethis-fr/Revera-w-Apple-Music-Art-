@@ -303,7 +303,7 @@ private fun PlayRow(item: RecentItem, modifier: Modifier = Modifier, onClick: ()
             .immersiveClickable(onClick = onClick, pressedScale = 0.98f)
             .padding(start = Immersive.Gutter + 12.dp, end = Immersive.Gutter, top = 4.dp, bottom = 4.dp),
     ) {
-        ImmersiveCover(item.images.best(300)?.url, Modifier.size(40.dp), Immersive.CoverSmall)
+        ImmersiveCover(item.images.best(300)?.url, Modifier.size(40.dp), Immersive.CoverSmall, decodeSize = 40.dp)
         Column(Modifier.padding(start = 12.dp).weight(1f)) {
             Text(item.title, style = Immersive.Body.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             item.subtitle?.let { Text(it, style = Immersive.Caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -322,6 +322,7 @@ private fun RecentCover(context: RecentItem, round: Boolean) {
             url = context.images.best(300)?.url,
             modifier = Modifier.size(52.dp),
             shape = if (round) CircleShape else Immersive.CoverSmall,
+            decodeSize = 52.dp,
         )
         if (context.uri == LIKED_URI || context.kind == MediaKind.COLLECTION) {
             Box(

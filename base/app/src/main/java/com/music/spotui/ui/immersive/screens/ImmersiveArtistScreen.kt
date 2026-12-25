@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -140,7 +141,7 @@ internal fun releaseDetail(album: AlbumsModel): String {
 @Composable
 fun ImmersiveArtistScreen(navController: NavController, artistName: String, artistId: String = "") {
     val artistViewModel: ArtistViewModel = viewModel()
-    val overview by artistViewModel.overview.collectAsState()
+    val overview by artistViewModel.overview.collectAsStateWithLifecycle()
 
     LaunchedEffect(artistName, artistId) { artistViewModel.loadArtistOverview(artistName, artistId) }
 

@@ -250,7 +250,7 @@ internal fun ArtistCompactSongRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(48.dp)) {
-            ImmersiveCover(song.coverUri, Modifier.matchParentSize(), Immersive.CoverSmall)
+            ImmersiveCover(song.coverUri, Modifier.matchParentSize(), Immersive.CoverSmall, decodeSize = 48.dp)
             if (current && playing) ImmersivePlayingBars(Modifier.align(Alignment.Center))
         }
         Spacer(Modifier.width(12.dp))

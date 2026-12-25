@@ -19,6 +19,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -81,7 +82,7 @@ enum class GlassPath {
 @Composable
 internal fun isBatterySaverActive(): Boolean {
     val ctx = LocalContext.current
-    val energy by app.myspoti.power.EnergySettings.state.collectAsState()
+    val energy by app.myspoti.power.EnergySettings.state.collectAsStateWithLifecycle()
     val pm = remember(ctx) { ctx.getSystemService(android.content.Context.POWER_SERVICE) as? PowerManager }
     return (pm?.isPowerSaveMode == true) || !energy.policy.preferHighRefresh
 }
