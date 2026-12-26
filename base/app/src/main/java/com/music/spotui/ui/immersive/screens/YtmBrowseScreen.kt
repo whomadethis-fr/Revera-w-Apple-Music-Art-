@@ -66,7 +66,7 @@ fun YtmBrowseScreen(nav: NavController, id: String, params: String?, title: Stri
             .collect { (last, count) -> if (!loading && !error && last != null && last >= count - 3) { loading = true; request++ } }
     }
     menu?.let { item -> HomeItemMenu(item, nav, { menu = null }, { onHomeItemClick(nav, item) }) }
-    com.music.spotui.ui.immersive.components.ImmersiveOverscrollHost {
+    com.music.spotui.ui.immersive.podcast.ImmersiveOverscrollHost {
         Box(Modifier.fillMaxSize().background(Immersive.PageFill)) {
             LazyColumn(
                 state = state,
