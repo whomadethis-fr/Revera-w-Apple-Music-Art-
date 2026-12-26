@@ -1724,19 +1724,22 @@ object SongPlayer {
         var effectiveOrder = order
         if (alone) {
             AppShuffle.clearForExternalSelection()
-        } else if (AppShuffle.isActive && (!AppShuffle.isActiveFor(ctx) || !isShuffleOn())) {
-            // Switching away from the shuffled context or playing with shuffle disabled: clear stale shuffle sequence.
-            AppShuffle.clearForExternalSelection()
-        } else if (!spoken && !alone && _activeDevice.value == null &&
-            effectiveOrder == null && isShuffleOn() && shuffleCandidates != null &&
-            com.music.spotui.data.preferences.AppShufflePref.on
-        ) {
-            val (handledInPlace, shuffledOrder) = AppShuffle.armFromClick(ctx, itemUri, shuffleCandidates)
-            if (handledInPlace) {
-                if (ctx != null) preservePlaylistContext(ctx, knownContextName(ctx), shuffleCandidates)
-                if (!videoQueueWanted || com.music.spotui.video.ReveraMusicVideoController.queueOnlyActive) return
+        } else {
+            if (AppShuffle.isActive && (!AppShuffle.isActiveFor(ctx) || !isShuffleOn())) {
+                // Switching away from the shuffled context or playing with shuffle disabled: clear stale shuffle sequence.
+                AppShuffle.clearForExternalSelection()
             }
-            if (shuffledOrder != null) effectiveOrder = shuffledOrder
+            if (!spoken && _activeDevice.value == null &&
+                effectiveOrder == null && isShuffleOn() && shuffleCandidates != null &&
+                com.music.spotui.data.preferences.AppShufflePref.on
+            ) {
+                val (handledInPlace, shuffledOrder) = AppShuffle.armFromClick(ctx, itemUri, shuffleCandidates)
+                if (handledInPlace) {
+                    if (ctx != null) preservePlaylistContext(ctx, knownContextName(ctx), shuffleCandidates)
+                    if (!videoQueueWanted || com.music.spotui.video.ReveraMusicVideoController.queueOnlyActive) return
+                }
+                if (shuffledOrder != null) effectiveOrder = shuffledOrder
+            }
         }
         if (ctx != null) {
             val sent = effectiveOrder?.takeIf { ctx == contextUri || effectiveOrder != order }
@@ -1777,9 +1780,14 @@ object SongPlayer {
             if (AppShuffle.isActiveFor(ctx)) {
                 soloistQueue.clear()
                 val snapNext = AppShuffle.upcomingForDisplay(itemUri).orEmpty()
-                previewQueueOrder(tappedSongMeta ?: _queue.value.current, emptyList(), snapNext)
+                val remainingQueued = _queue.value.queued.filterNot { it.uri == itemUri }
+                previewQueueOrder(tappedSongMeta ?: _queue.value.current, remainingQueued, snapNext)
             } else if (rawOrderList != null) {
-                val snap = soloistQueue.selectOrSwitch(ctx, itemUri, rawOrderList, shuffle = false)
+                val existingSnap = soloistQueue.snapshot()
+                val alreadyAligned = existingSnap.currentUri == itemUri &&
+                    existingSnap.orderedUris.isNotEmpty() &&
+                    soloistQueue.preserveOrderOnContextAlias(ctx)
+                val snap = if (alreadyAligned) existingSnap else soloistQueue.selectOrSwitch(ctx, itemUri, rawOrderList, shuffle = false)
                 val nextItems = buildQueueItemsFromUris(soloistQueue.contextUpcoming(), provider = "context")
                 previewQueueOrder(tappedSongMeta ?: _queue.value.current, buildQueueItemsFromUris(snap.userQueuedUris, provider = "queue"), nextItems)
             } else {
@@ -1997,6 +2005,8 @@ object SongPlayer {
     @Volatile private var lastSyncedCrossfadeKey: String? = null
     @Volatile private var lastPlayRequestAtMs: Long = 0L
     @Volatile private var lastPlayRequestKey: String = ""
+    @Volatile private var lastDriftRejectedUri: String? = null
+    @Volatile private var lastDriftRejectedUntilMs: Long = 0L
 
     fun isInOrderAlbumPlaying(
         contextUri: String = _nowPlaying.value.contextUri,
@@ -2256,8 +2266,12 @@ object SongPlayer {
             return
         }
         val id = trackIdOf(uri)
+        val nowWall = SystemClock.elapsedRealtime()
         val pending = pendingTrackId
         if (pending != null) {
+            if (uri == lastDriftRejectedUri && nowWall < lastDriftRejectedUntilMs && pendingItemUri != uri) {
+                return
+            }
             if (SoloistPlaybackRules.shouldClearPendingSkip(
                     incomingTrackId = id,
                     incomingUri = uri,
@@ -2267,13 +2281,17 @@ object SongPlayer {
                     pendingItemUri = pendingItemUri,
                     userSelectedAtMs = userSelectedAtMs,
                     skipSentAtMs = skipSentAt,
-                    nowMs = SystemClock.elapsedRealtime(),
+                    nowMs = nowWall,
                     pendingUntilMs = pendingUntil,
                 )
             ) {
                 pendingTrackId = null
                 pendingItemUri = null
                 pendingSkip = 0
+                if (uri != lastDriftRejectedUri) {
+                    lastDriftRejectedUri = null
+                    lastDriftRejectedUntilMs = 0L
+                }
             } else {
                 return
             }
@@ -2371,6 +2389,19 @@ object SongPlayer {
             currentContextUri.isNotBlank() -> currentContextUri
             else -> _nowPlaying.value.contextUri
         }
+
+        // Enforce queue & shuffle continuity BEFORE overwriting _nowPlaying or calling AppShuffle.onPage:
+        // if Soloist drifted to a Spotify autoplay / artist-radio track on natural track end, redirect
+        // immediately so the drifted track never wipes AppShuffle or corrupts the queue cursor.
+        if (trackChanged &&
+            prevUri.startsWith(SPOTIFY_TRACK_PREFIX) &&
+            uri.startsWith(SPOTIFY_TRACK_PREFIX) &&
+            !adState.value &&
+            handleSoloistAutomaticTransition(effectiveCtx, prevUri, uri)
+        ) {
+            return
+        }
+
         currentContextUri = effectiveCtx
         if (id.isNotBlank()) currentTrackId = id
 
@@ -2436,16 +2467,6 @@ object SongPlayer {
                 state.repeat.value = _repeatMode.value != LocalRepeat.OFF
             }
             syncEffectiveCrossfade(contextUri = effectiveCtx, shuffleOn = state.shuffle.value)
-            if (trackChanged && prevUri.startsWith(SPOTIFY_TRACK_PREFIX) && uri.startsWith(SPOTIFY_TRACK_PREFIX) && !adState.value) {
-                val redirected = AppShuffle.onAutomaticTransition(
-                    contextUri = effectiveCtx,
-                    fromUri = prevUri,
-                    toUri = uri,
-                    provider = "",
-                    repeatMode = _repeatMode.value,
-                )
-                if (redirected) return
-            }
             if (song != null) {
                 val liked = likedFor(uri, library[uri] ?: false)
                 state.likeState.value = liked
@@ -2535,14 +2556,17 @@ object SongPlayer {
             val liveQ = _queue.value
             val remainingUserQueued = liveQ.queued.filterNot { it.uri == currentUri }
             previewQueueOrder(currentSong ?: liveQ.current, remainingUserQueued, shuffledUpcoming, holdMs = 30_000L)
-            val win = AppShuffle.upcomingWindowFor(currentUri, SoloistQueueController.WINDOW_DEFAULT_SIZE)
-            if (win != null) {
-                val (slice, totalRemaining) = win
-                val tailUri = slice.lastOrNull().orEmpty()
-                if (slice.isNotEmpty() && tailUri != lastSoloistExtendedTailUri && totalRemaining > 0 && slice.size <= SoloistQueueController.WINDOW_EXTEND_THRESHOLD) {
-                    lastSoloistExtendedTailUri = tailUri
-                    AppLog.d("[SOLOIST] window_extend shuffled current=$currentUri nextWindow=${slice.size} totalRemaining=$totalRemaining")
-                    scope.launch(Dispatchers.IO) { com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(slice) }
+            if (AppShuffle.needsWindowExtension(currentUri)) {
+                val win = AppShuffle.upcomingWindowFor(currentUri, SoloistQueueController.WINDOW_DEFAULT_SIZE)
+                if (win != null) {
+                    val (slice, totalRemaining) = win
+                    val tailUri = slice.lastOrNull().orEmpty()
+                    if (slice.isNotEmpty() && totalRemaining > 0) {
+                        lastSoloistExtendedTailUri = tailUri
+                        AppShuffle.markWindowPushed(tailUri)
+                        AppLog.d("[SOLOIST] window_extend shuffled current=$currentUri nextWindow=${slice.size} totalRemaining=$totalRemaining")
+                        scope.launch(Dispatchers.IO) { com.music.spotui.soloist.SoloistEngine.setUpcomingQueueVerified(slice) }
+                    }
                 }
             }
             return
@@ -2560,7 +2584,7 @@ object SongPlayer {
                 soloistQueue.markWindowPushed(contextNextUris.lastOrNull())
                 if (contextNextUris.isNotEmpty() || updated.userQueuedUris.isNotEmpty()) {
                     AppLog.d("[SOLOIST] window_extend managed current=$currentUri upcoming=${contextNextUris.size}")
-                    scope.launch(Dispatchers.IO) { com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(contextNextUris) }
+                    scope.launch(Dispatchers.IO) { com.music.spotui.soloist.SoloistEngine.setUpcomingQueueVerified(contextNextUris) }
                 }
             }
             return
@@ -2644,23 +2668,124 @@ object SongPlayer {
 
     /**
      * Called by [com.music.spotui.soloist.SoloistEngine] on WebSocket `track_changed` events so
-     * automatic natural completions on Soloist route through the exact same [AppShuffle] logic
-     * as NativeAudio and manual Next.
+     * automatic natural completions on Soloist route through the exact same drift-enforcement
+     * logic for [AppShuffle], [soloistQueue], and native sequential contexts as manual Next.
      */
     internal fun onSoloistTrackChanged(fromUri: String, toUri: String) {
         if (fromUri.isBlank() || toUri.isBlank() || fromUri == toUri) return
         if (com.music.spotui.soloist.SoloistEngine.wasManuallyPlayedRecently(toUri)) return
         main.post {
-            if (LocalPlayer.active.value || _activeDevice.value != null || routing) return@post
-            if (toUri == playedByHand) return@post
-            AppShuffle.onAutomaticTransition(
-                contextUri = _nowPlaying.value.contextUri,
+            val ctx = currentContextUri.ifBlank { _nowPlaying.value.contextUri }
+            handleSoloistAutomaticTransition(ctx, fromUri, toUri)
+        }
+    }
+
+    /**
+     * Enforces Revera's active queue & shuffle order on automatic (natural-end) track changes
+     * emitted by Soloist. Returns `true` if a drifted track (such as Spotify artist/track autoplay)
+     * was rejected and redirected to the true next song so callers abort applying the drifted track.
+     */
+    private fun handleSoloistAutomaticTransition(
+        effectiveCtx: String,
+        fromUri: String,
+        toUri: String,
+    ): Boolean {
+        if (LocalPlayer.active.value || _activeDevice.value != null || routing) return false
+        if (!fromUri.startsWith(SPOTIFY_TRACK_PREFIX) || !toUri.startsWith(SPOTIFY_TRACK_PREFIX) || fromUri == toUri) return false
+        if (toUri == playedByHand || com.music.spotui.soloist.SoloistEngine.wasManuallyPlayedRecently(toUri)) return false
+        if (pendingTrackId != null) return false
+
+        // 1. Respect user-added "Play Next" / "Add to Queue" items when Soloist lands on them cleanly.
+        val handQueuedHead = _queue.value.queued.firstOrNull()?.uri
+            ?: soloistQueue.snapshot().userQueuedUris.firstOrNull()
+        if (handQueuedHead != null && handQueuedHead == toUri) {
+            if (soloistQueue.hasSession()) soloistQueue.syncCurrentUri(toUri)
+            return false
+        }
+
+        // 2. Active AppShuffle (or pending unshuffle mid-track toggle-off).
+        if (AppShuffle.isActive || AppShuffle.hasPendingUnshuffle()) {
+            val redirected = AppShuffle.onAutomaticTransition(
+                contextUri = effectiveCtx,
                 fromUri = fromUri,
                 toUri = toUri,
-                provider = _nowPlaying.value.provider,
+                provider = "",
                 repeatMode = _repeatMode.value,
             )
+            if (redirected) {
+                lastDriftRejectedUri = toUri
+                lastDriftRejectedUntilMs = SystemClock.elapsedRealtime() + 2_500L
+                return true
+            }
+            return false
         }
+
+        // 3. Managed SoloistQueueController (Liked Songs, sorted playlists, promoted contexts, user queues).
+        if (soloistQueue.hasSession()) {
+            when (val res = soloistQueue.onAutomaticTransition(fromUri = fromUri, toUri = toUri, repeatMode = _repeatMode.value)) {
+                is SoloistQueueController.AutoTransitionResult.Drifted -> {
+                    val expectedNext = res.expectedNextUri
+                    AppLog.d("[SOLOIST] queue auto-end drifted ($fromUri -> $toUri, expected $expectedNext); enforcing queue order")
+                    lastDriftRejectedUri = toUri
+                    lastDriftRejectedUntilMs = SystemClock.elapsedRealtime() + 2_500L
+                    val afterSnap = soloistQueue.snapshot()
+                    val nextSong = trackMetaCache[expectedNext] ?: preservedContextByUri[expectedNext] ?: _queue.value.let { q ->
+                        (q.queued + q.nextUp).firstOrNull { it.uri == expectedNext }?.song
+                    }
+                    previewQueueOrder(
+                        nextSong ?: _queue.value.current,
+                        buildQueueItemsFromUris(afterSnap.userQueuedUris, provider = "queue"),
+                        buildQueueItemsFromUris(afterSnap.upcomingUris, provider = "context"),
+                    )
+                    playSong(
+                        song = nextSong?.url ?: expectedNext,
+                        contextUri = afterSnap.contextUri?.ifBlank { null },
+                        order = afterSnap.windowUris,
+                        positionMs = 0L,
+                        askExtensions = false,
+                    )
+                    return true
+                }
+                SoloistQueueController.AutoTransitionResult.Aligned,
+                SoloistQueueController.AutoTransitionResult.Unmanaged -> return false
+            }
+        }
+
+        // 4. Native sequential context (Album / Playlist without an explicit order window) that
+        //    drifted completely outside the preserved track list into Spotify autoplay / artist radio.
+        if (!isShuffleOn() && _repeatMode.value != LocalRepeat.ONE && _repeatMode.value != LocalRepeat.ONCE) {
+            val candidateCtx = effectiveCtx.ifBlank { userSelectedContextUri }
+            val preserved = preservedUrisFor(candidateCtx)
+            if (preserved.size >= 2) {
+                val fromIdx = preserved.indexOf(fromUri)
+                val expectedNext = when {
+                    fromIdx in 0 until preserved.lastIndex -> preserved[fromIdx + 1]
+                    fromIdx == preserved.lastIndex && _repeatMode.value == LocalRepeat.ALL -> preserved.first()
+                    else -> null
+                }
+                if (expectedNext != null && toUri != expectedNext && toUri !in preserved) {
+                    AppLog.d("[SOLOIST] native context auto-end drifted ($fromUri -> $toUri, expected $expectedNext); promoting queue")
+                    lastDriftRejectedUri = toUri
+                    lastDriftRejectedUntilMs = SystemClock.elapsedRealtime() + 2_500L
+                    val snap = soloistQueue.selectOrSwitch(candidateCtx.ifBlank { null }, expectedNext, preserved, shuffle = false)
+                    val nextSong = trackMetaCache[expectedNext] ?: preservedContextByUri[expectedNext]
+                    previewQueueOrder(
+                        nextSong ?: _queue.value.current,
+                        buildQueueItemsFromUris(snap.userQueuedUris, provider = "queue"),
+                        buildQueueItemsFromUris(snap.upcomingUris, provider = "context"),
+                    )
+                    playSong(
+                        song = nextSong?.url ?: expectedNext,
+                        contextUri = candidateCtx.ifBlank { null },
+                        order = snap.windowUris,
+                        positionMs = 0L,
+                        askExtensions = false,
+                    )
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private fun preloadAdjacentArtwork() {

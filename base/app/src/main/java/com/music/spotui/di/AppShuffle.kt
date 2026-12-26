@@ -93,6 +93,9 @@ object AppShuffle {
     @Volatile private var dispatchingTargetUri: String? = null
     @Volatile private var dispatchingUntilMs: Long = 0L
 
+    /** Last track URI included in the most recent sliding window pushed to Soloist. */
+    @Volatile private var pushedWindowTailUri: String? = null
+
     /**
      * When shuffle is turned OFF mid-song, keeps the current song playing without interruption
      * and transitions smoothly back into the original unshuffled playlist order on the next
@@ -112,6 +115,8 @@ object AppShuffle {
     fun canonicalContextUri(raw: String?): String = com.music.spotui.di.canonicalContextUri(raw)
 
     @Volatile private var pendingUnshuffle: PendingUnshuffle? = null
+
+    fun hasPendingUnshuffle(): Boolean = pendingUnshuffle != null
 
     /** True when the active order was armed by SmartShuffle rather than regular shuffle. */
     @Volatile private var smartOwned: Boolean = false
@@ -269,6 +274,7 @@ object AppShuffle {
         }
         val firstSong = songs.getValue(dealt.first())
         val window = dealt.take(SoloistQueueController.WINDOW_DEFAULT_SIZE)
+        pushedWindowTailUri = window.lastOrNull()
         AppLog.d("[SOLOIST] queue_build startShuffledList ctx=$ctx total=${dealt.size} window=${window.size} first=${firstSong.title}")
         val state = Graph.currentSongState
         SongPlayer.setPageShuffle(false, syncLocalQueue = false)
@@ -377,6 +383,7 @@ object AppShuffle {
                     dispatchingTargetUri = clickedUri
                     dispatchingUntilMs = nowMs + DISPATCH_GUARD_MS
                     val tailWindow = updated.subList(newAt, minOf(updated.size, newAt + SoloistQueueController.WINDOW_DEFAULT_SIZE))
+                    pushedWindowTailUri = tailWindow.lastOrNull()
                     false to tailWindow
                 }
             }
@@ -432,6 +439,7 @@ object AppShuffle {
         state.updateQueue(fullSongs)
         val liveQ = SongPlayer.engineQueue.value
         val window = dealt.take(SoloistQueueController.WINDOW_DEFAULT_SIZE)
+        pushedWindowTailUri = if (alreadyPlayingThis) null else window.lastOrNull()
         SongPlayer.previewQueueOrder(
             songs[clickedUri] ?: liveQ.current,
             if (alreadyPlayingThis) liveQ.queued else emptyList(),
@@ -735,9 +743,10 @@ object AppShuffle {
             Graph.currentSongState.updateQueue(fullList)
             if (SongPlayer.activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
                 val upcomingUris = upcoming.map { it.uri }
+                markWindowPushed(upcomingUris.lastOrNull())
                 MyspotiRuntime.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     com.music.spotui.soloist.SoloistEngine.setShuffle(false)
-                    com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(upcomingUris)
+                    com.music.spotui.soloist.SoloistEngine.setUpcomingQueueVerified(upcomingUris)
                 }
             }
             AppLog.d("[SOLOIST] queue_build shuffle armed ctx=$effectiveCtx total=${dealt.size} next=${dealt.getOrNull(nextAt + 1)}")
@@ -835,6 +844,7 @@ object AppShuffle {
         repeatMode: Int,
         naturalEnd: Boolean,
         userQueued: Boolean,
+        fromUriOverride: String? = null,
     ): Boolean {
         // 1. Respect user-queued "Add to Queue" items first when moving forward.
         if (forward && userQueued) return false
@@ -844,7 +854,9 @@ object AppShuffle {
         if (unshuf != null && forward) {
             pendingUnshuffle = null
             val now = SongPlayer.nowPlaying.value
-            val curUri = now.uri.takeIf { it.startsWith(TRACK) } ?: unshuf.fromUri
+            val curUri = fromUriOverride?.takeIf { it.startsWith(TRACK) }
+                ?: now.uri.takeIf { it.startsWith(TRACK) }
+                ?: unshuf.fromUri
             val idx = unshuf.plainIndex[curUri] ?: -1
             val nextIdx = when {
                 idx >= 0 && idx + 1 < unshuf.plainUris.size -> idx + 1
@@ -883,7 +895,7 @@ object AppShuffle {
         val step = synchronized(this) {
             val activeCtx = list ?: return false
             if (order.isEmpty()) return false
-            val curUri = SongPlayer.nowPlaying.value.uri
+            val curUri = fromUriOverride?.takeIf { it.startsWith(TRACK) } ?: SongPlayer.nowPlaying.value.uri
             val curIdx = if (at in order.indices && order[at] == curUri) at else (orderIndex[curUri] ?: at.coerceIn(0, order.lastIndex))
 
             if (!forward) {
@@ -949,7 +961,7 @@ object AppShuffle {
      *
      * Guarantees that automatic natural track completion ALWAYS follows the persistent shuffled
      * sequence [order] (e.g. A -> E -> C -> F -> B -> D) instead of falling back to the original
-     * playlist order (A -> B or E -> F).
+     * playlist order (A -> B or E -> F) or drifting into Spotify artist/track autoplay.
      */
     fun onAutomaticTransition(
         contextUri: String,
@@ -960,7 +972,7 @@ object AppShuffle {
     ): Boolean {
         if (!fromUri.startsWith(TRACK) || !toUri.startsWith(TRACK) || fromUri == toUri) return false
         // User-added "Add to Queue" tracks play untouched; we resume the shuffled sequence after.
-        if (provider == "queue") return false
+        if (provider == "queue" || SongPlayer.engineQueue.value.queued.firstOrNull()?.uri == toUri) return false
 
         val nowMs = SystemClock.elapsedRealtime()
 
@@ -985,14 +997,15 @@ object AppShuffle {
                 pendingUnshuffle = null
                 return false
             }
-            return advance(forward = true, repeatMode = repeatMode, naturalEnd = true, userQueued = false)
+            return advance(forward = true, repeatMode = repeatMode, naturalEnd = true, userQueued = false, fromUriOverride = fromUri)
         }
 
         // Check active shuffled sequence.
         val decision = synchronized(this) {
             val activeCtx = list ?: return false
             if (order.isEmpty()) return false
-            if (contextUri.isNotBlank() && !matchesContextLocked(contextUri) && toUri !in orderIndex && landed) {
+            val fromInOrder = fromUri in orderIndex
+            if (!fromInOrder && contextUri.isNotBlank() && !matchesContextLocked(contextUri) && toUri !in orderIndex && landed) {
                 return false
             }
             if (contextUri.isNotBlank() && !matchesContextLocked(contextUri) && toUri in orderIndex) {
@@ -1032,7 +1045,7 @@ object AppShuffle {
                 false
             }
             TransitionDecision.ENFORCE_NEXT -> {
-                advance(forward = true, repeatMode = repeatMode, naturalEnd = true, userQueued = false)
+                advance(forward = true, repeatMode = repeatMode, naturalEnd = true, userQueued = false, fromUriOverride = fromUri)
             }
             TransitionDecision.CYCLE_DONE -> false
         }
@@ -1091,6 +1104,7 @@ object AppShuffle {
             lastDealtOrder = seq
             dispatchingTargetUri = targetUri
             dispatchingUntilMs = nowMs + DISPATCH_GUARD_MS
+            pushedWindowTailUri = remainingWindow.lastOrNull()
             if (recordHistory && history.lastOrNull() != targetUri) {
                 history.add(targetUri)
             }
@@ -1166,6 +1180,7 @@ object AppShuffle {
                     dispatchingTargetUri = first
                     dispatchingUntilMs = nowMs + DISPATCH_GUARD_MS
                     val window = updated.subList(newAt, minOf(updated.size, newAt + SoloistQueueController.WINDOW_DEFAULT_SIZE))
+                    pushedWindowTailUri = window.lastOrNull()
                     false to window
                 }
             }
@@ -1228,6 +1243,7 @@ object AppShuffle {
         }
         val song = songs.getValue(first)
         val window = dealt.take(SoloistQueueController.WINDOW_DEFAULT_SIZE)
+        pushedWindowTailUri = if (alreadyPlayingThis) null else window.lastOrNull()
         AppLog.d("[SOLOIST] queue_build persistent order for $uri (${dealt.size} songs, window=${window.size}), starting at ${song.title} (inPlace=$alreadyPlayingThis)")
         val state = Graph.currentSongState
         SongPlayer.setPageShuffle(false, syncLocalQueue = false)
@@ -1391,6 +1407,29 @@ object AppShuffle {
         slice to remaining
     }
 
+    fun markWindowPushed(tailUri: String?) = synchronized(this) {
+        pushedWindowTailUri = tailUri?.let { canonicalTrackUri(it) ?: it }
+    }
+
+    /**
+     * True when fewer than [threshold] shuffled tracks remain before [pushedWindowTailUri]
+     * and additional tracks exist beyond it (or no window tail has been recorded yet).
+     */
+    fun needsWindowExtension(
+        currentUri: String,
+        threshold: Int = SoloistQueueController.WINDOW_EXTEND_THRESHOLD,
+    ): Boolean = synchronized(this) {
+        if (list == null || order.isEmpty()) return@synchronized false
+        val idx = orderIndex[currentUri] ?: at.takeIf { it in order.indices } ?: return@synchronized false
+        val start = (idx + 1).coerceAtMost(order.size)
+        val totalRemaining = (order.size - start).coerceAtLeast(0)
+        if (totalRemaining <= 0) return@synchronized false
+        val tailUri = pushedWindowTailUri ?: return@synchronized true
+        val tailIdx = orderIndex[tailUri] ?: -1
+        val remainingInWindow = if (tailIdx >= start) (tailIdx - start + 1) else 0
+        remainingInWindow <= threshold && totalRemaining > remainingInWindow
+    }
+
     /** Reorders an upcoming track inside the active shuffled order. Returns updated upcoming window or null. */
     fun reorderUpcoming(movingUri: String, targetUri: String, after: Boolean): List<String>? {
         val result = synchronized(this) {
@@ -1409,7 +1448,9 @@ object AppShuffle {
             orderedSongsCache = mutable.mapNotNull(songsByUri::get)
             lastDealtOrder = mutable
             val start = (curIdx + 1).coerceAtMost(mutable.size)
-            mutable.subList(start, minOf(mutable.size, start + SoloistQueueController.WINDOW_DEFAULT_SIZE)).toList()
+            val slice = mutable.subList(start, minOf(mutable.size, start + SoloistQueueController.WINDOW_DEFAULT_SIZE)).toList()
+            pushedWindowTailUri = slice.lastOrNull()
+            slice
         } ?: return null
         syncIndexAndQueue(SongPlayer.nowPlaying.value.uri)
         return result
@@ -1429,7 +1470,9 @@ object AppShuffle {
             orderedSongsCache = mutable.mapNotNull(songsByUri::get)
             lastDealtOrder = mutable
             val start = (curIdx + 1).coerceAtMost(mutable.size)
-            mutable.subList(start, minOf(mutable.size, start + SoloistQueueController.WINDOW_DEFAULT_SIZE)).toList()
+            val slice = mutable.subList(start, minOf(mutable.size, start + SoloistQueueController.WINDOW_DEFAULT_SIZE)).toList()
+            pushedWindowTailUri = slice.lastOrNull()
+            slice
         } ?: return null
         syncIndexAndQueue(SongPlayer.nowPlaying.value.uri)
         return result
@@ -1461,6 +1504,7 @@ object AppShuffle {
         landed = false
         dispatchingTargetUri = null
         dispatchingUntilMs = 0L
+        pushedWindowTailUri = null
     }
 
     private fun trackUriOf(song: SongsModel): String? =

@@ -739,6 +739,11 @@ object SoloistEngine {
         socket?.send(JSONObject().put("type", "command").put("command", "get_state").toString())
     }
 
+    /** Requests Soloist's live internal upcoming queue snapshot over the localhost WebSocket. */
+    fun requestQueueSync() {
+        socket?.send(JSONObject().put("type", "command").put("command", "get_queue").put("limit", 0).toString())
+    }
+
     private fun startStateHeartbeat() {
         stateHeartbeatJob?.cancel()
         stateHeartbeatJob = scope.launch {
@@ -1256,7 +1261,7 @@ object SoloistEngine {
 
         fun buildTrackContextJson(track: String): JSONObject = JSONObject()
             .put("uri", track)
-            .put("url", "context://$track?spotify-apply-lenses=autoplay")
+            .put("url", if (remainingQueueUris.isEmpty()) "context://$track?spotify-apply-lenses=autoplay" else "context://$track")
             .put("metadata", JSONObject())
 
         fun buildTarget(useTrackFallback: Boolean): Triple<JSONObject, JSONObject, Pair<String, String?>>? {
@@ -1466,7 +1471,9 @@ object SoloistEngine {
 
     /**
      * Queues [uris] after [trackUri] via Connect `set_queue` once Soloist confirms playback of
-     * [trackUri] (Square's `queueAfter`), preserving user hand-queued tracks ahead of the list.
+     * [trackUri] (Square's `queueAfter`), preserving user hand-queued tracks ahead of the list,
+     * then verifies via WebSocket `get_queue` that Spotify's single-track autoplay did not overwrite
+     * the queue head.
      */
     private suspend fun queueAfter(trackUri: String, uris: List<String>, generation: Int): Boolean {
         val deadline = android.os.SystemClock.elapsedRealtime() + 5_000L
@@ -1477,19 +1484,62 @@ object SoloistEngine {
             awaitWsChange(rem)
         }
         if (playGeneration.get() != generation) return false
-        delay(80L)
+        delay(180L)
         if (playGeneration.get() != generation) return false
-        return setUpcomingQueue(uris)
+        return setUpcomingQueueVerified(uris, expectedGeneration = generation)
+    }
+
+    /**
+     * Pushes [upcomingUris] via Connect `set_queue` and verifies via Soloist's localhost WebSocket
+     * `get_queue` that Spotify's autoplay engine did not drop or overwrite the upcoming track head.
+     * If `provider="context"` was rejected/overwritten on a single-track session, retries once with
+     * the immediate next 3 tracks marked `is_queued=true` so Soloist transitions gaplessly to the
+     * exact intended queue instead of drifting into artist radio.
+     */
+    suspend fun setUpcomingQueueVerified(
+        upcomingUris: List<String>,
+        expectedGeneration: Int? = null,
+    ): Boolean {
+        if (expectedGeneration != null && playGeneration.get() != expectedGeneration) return false
+        val ok = setUpcomingQueue(upcomingUris, force = true, promoteHeadToQueueCount = 0)
+        if (expectedGeneration != null && playGeneration.get() != expectedGeneration) return ok
+        val expectedFirst = com.music.spotui.di.SongPlayer.engineQueue.value.queued
+            .firstOrNull { it.uri.startsWith("spotify:") }?.uri
+            ?: upcomingUris.firstOrNull { it.substringBefore('|').trim().startsWith("spotify:") }?.substringBefore('|')?.trim()
+            ?: return ok
+
+        // Wait for any delayed single-track autoplay response from Spotify to settle, then verify.
+        delay(if (ok) 650L else 400L)
+        if (expectedGeneration != null && playGeneration.get() != expectedGeneration) return ok
+        val seqBefore = wsEventSeq.get()
+        requestQueueSync()
+        val verifyDeadline = android.os.SystemClock.elapsedRealtime() + 450L
+        while (wsEventSeq.get() == seqBefore) {
+            val rem = verifyDeadline - android.os.SystemClock.elapsedRealtime()
+            if (rem <= 0L) break
+            awaitWsChange(rem)
+        }
+        if (expectedGeneration != null && playGeneration.get() != expectedGeneration) return ok
+
+        val actualFirst = _state.value.nextUris.firstOrNull()?.substringBefore('|')?.trim()
+        if (!ok || actualFirst != expectedFirst) {
+            diag("queue_verify_mismatch expected=$expectedFirst actual=$actualFirst ok=$ok; re-pushing with promoted head")
+            return setUpcomingQueue(upcomingUris, force = true, promoteHeadToQueueCount = 3)
+        }
+        return true
     }
 
     /**
      * Replaces upcoming context tracks on Soloist via Spotify Connect `set_queue` WITHOUT stopping
      * or restarting the currently playing track (preserves user-queued items ahead of [upcomingUris]).
      */
-    suspend fun setUpcomingQueue(upcomingUris: List<String>): Boolean {
-        val soloistId = ensureConnectDeviceId(forceRefresh = false) ?: return false
+    suspend fun setUpcomingQueue(
+        upcomingUris: List<String>,
+        force: Boolean = false,
+        promoteHeadToQueueCount: Int = 0,
+    ): Boolean {
+        var soloistId = ensureConnectDeviceId(forceRefresh = false) ?: return false
         if (!MyspotiRuntime.isStarted) return false
-        val fromId = resolveFromDeviceId(soloistId)
         val handQueued = com.music.spotui.di.SongPlayer.engineQueue.value.queued
             .mapNotNull { item -> item.uri.takeIf { it.startsWith("spotify:") }?.let { it to item.uid } }
         val contextSlice = upcomingUris.asSequence()
@@ -1497,9 +1547,9 @@ object SoloistEngine {
             .filter { it.startsWith("spotify:") }
             .take(80)
             .toList()
-        val sig = "${handQueued.joinToString(",") { it.first }}|${contextSlice.joinToString(",")}"
+        val sig = "$promoteHeadToQueueCount|${handQueued.joinToString(",") { it.first }}|${contextSlice.joinToString(",")}"
         val nowMs = android.os.SystemClock.elapsedRealtime()
-        if (sig == lastSetQueueSignature && nowMs - lastSetQueueAtMs < 2_500L) {
+        if (!force && sig == lastSetQueueSignature && nowMs - lastSetQueueAtMs < 2_500L) {
             return true
         }
         lastSetQueueSignature = sig
@@ -1517,12 +1567,13 @@ object SoloistEngine {
                 )
             }
             contextSlice.forEachIndexed { idx, uri ->
+                val promote = idx < promoteHeadToQueueCount
                 put(
                     JSONObject()
                         .put("uri", uri)
                         .put("uid", "revera-q$pushSeq-$idx")
-                        .put("provider", "context")
-                        .put("metadata", JSONObject()),
+                        .put("provider", if (promote) "queue" else "context")
+                        .put("metadata", if (promote) JSONObject().put("is_queued", "true") else JSONObject()),
                 )
             }
         }
@@ -1535,14 +1586,31 @@ object SoloistEngine {
                 .put("queue_revision", "")
                 .put("logging_params", loggingParams()),
         ).toString()
-        val url = "https://spclient.wg.spotify.com/connect-state/v1/player/command/from/$fromId/to/$soloistId"
-        val res = runCatching { MyspotiRuntime.spotify.http.send("POST", url, body) }.getOrNull() ?: return false
-        diag("setUpcomingQueue queued=${handQueued.size} ctxWindow=${contextSlice.size} http=${res.first}")
-        if (res.first in 200..299) {
-            scope.launch { delay(200L); requestStateSync() }
-            return true
+
+        repeat(2) { attempt ->
+            val fromId = resolveFromDeviceId(soloistId)
+            val url = "https://spclient.wg.spotify.com/connect-state/v1/player/command/from/$fromId/to/$soloistId"
+            val res = runCatching { MyspotiRuntime.spotify.http.send("POST", url, body) }.getOrNull() ?: return false
+            diag("setUpcomingQueue queued=${handQueued.size} ctxWindow=${contextSlice.size} promote=$promoteHeadToQueueCount http=${res.first}")
+            if (res.first in 200..299) {
+                scope.launch {
+                    delay(200L)
+                    requestQueueSync()
+                    requestStateSync()
+                }
+                return true
+            }
+            if ((res.first == 404 || res.first == 410) && attempt == 0) {
+                val refreshed = ensureConnectDeviceId(forceRefresh = true)
+                if (!refreshed.isNullOrBlank() && refreshed != soloistId) {
+                    staleDeviceIds.add(soloistId)
+                    soloistId = refreshed
+                    return@repeat
+                }
+            }
+            Log.w(TAG, "Connect set_queue failed (${res.first}): ${res.second.take(120)}")
+            return false
         }
-        Log.w(TAG, "Connect set_queue failed (${res.first}): ${res.second.take(120)}")
         return false
     }
 

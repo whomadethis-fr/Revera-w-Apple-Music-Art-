@@ -209,4 +209,56 @@ class SoloistQueueControllerTest {
         assertNotEquals(listOf("spotify:track:missing"), subset)
         assertNull(snap.orderedUris.firstOrNull { !it.startsWith("spotify:track:") })
     }
+
+    @Test
+    fun automaticTransitionDetectsArtistRadioDriftAndEnforcesQueueOrder() {
+        val playlist = tracks(6, prefix = "pl")
+        val controller = SoloistQueueController(::deterministicShuffle)
+        controller.start("spotify:playlist:myMix", playlist[0], playlist, shuffle = false)
+
+        // Add a user-queued track ahead of playlist[1]
+        val queuedTrack = "spotify:track:queued99"
+        controller.addToQueue(queuedTrack, playNext = true)
+
+        // Soloist drifts to an unrelated artist-radio track instead of the user-queued track
+        val drift1 = controller.onAutomaticTransition(
+            fromUri = playlist[0],
+            toUri = "spotify:track:randomArtist1",
+            repeatMode = SoloistQueueController.REPEAT_OFF,
+        )
+        assertEquals(SoloistQueueController.AutoTransitionResult.Drifted(queuedTrack), drift1)
+        assertEquals(queuedTrack, controller.snapshot().currentUri)
+        assertTrue(controller.snapshot().userQueuedUris.isEmpty())
+
+        // After the queued track finishes, Soloist drifts again instead of resuming playlist[1]
+        val drift2 = controller.onAutomaticTransition(
+            fromUri = queuedTrack,
+            toUri = "spotify:track:randomArtist2",
+            repeatMode = SoloistQueueController.REPEAT_OFF,
+        )
+        assertEquals(SoloistQueueController.AutoTransitionResult.Drifted(playlist[1]), drift2)
+        assertEquals(playlist[1], controller.snapshot().currentUri)
+
+        // When Soloist lands on the exact expected next track (playlist[2]), it reports Aligned
+        val aligned = controller.onAutomaticTransition(
+            fromUri = playlist[1],
+            toUri = playlist[2],
+            repeatMode = SoloistQueueController.REPEAT_OFF,
+        )
+        assertEquals(SoloistQueueController.AutoTransitionResult.Aligned, aligned)
+        assertEquals(playlist[2], controller.snapshot().currentUri)
+    }
+
+    @Test
+    fun windowExtensionTriggersWhenJumpingPastPushedTail() {
+        val list = tracks(200, prefix = "w")
+        val controller = SoloistQueueController(::deterministicShuffle)
+        controller.start("spotify:playlist:huge", list[0], list, shuffle = false)
+        controller.currentWindow(maxWindow = 80) // tail is list[79]
+
+        assertFalse(controller.needsWindowExtension(threshold = 25))
+        // Jump past list[79] directly to list[90]
+        assertTrue(controller.syncCurrentUri(list[90]))
+        assertTrue(controller.needsWindowExtension(threshold = 25))
+    }
 }

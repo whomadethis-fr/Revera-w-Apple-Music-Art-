@@ -288,7 +288,6 @@ class SoloistQueueController(
     fun addToQueue(uri: String, playNext: Boolean = false): Snapshot {
         val clean = canonicalTrackUri(uri) ?: return snapshotLocked()
         if (playNext) userQueued.add(0, clean) else userQueued.add(clean)
-        pushedWindowTailUri = null
         return snapshotLocked()
     }
 
@@ -502,15 +501,112 @@ class SoloistQueueController(
         return orderedUris.subList(start, minOf(orderedUris.size, start + cap)).toList()
     }
 
+    sealed class AutoTransitionResult {
+        /** Engine naturally transitioned to the exact expected next track; local cursor is now synced. */
+        object Aligned : AutoTransitionResult()
+        /** Engine drifted (e.g. Spotify artist/track autoplay); local cursor advanced to [expectedNextUri] to enforce. */
+        data class Drifted(val expectedNextUri: String) : AutoTransitionResult()
+        /** Controller has no active session, repeat-track is active, or the queue finished naturally. */
+        object Unmanaged : AutoTransitionResult()
+    }
+
+    /**
+     * Evaluates an automatic (non-manual) track transition reported by Soloist ([fromUri] -> [toUri]).
+     * - If [toUri] matches the expected next track (user-queued head or next context item), advances
+     *   local state cleanly and returns [AutoTransitionResult.Aligned].
+     * - If Soloist drifted to an unexpected track (such as Spotify's single-track artist radio /
+     *   autoplay), advances local state to the true next track and returns [AutoTransitionResult.Drifted]
+     *   so the caller immediately enforces the real queue order.
+     */
+    @Synchronized
+    fun onAutomaticTransition(
+        fromUri: String,
+        toUri: String,
+        repeatMode: Int = REPEAT_OFF,
+    ): AutoTransitionResult {
+        val cleanFrom = canonicalTrackUri(fromUri) ?: return AutoTransitionResult.Unmanaged
+        val cleanTo = canonicalTrackUri(toUri) ?: return AutoTransitionResult.Unmanaged
+        if (cleanFrom == cleanTo) return AutoTransitionResult.Unmanaged
+        if (orderedUris.isEmpty() && userQueued.isEmpty()) return AutoTransitionResult.Unmanaged
+        if (repeatMode == REPEAT_TRACK || repeatMode == REPEAT_ONCE) return AutoTransitionResult.Unmanaged
+
+        // 1. User-queued items always come strictly first.
+        if (userQueued.isNotEmpty()) {
+            val expectedQ = userQueued.first()
+            return if (cleanTo == expectedQ) {
+                userQueued.removeAt(0)
+                currentUri = cleanTo
+                if (history.lastOrNull() != cleanTo) history.add(cleanTo)
+                AutoTransitionResult.Aligned
+            } else {
+                val nextQ = userQueued.removeAt(0)
+                currentUri = nextQ
+                if (history.lastOrNull() != nextQ) history.add(nextQ)
+                AutoTransitionResult.Drifted(nextQ)
+            }
+        }
+
+        if (orderedUris.isEmpty()) return AutoTransitionResult.Unmanaged
+
+        // Anchor strictly on the track that just finished (`cleanFrom`), not on any drifted URI.
+        val fromIdx = when {
+            currentIndex in orderedUris.indices && orderedUris[currentIndex] == cleanFrom -> currentIndex
+            else -> orderIndex[cleanFrom] ?: if (currentUri == cleanFrom) currentIndex else return AutoTransitionResult.Unmanaged
+        }
+        if (fromIdx !in orderedUris.indices) return AutoTransitionResult.Unmanaged
+
+        val nextIdx = fromIdx + 1
+        if (nextIdx < orderedUris.size) {
+            val expected = orderedUris[nextIdx]
+            currentIndex = nextIdx
+            currentUri = expected
+            if (history.lastOrNull() != expected) history.add(expected)
+            return if (cleanTo == expected) {
+                AutoTransitionResult.Aligned
+            } else {
+                AutoTransitionResult.Drifted(expected)
+            }
+        }
+
+        if (repeatMode == REPEAT_CONTEXT) {
+            val expected = if (shuffleEnabled && orderedUris.size >= 2) {
+                val finished = cleanFrom
+                var fresh = shuffleFn(plainUris.ifEmpty { orderedUris }, null, orderedUris)
+                if (fresh.firstOrNull() == finished && fresh.size >= 2) {
+                    val m = fresh.toMutableList()
+                    m.add(m.removeAt(0))
+                    fresh = m
+                }
+                lastShuffled = fresh
+                orderedUris = ArrayList(fresh)
+                rebuildOrderIndexLocked()
+                pushedWindowTailUri = null
+                orderedUris.firstOrNull()
+            } else {
+                orderedUris.firstOrNull()
+            } ?: return AutoTransitionResult.Unmanaged
+            currentIndex = 0
+            currentUri = expected
+            if (history.lastOrNull() != expected) history.add(expected)
+            return if (cleanTo == expected) {
+                AutoTransitionResult.Aligned
+            } else {
+                AutoTransitionResult.Drifted(expected)
+            }
+        }
+
+        return AutoTransitionResult.Unmanaged
+    }
+
     /** True when the remaining items up to [pushedWindowTailUri] fall below [threshold] and more context tracks exist. */
     @Synchronized
     fun needsWindowExtension(threshold: Int = WINDOW_EXTEND_THRESHOLD): Boolean {
-        val tailUri = pushedWindowTailUri ?: return false
         val totalRemaining = userQueued.size + (orderedUris.size - 1 - currentIndex).coerceAtLeast(0)
         if (totalRemaining <= 0) return false
+        val tailUri = pushedWindowTailUri ?: return true
         val windowUpcoming = upcomingLocked(limit = WINDOW_DEFAULT_SIZE)
         val idxTail = windowUpcoming.indexOf(tailUri)
-        val remainingInWindow = if (idxTail >= 0) idxTail + 1 else windowUpcoming.size
+        val remainingInWindow = if (idxTail >= 0) idxTail + 1 else 0
         return remainingInWindow <= threshold && totalRemaining > remainingInWindow
     }
 
