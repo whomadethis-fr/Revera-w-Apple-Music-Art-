@@ -261,4 +261,69 @@ class SoloistQueueControllerTest {
         assertTrue(controller.syncCurrentUri(list[90]))
         assertTrue(controller.needsWindowExtension(threshold = 25))
     }
+
+    @Test
+    fun automaticTransitionHonorsRepeatModesAndShuffledWrapAround() {
+        val list = tracks(4, prefix = "rp")
+        val controller = SoloistQueueController(::deterministicShuffle)
+        val snap = controller.start("spotify:playlist:rep", list[0], list, shuffle = true)
+        val order = snap.orderedUris
+        assertEquals(4, order.size)
+
+        // Repeat-track / repeat-once let the engine loop the active track untouched (Unmanaged)
+        assertEquals(
+            SoloistQueueController.AutoTransitionResult.Unmanaged,
+            controller.onAutomaticTransition(order[0], "spotify:track:anything", SoloistQueueController.REPEAT_TRACK),
+        )
+        assertEquals(
+            SoloistQueueController.AutoTransitionResult.Unmanaged,
+            controller.onAutomaticTransition(order[0], "spotify:track:anything", SoloistQueueController.REPEAT_ONCE),
+        )
+
+        // Walk to the last track in the shuffled cycle
+        assertTrue(controller.syncCurrentUri(order.last()))
+
+        // With REPEAT_OFF, natural completion at the tail finishes unmanaged without forcing drift
+        assertEquals(
+            SoloistQueueController.AutoTransitionResult.Unmanaged,
+            controller.onAutomaticTransition(order.last(), "spotify:track:autoplayTail", SoloistQueueController.REPEAT_OFF),
+        )
+
+        // With REPEAT_CONTEXT, natural completion at the tail wraps into a fresh shuffle without immediate repeat
+        val wrap = controller.onAutomaticTransition(
+            fromUri = order.last(),
+            toUri = "spotify:track:artistRadioDrift",
+            repeatMode = SoloistQueueController.REPEAT_CONTEXT,
+        )
+        assertTrue(wrap is SoloistQueueController.AutoTransitionResult.Drifted)
+        val wrappedNext = (wrap as SoloistQueueController.AutoTransitionResult.Drifted).expectedNextUri
+        assertNotEquals(order.last(), wrappedNext)
+        assertEquals(wrappedNext, controller.snapshot().currentUri)
+    }
+
+    @Test
+    fun syncPlainOrderAroundCurrentPreservesUserQueuedAndProtectsAgainstDrift() {
+        val list = tracks(8, prefix = "pl")
+        val controller = SoloistQueueController(::deterministicShuffle)
+        controller.start("spotify:playlist:mix", list[0], list, shuffle = true)
+        controller.addToQueue("spotify:track:userNext1", playNext = true)
+
+        // User turns shuffle OFF while list[3] is playing: plain order restores around list[3], keeping userNext1 ahead
+        val restored = controller.syncPlainOrderAroundCurrent(
+            currentUri = list[3],
+            contextUri = "spotify:playlist:mix",
+            plainOrder = list,
+        )
+        assertFalse(restored.shuffleEnabled)
+        assertEquals(list[3], restored.currentUri)
+        assertEquals(listOf("spotify:track:userNext1"), restored.userQueuedUris)
+
+        // First natural transition enforces userNext1 if Soloist drifts
+        val r1 = controller.onAutomaticTransition(list[3], "spotify:track:drifted1", SoloistQueueController.REPEAT_OFF)
+        assertEquals(SoloistQueueController.AutoTransitionResult.Drifted("spotify:track:userNext1"), r1)
+
+        // Next natural transition resumes unshuffled plain order at list[4] right after list[3]
+        val r2 = controller.onAutomaticTransition("spotify:track:userNext1", "spotify:track:drifted2", SoloistQueueController.REPEAT_OFF)
+        assertEquals(SoloistQueueController.AutoTransitionResult.Drifted(list[4]), r2)
+    }
 }

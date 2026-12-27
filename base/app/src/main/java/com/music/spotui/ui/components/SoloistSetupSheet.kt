@@ -626,16 +626,17 @@ fun SoloistSetupSheet(onDismiss: () -> Unit) {
                         color = muted,
                     )
                 }
-                if (state.log.isNotEmpty()) {
-                    TextButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(state.log.joinToString("\n")))
-                        },
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, null, tint = sheetAccent, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Copy log", color = sheetAccent)
-                    }
+                TextButton(
+                    onClick = {
+                        com.music.spotui.di.Haptics.light()
+                        val report = com.music.spotui.di.SongPlayer.soloistDiagnosticsReport(context)
+                        clipboard.setText(AnnotatedString(report))
+                        android.widget.Toast.makeText(context, "Soloist diagnostics copied", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, null, tint = sheetAccent, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Copy diagnostics", color = sheetAccent)
                 }
             }
             AnimatedVisibility(visible = showLog) {

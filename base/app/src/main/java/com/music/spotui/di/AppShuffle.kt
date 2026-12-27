@@ -170,6 +170,16 @@ object AppShuffle {
     /** True when shuffle is active and manages playback order for the current session. */
     val isActive: Boolean get() = synchronized(this) { list != null && order.isNotEmpty() }
 
+    /** Compact read-only summary for Soloist queue/shuffle diagnostic export. */
+    fun briefDiagnosticSummary(): String = synchronized(this) {
+        if (list == null || order.isEmpty()) {
+            "active=false pendingUnshuffle=${pendingUnshuffle != null}"
+        } else {
+            val next3 = order.drop((at + 1).coerceAtLeast(0)).take(3)
+            "active=true ctx=$list smart=$smartOwned at=$at/${order.size} cur=${order.getOrNull(at)} tail=$pushedWindowTailUri next3=$next3 pendingOn=$pendingShuffleOn pendingOff=${pendingUnshuffle != null}"
+        }
+    }
+
     /** Myspoti's order may play [contextUri] now (works on Spotify Web, NativeAudio, and Soloist). */
     private fun usable(contextUri: String): Boolean =
         AppShufflePref.on && contextUri.isNotBlank() && contextUri !in imposed && !SmartShuffle.matchesContext(contextUri) &&

@@ -2008,6 +2008,25 @@ object SongPlayer {
     @Volatile private var lastDriftRejectedUri: String? = null
     @Volatile private var lastDriftRejectedUntilMs: Long = 0L
 
+    /** Builds a concise, paste-ready Soloist + queue/shuffle ownership diagnostic snapshot. */
+    fun soloistDiagnosticsReport(context: android.content.Context): String {
+        val st = com.music.spotui.soloist.SoloistEngine.state.value
+        val np = _nowPlaying.value
+        val q = _queue.value
+        val sq = soloistQueue.snapshot()
+        return buildString {
+            appendLine("=== Revera Soloist Diagnostics ===")
+            appendLine("runtime: ${com.music.spotui.soloist.SoloistRuntime.diagnostics(context)}")
+            appendLine("engine: running=${st.running} active=${st.active} playing=${st.playing} bypassed=${st.bypassed} loggedIn=${st.loggedIn} track=${st.trackUri} ctx=${st.contextUri} err=${st.error ?: "none"}")
+            appendLine("player: now=${np.uri} ctx=${np.contextUri} selectedCtx=$userSelectedContextUri shuffle=${isShuffleOn()} repeat=${_repeatMode.value} lastDriftRejected=${lastDriftRejectedUri ?: "none"}")
+            appendLine("appShuffle: ${AppShuffle.briefDiagnosticSummary()}")
+            appendLine("soloistQueue: hasSession=${soloistQueue.hasSession()} ctx=${sq.contextUri} idx=${sq.currentIndex}/${sq.orderedUris.size} cur=${sq.currentUri} userQueued=${sq.userQueuedUris.size} next3=${sq.upcomingUris.take(3)}")
+            appendLine("engineQueue: cur=${q.current?.spotifyTrackId ?: q.current?.title} queued=${q.queued.take(3).map { it.uri }} nextUp=${q.nextUp.take(3).map { it.uri }}")
+            appendLine("--- Soloist Engine Log (last 60) ---")
+            st.log.takeLast(60).forEach { appendLine(it) }
+        }.trimEnd()
+    }
+
     fun isInOrderAlbumPlaying(
         contextUri: String = _nowPlaying.value.contextUri,
         shuffleOn: Boolean = isShuffleOn(),
