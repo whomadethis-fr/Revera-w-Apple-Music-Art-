@@ -82,7 +82,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -186,7 +186,7 @@ fun ImmersiveContextScreen(navController: NavController, type: String, id: Strin
     val vm: ContextViewModel = viewModel(key = "$type:$id")
     // During composition, so a cached page is there for the very first frame.
     remember(type, id) { vm.load(type, id) }
-    val resp by vm.page.collectAsState()
+    val resp by vm.page.collectAsStateWithLifecycle()
     BoxWithConstraints(Modifier.fillMaxSize().background(Immersive.PageFill)) {
         val sleeve = albumSleeve(maxWidth, maxHeight, com.music.spotui.ui.components.windowSize().large)
         when (val r = resp) {
@@ -1390,7 +1390,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.immersiveRecommended(
 @Composable
 private fun InviteJoinBar(vm: ContextViewModel, p: ContextPageModel, modifier: Modifier) {
     val context = LocalContext.current
-    val invite by com.music.spotui.data.api.InviteLinks.pending.collectAsState()
+    val invite by com.music.spotui.data.api.InviteLinks.pending.collectAsStateWithLifecycle()
     var joining by remember { mutableStateOf(false) }
     val offered = invite?.takeIf { p.type == "playlist" && it.uri == p.uri && !vm.editableContext.value } ?: return
     Row(

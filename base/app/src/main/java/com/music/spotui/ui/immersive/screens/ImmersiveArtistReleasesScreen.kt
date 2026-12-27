@@ -29,7 +29,7 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -68,7 +68,7 @@ import com.music.spotui.ui.viewmodel.ArtistViewModel
 @Composable
 fun ImmersiveArtistReleasesScreen(navController: NavController, artistName: String, artistId: String) {
     val artistViewModel: ArtistViewModel = viewModel()
-    val overview by artistViewModel.overview.collectAsState()
+    val overview by artistViewModel.overview.collectAsStateWithLifecycle()
 
     LaunchedEffect(artistName, artistId) { artistViewModel.loadArtistOverview(artistName, artistId) }
 

@@ -19,7 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -129,11 +129,11 @@ private fun openLink(ctx: android.content.Context, url: String) {
 fun ImmersiveExtensionEntryScreen(navController: NavController, id: String) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val registry by Extensions.registry.collectAsState()
-    val repos by ExtensionStore.repos.collectAsState()
-    val busy by ExtensionStore.busy.collectAsState()
-    val ratings by ExtensionStore.ratings.collectAsState()
-    val downloads by ExtensionStore.downloads.collectAsState()
+    val registry by Extensions.registry.collectAsStateWithLifecycle()
+    val repos by ExtensionStore.repos.collectAsStateWithLifecycle()
+    val busy by ExtensionStore.busy.collectAsStateWithLifecycle()
+    val ratings by ExtensionStore.ratings.collectAsStateWithLifecycle()
+    val downloads by ExtensionStore.downloads.collectAsStateWithLifecycle()
     LaunchedEffect(registry.repositories) { ExtensionStore.refresh(registry.repositories) }
     val found = Store.newest(ExtensionStore.read())[id]
 
@@ -213,13 +213,13 @@ fun ImmersiveExtensionEntryScreen(navController: NavController, id: String) {
 fun ImmersiveExtensionScreen(navController: NavController, id: String) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val registry by Extensions.registry.collectAsState()
-    val errors by Extensions.errors.collectAsState()
-    val statuses by Extensions.statuses.collectAsState()
-    val logTick by Extensions.logTick.collectAsState()
-    val repos by ExtensionStore.repos.collectAsState()
-    val busy by ExtensionStore.busy.collectAsState()
-    val checking by ExtensionUpdates.checking.collectAsState()
+    val registry by Extensions.registry.collectAsStateWithLifecycle()
+    val errors by Extensions.errors.collectAsStateWithLifecycle()
+    val statuses by Extensions.statuses.collectAsStateWithLifecycle()
+    val logTick by Extensions.logTick.collectAsStateWithLifecycle()
+    val repos by ExtensionStore.repos.collectAsStateWithLifecycle()
+    val busy by ExtensionStore.busy.collectAsStateWithLifecycle()
+    val checking by ExtensionUpdates.checking.collectAsStateWithLifecycle()
     LaunchedEffect(registry.repositories) { ExtensionStore.refresh(registry.repositories) }
     val e = registry.find(id)
     val pkg = remember(id, e?.sha256) { Extensions.pkg(id) }

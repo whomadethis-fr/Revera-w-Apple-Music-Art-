@@ -18,7 +18,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,7 +66,7 @@ fun ImmersiveFolderScreen(navController: NavController, uri: String, initialName
     var name by remember { mutableStateOf(initialName) }
     // The folder as Spotify gave it; [entries] is that with the changes Spotify has not caught up with.
     var server by remember { mutableStateOf<List<LibraryEntry>?>(null) }
-    val edits by LibraryEdits.version.collectAsState()
+    val edits by LibraryEdits.version.collectAsStateWithLifecycle()
     val entries = remember(server, edits) { server?.let { LibraryEdits.applyTo(uri, it) } }
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }

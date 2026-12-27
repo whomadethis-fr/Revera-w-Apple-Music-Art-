@@ -26,7 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,7 +80,7 @@ fun ImmersiveShowScreen(navController: NavController, showId: String, showName: 
     val context = LocalContext.current
     LaunchedEffect(showId) { vm.loadShow(showId) }
 
-    val pageState by vm.page.collectAsState()
+    val pageState by vm.page.collectAsStateWithLifecycle()
     val page = (pageState as? Response.Success)?.data
     val show = page?.show
     val audiobook = page?.audiobook == true

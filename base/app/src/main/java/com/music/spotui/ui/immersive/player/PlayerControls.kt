@@ -64,7 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -351,7 +351,7 @@ internal fun CurrentLyricLine(
         return
     }
     val frame = rememberFrameClock(playing && lyricsState is LyricsViewModel.State.Loaded, fps = 10)
-    val lyricsOffsetMs by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsState()
+    val lyricsOffsetMs by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsStateWithLifecycle()
     val currentPosition by androidx.compose.runtime.rememberUpdatedState(position)
     val loadedLyrics = (lyricsState as? LyricsViewModel.State.Loaded)?.lyrics
     val wordMode = remember(loadedLyrics) { loadedLyrics?.lines?.any { !it.words.isNullOrEmpty() } == true }
@@ -767,7 +767,7 @@ private fun PlaybackQualityBadge(
         )
         return
     }
-    val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
+    val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsStateWithLifecycle()
     val soloistActive = !soloistState.bypassed &&
         SongPlayer.isUsingSoloistNow() &&
         soloistState.running && soloistState.loggedIn &&

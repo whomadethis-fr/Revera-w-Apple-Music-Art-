@@ -56,7 +56,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
@@ -149,10 +149,10 @@ private val LibraryChipLabels = listOf(
 @Composable
 fun ImmersiveLibraryScreen(navController: NavController) {
     val vm: LibraryViewModel = viewModel()
-    val entries by vm.entries.collectAsState()
-    val account by vm.account.collectAsState()
-    val followedArtists by vm.followedArtists.collectAsState()
-    val showsLoad by vm.followedShows.collectAsState()
+    val entries by vm.entries.collectAsStateWithLifecycle()
+    val account by vm.account.collectAsStateWithLifecycle()
+    val followedArtists by vm.followedArtists.collectAsStateWithLifecycle()
+    val showsLoad by vm.followedShows.collectAsStateWithLifecycle()
     val followedShows = (showsLoad as? Response.Success)?.data.orEmpty()
     val context = LocalContext.current
     LaunchedEffect(com.music.spotui.di.YtmRuntime.chosen) { if (!com.music.spotui.di.YtmRuntime.chosen) ProfileCache.ensure(context) }
@@ -254,7 +254,7 @@ fun ImmersiveLibraryScreen(navController: NavController) {
     }
     val avatar = (account as? Response.Success)?.data
 
-    val refreshing by vm.refreshing.collectAsState()
+    val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     Box(Modifier.fillMaxSize().background(Immersive.PageFill)) {
       // Pull down to read the library again, as in the Classic look.
       androidx.compose.material3.pulltorefresh.PullToRefreshBox(

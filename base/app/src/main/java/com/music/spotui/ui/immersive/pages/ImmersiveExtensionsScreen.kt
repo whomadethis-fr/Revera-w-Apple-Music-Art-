@@ -25,7 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,12 +98,12 @@ import kotlinx.coroutines.launch
 fun ImmersiveExtensionsScreen(navController: NavController) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val registry by Extensions.registry.collectAsState()
-    val errors by Extensions.errors.collectAsState()
-    val statuses by Extensions.statuses.collectAsState()
-    val signIns by Extensions.signIns.collectAsState()
-    val repos by ExtensionStore.repos.collectAsState()
-    val busy by ExtensionStore.busy.collectAsState()
+    val registry by Extensions.registry.collectAsStateWithLifecycle()
+    val errors by Extensions.errors.collectAsStateWithLifecycle()
+    val statuses by Extensions.statuses.collectAsStateWithLifecycle()
+    val signIns by Extensions.signIns.collectAsStateWithLifecycle()
+    val repos by ExtensionStore.repos.collectAsStateWithLifecycle()
+    val busy by ExtensionStore.busy.collectAsStateWithLifecycle()
     val pickFile = rememberPackagePicker()
     val enable = rememberEnabler()
     var askUrl by remember { mutableStateOf(false) }
@@ -120,8 +120,8 @@ fun ImmersiveExtensionsScreen(navController: NavController) {
     // Updates in a repository, and GitHub updates waiting for the user's OK.
     val updates = Store.updates(catalogs, installedCodes, appVersion) + registry.extensions.filter { it.pendingUpdate != null }.map { it.id }
     var showAll by rememberSaveable { mutableStateOf(false) }
-    val ratings by ExtensionStore.ratings.collectAsState()
-    val blocks by com.music.spotui.extensions.ExtensionUpdates.blocks.collectAsState()
+    val ratings by ExtensionStore.ratings.collectAsStateWithLifecycle()
+    val blocks by com.music.spotui.extensions.ExtensionUpdates.blocks.collectAsStateWithLifecycle()
 
     // The store's lists as the tab shows them, and the categories that have something in them.
     val officialShown = remember(repos) { ExtensionStore.officialShown() }
@@ -409,7 +409,7 @@ private fun LazyListScope.areaSection(
 /** Who did what in an area lately, each with a one-tap turn off while the extension is on. */
 @Composable
 private fun AreaActivity(area: Area, enable: (String, Boolean) -> Unit) {
-    val activity by Extensions.activity.state.collectAsState()
+    val activity by Extensions.activity.state.collectAsStateWithLifecycle()
     val recent = remember(activity, area) { activity.filter { it.area == area }.takeLast(3).asReversed() }
     if (recent.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(start = Immersive.Gutter + 16.dp, end = Immersive.Gutter - 8.dp, top = 8.dp)) {

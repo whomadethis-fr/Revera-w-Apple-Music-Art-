@@ -37,7 +37,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -420,7 +420,7 @@ fun ImmersiveSongOptionsSheet(
         // ── Group 6: Lyrics actions (when lyrics panel is open) ──
         if (nowPlaying && lyricsOpen) {
             val lyricsVm: com.music.spotui.ui.viewmodel.LyricsViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
-            val lyricsState = lyricsVm.state.collectAsState().value
+            val lyricsState = lyricsVm.state.collectAsStateWithLifecycle().value
             val lyrics = lyricsState as? com.music.spotui.ui.viewmodel.LyricsViewModel.State.Loaded
             val target = com.music.spotui.data.preferences.getLyricTranslateLang(context)
                 .ifBlank { java.util.Locale.getDefault().language.ifBlank { "en" } }
@@ -463,9 +463,9 @@ fun ImmersiveSongOptionsSheet(
         // ── Group 7: Loop, Diagnostics & Account Controls ──
         ImmersivePopoverSeparator()
         if (nowPlaying) {
-            val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
+            val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsStateWithLifecycle()
             val soloistActive = SongPlayer.isUsingSoloistNow()
-            val lyricsOffsetMs by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsState()
+            val lyricsOffsetMs by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsStateWithLifecycle()
             LaunchedEffect(soloistActive) {
                 if (soloistActive) com.music.spotui.soloist.SoloistEngine.loadLyricsOffset(context)
             }

@@ -50,7 +50,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -361,7 +360,7 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
     val session by com.music.spotui.extensions.Extensions.sessionSource.collectAsStateWithLifecycle()
     val ext = remember(registry, session) { com.music.spotui.extensions.Extensions.sectionPlacement(app.myspoti.extensions.SettingSection.PLAYBACK) }
     val extHeader = ext?.let { stringResource(R.string.ext_section_settings, it.name) }
-    val premium by app.myspoti.spotify.AccountPlan.premium.collectAsState()
+    val premium by app.myspoti.spotify.AccountPlan.premium.collectAsStateWithLifecycle()
     val cellular = com.music.spotui.data.DataSaver.metered
     var profileTick by remember { mutableStateOf(0) }
     val outputTiers = remember(premium) {
@@ -374,7 +373,7 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
         }
     }
     var showSoloistSetup by remember { mutableStateOf(false) }
-    val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
+    val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsStateWithLifecycle()
     var nativeAudio by remember { mutableStateOf(com.music.spotui.di.NativeAudio.enabled) }
     val soloistSelected = com.music.spotui.soloist.SoloistEngine.FEATURE_ENABLED &&
         !com.music.spotui.di.YtmRuntime.chosen &&
@@ -595,7 +594,7 @@ internal fun LyricsPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
     var lyricsExtra by remember { mutableStateOf(com.music.spotui.data.preferences.isLyricsExtraSources(ctx)) }
     var showSourcesSheet by remember { mutableStateOf(false) }
     var showOffsetSheet by remember { mutableStateOf(false) }
-    val lyricsOffsetMs by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsState()
+    val lyricsOffsetMs by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(Unit) {
         com.music.spotui.soloist.SoloistEngine.loadLyricsOffset(ctx)
     }
@@ -739,7 +738,7 @@ private fun StreamingPage(cellular: Boolean, back: () -> Unit) {
     val ctx = LocalContext.current
     var current by remember(cellular) { mutableStateOf(getStreamingQuality(ctx, cellular)) }
     // Very high is the Web Player's Premium level: offered with a Premium account, kept while chosen.
-    val premium by app.myspoti.spotify.AccountPlan.premium.collectAsState()
+    val premium by app.myspoti.spotify.AccountPlan.premium.collectAsStateWithLifecycle()
     val choices = StreamingChoices.filter { it.first != StreamingQuality.VERY_HIGH || premium == true || current == StreamingQuality.VERY_HIGH }
     ImmersivePage(
         title = stringResource(if (cellular) R.string.quality_streaming_cell_title else R.string.quality_streaming_wifi_title),

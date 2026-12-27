@@ -31,7 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,10 +97,10 @@ import com.music.spotui.ui.viewmodel.HomeViewModel
 @Composable
 fun ImmersiveHomeScreen(navController: NavController) {
     val homeViewModel: HomeViewModel = viewModel()
-    val home by homeViewModel.home.collectAsState()
-    val refreshing by homeViewModel.refreshing.collectAsState()
-    val loadingMore by homeViewModel.loadingMore.collectAsState()
-    val moreError by homeViewModel.moreError.collectAsState()
+    val home by homeViewModel.home.collectAsStateWithLifecycle()
+    val refreshing by homeViewModel.refreshing.collectAsStateWithLifecycle()
+    val loadingMore by homeViewModel.loadingMore.collectAsStateWithLifecycle()
+    val moreError by homeViewModel.moreError.collectAsStateWithLifecycle()
     var menu by remember { mutableStateOf<HomeItem?>(null) }
     val onMenu = remember { { item: HomeItem -> menu = item } }
     menu?.let { item -> com.music.spotui.ui.components.HomeItemMenu(item, navController,

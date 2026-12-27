@@ -20,7 +20,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -51,7 +51,7 @@ import com.music.spotui.ui.viewmodel.CategoryViewModel
 fun ImmersiveCategoryScreen(navController: NavController, genre: String, title: String) {
     val viewModel: CategoryViewModel = viewModel()
     LaunchedEffect(genre) { viewModel.load(genre) }
-    val playlists by viewModel.playlists.collectAsState()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
     val collapse = gridCollapse(gridState)
 

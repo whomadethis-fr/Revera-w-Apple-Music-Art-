@@ -69,7 +69,7 @@ import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableLongState
 import androidx.compose.runtime.State
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -202,7 +202,7 @@ fun ImmersiveLyricsPanel(
     val heldKey = androidx.compose.runtime.remember { arrayOf(liveKey) }
     if (!hold) heldKey[0] = liveKey
     val trackKey = if (hold) heldKey[0] else liveKey
-    val lyricsOffsetMs by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsState()
+    val lyricsOffsetMs by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsStateWithLifecycle()
     var showLyricsOffsetSheet by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         com.music.spotui.soloist.SoloistEngine.loadLyricsOffset(context)
@@ -216,8 +216,8 @@ fun ImmersiveLyricsPanel(
         lyricsPosition = if (hold && blend != null) ({ blend.positionMs().coerceAtLeast(0L) }) else ({ com.music.spotui.soloist.SoloistEngine.adjustLyricsPosition(SongPlayer.getCurrentPosition()) })
         onDispose { lyricsPosition = { com.music.spotui.soloist.SoloistEngine.adjustLyricsPosition(SongPlayer.getCurrentPosition()) } }
     }
-    val selecting by vm.selecting.collectAsState()
-    val picked by vm.picked.collectAsState()
+    val selecting by vm.selecting.collectAsStateWithLifecycle()
+    val picked by vm.picked.collectAsStateWithLifecycle()
     val reduceMotion = rememberReduceMotion()
     // Back and closing the panel end the picking before anything else.
     androidx.activity.compose.BackHandler(enabled = selecting) { vm.stopSelecting() }
@@ -619,8 +619,8 @@ private fun LyricsList(
     karaokeMode: Boolean = false,
 ) {
     // Lines picked to share (see ImmersiveLyricsPanel): taps select, the follow waits.
-    val selecting by vm.selecting.collectAsState()
-    val picked by vm.picked.collectAsState()
+    val selecting by vm.selecting.collectAsStateWithLifecycle()
+    val picked by vm.picked.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
     val isSynced = remember(lyrics) { lyrics.synced && lyrics.lines.any { it.timeMs > 0L } }
     val rows = remember(lyrics, isSynced) { panelLines(lyrics, isSynced) }
@@ -633,7 +633,7 @@ private fun LyricsList(
     val wordSynced = remember(lyrics) { lyrics.lines.any { !it.words.isNullOrEmpty() } }
     val head = rememberLyricsPlayhead(trackKey, playing && isSynced, if (wordSynced) LYRICS_WORD_FPS else LYRICS_LINE_FPS)
     val clock = head.clock
-    val soloistLyricsOffset by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsState()
+    val soloistLyricsOffset by com.music.spotui.soloist.SoloistEngine.lyricsOffsetMs.collectAsStateWithLifecycle()
     LaunchedEffect(soloistLyricsOffset) {
         head.announceJump()
     }
