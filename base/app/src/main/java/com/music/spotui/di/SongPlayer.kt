@@ -5880,6 +5880,9 @@ object SongPlayer {
         }
             .sortedWith(compareByDescending<ConnectDevice> { it.isSelf }.thenBy { it.name })
         _activeDevice.value = list.firstOrNull { it.isActive && !it.isSelf }
+        val remoteNow = _activeDevice.value != null
+        MyspotiRuntime.spotify.player.remoteControl = remoteNow
+        PlaybackService.setPlaybackDevice(remoteNow, remoteVolume)
         // Kinds only (no names or ids): a report that says "no speaker" shows whether Spotify listed one.
         AppLog.d("connect: picker lists ${list.size} devices (${list.joinToString { it.type.lowercase() }})")
         return list
@@ -6045,6 +6048,7 @@ object SongPlayer {
         chosenRemote = if (resolvedDevice.isSelf) null else resolvedDevice.id
         _activeDevice.value = if (resolvedDevice.isSelf) null else resolvedDevice
         MyspotiRuntime.spotify.player.remoteControl = !resolvedDevice.isSelf
+        PlaybackService.setPlaybackDevice(!resolvedDevice.isSelf, remoteVolume)
         if (!resolvedDevice.isSelf) {
             NativeAudio.leaveForRemoteDevice(resolvedDevice.name)
             if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback ||
@@ -6067,7 +6071,7 @@ object SongPlayer {
             AccountSync.listen.leaving(resolvedDevice.name)
             LocalPlayer.stop()
             command(onFailure = { transferFailed(resolvedDevice) }) {
-                api.devices.transfer(resolvedDevice.id)
+                api.devices.transfer(resolvedDevice.id, play = wasPlaying)
                 api.player.play(context, trackUri = track.takeIf { it != context }, positionMs = at)
                 if (!wasPlaying) api.player.pause()
                 else com.music.spotui.connect.SonosLocal.afterTransfer(resolvedDevice.id, resolvedDevice.name, true)
@@ -6075,7 +6079,8 @@ object SongPlayer {
             return
         }
         val wanted = isPlaying()
-        val isSoloistTarget = com.music.spotui.soloist.SoloistEngine.isOwnDevice(resolvedDevice.id, resolvedDevice.name)
+        val isSoloistTarget = com.music.spotui.soloist.SoloistEngine.isOwnDevice(resolvedDevice.id, resolvedDevice.name) ||
+            (resolvedDevice.isSelf && com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify)
         command(onFailure = { transferFailed(resolvedDevice) }) {
             if (resolvedDevice.isSelf && !isSoloistTarget) {
                 if (com.music.spotui.soloist.SoloistAudio.isOutputPlaying) {
@@ -6084,10 +6089,10 @@ object SongPlayer {
                 api.devices.pullHere()
             } else if (resolvedDevice.isSelf && isSoloistTarget) {
                 if (!com.music.spotui.soloist.SoloistEngine.transferHere(play = wanted)) {
-                    api.devices.transfer(resolvedDevice.id, play = wanted)
+                    api.devices.pullHere()
                 }
             } else {
-                api.devices.transfer(resolvedDevice.id)
+                api.devices.transfer(resolvedDevice.id, play = wanted)
                 // A Sonos may take the song and stay paused: its own play is pressed then.
                 com.music.spotui.connect.SonosLocal.afterTransfer(resolvedDevice.id, resolvedDevice.name, wanted)
             }
@@ -6103,6 +6108,8 @@ object SongPlayer {
         if (device.isSelf || chosenRemote != device.id) return
         chosenRemote = null
         _activeDevice.value = null
+        MyspotiRuntime.spotify.player.remoteControl = false
+        PlaybackService.setPlaybackDevice(false, remoteVolume)
         main.post {
             android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.cast_failed, device.name), android.widget.Toast.LENGTH_LONG).show()
         }

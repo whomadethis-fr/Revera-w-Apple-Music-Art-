@@ -22,6 +22,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -253,12 +254,12 @@ fun DevicesSheet(onDismiss: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val connectRev = com.music.spotui.connect.ConnectDeviceCache.revision
     val liveDevices = if (app.myspoti.host.android.MyspotiRuntime.isStarted) {
-        app.myspoti.host.android.MyspotiRuntime.spotify.devices.devices.collectAsState().value
+        app.myspoti.host.android.MyspotiRuntime.spotify.devices.devices.collectAsStateWithLifecycle().value
     } else emptyList()
     var refreshedDevices by remember { mutableStateOf<List<SongPlayer.ConnectDevice>?>(null) }
     var quality by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<OutputRenameTarget?>(null) }
-    val spotifyReady by app.myspoti.host.android.MyspotiRuntime.spotify.ready.collectAsState()
+    val spotifyReady by app.myspoti.host.android.MyspotiRuntime.spotify.ready.collectAsStateWithLifecycle()
     LaunchedEffect(Unit, spotifyReady) { refreshedDevices = SongPlayer.devices() }
     val devices = remember(liveDevices, refreshedDevices, connectRev) {
         when {
@@ -331,7 +332,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
     }
 
     if (isImmersive()) {
-        val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsState()
+        val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsStateWithLifecycle()
         val soloistActive = !com.music.spotui.di.LocalPlayer.active.value &&
             remote == null &&
             !soloistState.bypassed &&
@@ -360,7 +361,13 @@ fun DevicesSheet(onDismiss: () -> Unit) {
             val ink = if (sheetLight) Color(0xFF111114) else Color.White
             val muted = ink.copy(alpha = 0.58f)
             val list = devices
-            val self = list.firstOrNull { it.isSelf }
+            val self = if (com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify) {
+                list.firstOrNull { it.isSelf && com.music.spotui.soloist.SoloistEngine.isOwnDevice(it.id, it.name) }
+                    ?: list.firstOrNull { it.isSelf }
+            } else {
+                list.firstOrNull { it.isSelf && !com.music.spotui.soloist.SoloistEngine.isOwnDevice(it.id, it.name) }
+                    ?: list.firstOrNull { it.isSelf }
+            }
 
             Column(
                 modifier = Modifier
