@@ -688,7 +688,11 @@ private fun SoloistSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .clickable {
+                val next = !checked
+                com.music.spotui.di.Haptics.toggle(next)
+                onCheckedChange(next)
+            }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -698,7 +702,10 @@ private fun SoloistSwitchRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = {
+                com.music.spotui.di.Haptics.toggle(it)
+                onCheckedChange(it)
+            },
             colors = SwitchDefaults.colors(checkedTrackColor = accent, checkedThumbColor = Color.White),
         )
     }

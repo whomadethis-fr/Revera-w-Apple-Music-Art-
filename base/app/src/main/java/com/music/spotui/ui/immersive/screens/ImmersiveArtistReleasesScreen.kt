@@ -206,6 +206,7 @@ private fun ReleaseGridCard(
             modifier = Modifier.fillMaxWidth().aspectRatio(1f),
             shape = Immersive.CoverMedium,
             placeholderIcon = Icons.Rounded.Album,
+            decodeSize = 180.dp,
         )
         Spacer(Modifier.height(8.dp))
         Text(

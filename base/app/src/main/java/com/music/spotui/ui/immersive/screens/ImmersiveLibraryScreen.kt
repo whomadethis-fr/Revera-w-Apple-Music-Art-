@@ -905,7 +905,7 @@ private fun LibraryGrid(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.immersiveClickable(onClick = { navController.navigate(artistRoute(artist.name, artist.id)) }),
                 ) {
-                    ImmersiveCover(artist.coverUri, Modifier.fillMaxWidth().aspectRatio(1f), CircleShape)
+                    ImmersiveCover(artist.coverUri, Modifier.fillMaxWidth().aspectRatio(1f), CircleShape, decodeSize = 180.dp)
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = artist.name,

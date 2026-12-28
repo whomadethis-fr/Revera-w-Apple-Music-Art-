@@ -300,6 +300,7 @@ internal fun ArtistTopReleaseCard(
             url = album.coverUri,
             modifier = Modifier.size(88.dp).immersiveThumbnailBorder(coverShape),
             shape = coverShape,
+            decodeSize = 88.dp,
         )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {

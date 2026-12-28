@@ -72,7 +72,7 @@ internal fun ImmersiveEpisodeRow(
                 .padding(horizontal = Immersive.Gutter, vertical = 12.dp),
         ) {
             Row {
-                ImmersiveCover(episode.coverUri, Modifier.size(64.dp), Immersive.CoverSmall)
+                ImmersiveCover(episode.coverUri, Modifier.size(64.dp), Immersive.CoverSmall, decodeSize = 64.dp)
                 Column(Modifier.weight(1f).padding(start = 14.dp)) {
                     Text(
                         text = episode.title,

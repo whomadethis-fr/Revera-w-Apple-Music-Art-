@@ -94,6 +94,7 @@ internal fun AvatarDisc(
                 shape = CircleShape,
                 contentDescription = contentDescription,
                 border = false,
+                decodeSize = size,
             )
         } else {
             Text(text = initial, style = Immersive.BodyStrong.copy(color = Immersive.Page, fontWeight = FontWeight.Bold))
