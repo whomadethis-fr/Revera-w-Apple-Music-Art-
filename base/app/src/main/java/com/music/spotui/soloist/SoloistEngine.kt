@@ -2610,9 +2610,30 @@ object SoloistEngine {
                 if (!_state.value.loggedIn) {
                     onSignedIn(ctx, signedInAccount(ctx) ?: "Spotify")
                 }
+                val nowWall = android.os.SystemClock.elapsedRealtime()
+                val expectedTarget = pendingSkipTargetUri
+                val staleTrackInState = uri != null &&
+                    !SoloistEventParser.shouldAcceptTrackChanged(uri, expectedTarget, pendingSkipUntilMs, nowWall)
+                if (staleTrackInState) {
+                    diag("ws_state_ignored_stale actual=$uri expected=$expectedTarget")
+                    _state.update {
+                        it.copy(
+                            loggedIn = true,
+                            active = active,
+                            bypassed = bypassedForAlternateSource,
+                            shuffle = parsed.shuffle ?: it.shuffle,
+                            repeat = parsed.repeat ?: it.repeat,
+                        )
+                    }
+                    notifyWsStateChanged()
+                    return
+                }
+                if (uri != null && uri == expectedTarget) {
+                    pendingSkipTargetUri = null
+                    pendingSkipUntilMs = 0L
+                }
                 val prevTrackUri = _state.value.trackUri
                 val trackSwitched = uri != null && uri != prevTrackUri
-                val nowWall = android.os.SystemClock.elapsedRealtime()
                 if (!uri.isNullOrBlank() && durMs != null && durMs > 0L) {
                     clockModel.syncKnownDuration(uri, durMs)
                 }

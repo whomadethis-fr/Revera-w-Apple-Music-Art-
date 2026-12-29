@@ -2906,6 +2906,8 @@ object SongPlayer {
      * emitted by Soloist. Returns `true` if a drifted track (such as Spotify artist/track autoplay)
      * was rejected and redirected to the true next song so callers abort applying the drifted track.
      */
+    @Volatile private var lastAutoRedirectAtMs: Long = 0L
+
     private fun handleSoloistAutomaticTransition(
         effectiveCtx: String,
         fromUri: String,
@@ -2915,6 +2917,9 @@ object SongPlayer {
         if (!fromUri.startsWith(SPOTIFY_TRACK_PREFIX) || !toUri.startsWith(SPOTIFY_TRACK_PREFIX) || fromUri == toUri) return false
         if (toUri == playedByHand || com.music.spotui.soloist.SoloistEngine.wasManuallyPlayedRecently(toUri)) return false
         if (pendingTrackId != null) return false
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - maxOf(userSelectedAtMs, skipSentAt) < 4_500L) return false
+        if (nowMs - lastAutoRedirectAtMs < 4_500L) return false
 
         // 1. Respect user-added "Play Next" / "Add to Queue" items when Soloist lands on them cleanly.
         val handQueuedHead = _queue.value.queued.firstOrNull()?.uri
@@ -2934,8 +2939,9 @@ object SongPlayer {
                 repeatMode = _repeatMode.value,
             )
             if (redirected) {
+                lastAutoRedirectAtMs = nowMs
                 lastDriftRejectedUri = toUri
-                lastDriftRejectedUntilMs = SystemClock.elapsedRealtime() + 2_500L
+                lastDriftRejectedUntilMs = nowMs + 2_500L
                 return true
             }
             return false
@@ -2947,8 +2953,9 @@ object SongPlayer {
                 is SoloistQueueController.AutoTransitionResult.Drifted -> {
                     val expectedNext = res.expectedNextUri
                     AppLog.d("[SOLOIST] queue auto-end drifted ($fromUri -> $toUri, expected $expectedNext); enforcing queue order")
+                    lastAutoRedirectAtMs = nowMs
                     lastDriftRejectedUri = toUri
-                    lastDriftRejectedUntilMs = SystemClock.elapsedRealtime() + 2_500L
+                    lastDriftRejectedUntilMs = nowMs + 2_500L
                     val afterSnap = soloistQueue.snapshot()
                     val nextSong = trackMetaCache[expectedNext] ?: preservedContextByUri[expectedNext] ?: _queue.value.let { q ->
                         (q.queued + q.nextUp).firstOrNull { it.uri == expectedNext }?.song
@@ -2986,8 +2993,9 @@ object SongPlayer {
                 }
                 if (expectedNext != null && toUri != expectedNext && toUri !in preserved) {
                     AppLog.d("[SOLOIST] native context auto-end drifted ($fromUri -> $toUri, expected $expectedNext); promoting queue")
+                    lastAutoRedirectAtMs = nowMs
                     lastDriftRejectedUri = toUri
-                    lastDriftRejectedUntilMs = SystemClock.elapsedRealtime() + 2_500L
+                    lastDriftRejectedUntilMs = nowMs + 2_500L
                     val snap = soloistQueue.selectOrSwitch(candidateCtx.ifBlank { null }, expectedNext, preserved, shuffle = false)
                     val nextSong = trackMetaCache[expectedNext] ?: preservedContextByUri[expectedNext]
                     previewQueueOrder(
@@ -4693,18 +4701,11 @@ object SongPlayer {
                 curQ.nextUp.isNotEmpty() -> Triple(curQ.nextUp.first().song, emptyList(), curQ.nextUp.drop(1))
                 else -> Triple(_nowPlaying.value.next, emptyList(), emptyList())
             }
-            val expectedNextUri = nextSong?.spotifyTrackId?.takeIf { it.isNotBlank() }?.let { SPOTIFY_TRACK_PREFIX + it }
-            if (com.music.spotui.soloist.SoloistEngine.next(expectedTargetUri = expectedNextUri)) {
+            if (com.music.spotui.soloist.SoloistEngine.next()) {
                 cancelBurst()
                 pendingSkip = 0
-                val expectedNextId = expectedNextUri?.let(::trackIdOf).orEmpty()
-                if (expectedNextUri != null && expectedNextId.isNotBlank()) {
-                    pendingItemUri = expectedNextUri
-                    markPending(expectedNextId)
-                } else {
-                    pendingTrackId = null
-                    pendingItemUri = null
-                }
+                pendingTrackId = null
+                pendingItemUri = null
                 skipSentAt = now
                 positionMs = 0L
                 positionAt = now
@@ -5061,19 +5062,11 @@ object SongPlayer {
                     soloistQueue.skipBackward()
                 }
             }
-            val expectedPrevUri = if (shouldGoBackTrack) {
-                _nowPlaying.value.prev?.spotifyTrackId?.takeIf { it.isNotBlank() }?.let { SPOTIFY_TRACK_PREFIX + it }
-            } else null
-            if (com.music.spotui.soloist.SoloistEngine.previous(forcePreviousTrack = shouldGoBackTrack, expectedTargetUri = expectedPrevUri)) {
+            if (com.music.spotui.soloist.SoloistEngine.previous(forcePreviousTrack = shouldGoBackTrack)) {
                 pendingSkip = 0
-                val expectedPrevId = expectedPrevUri?.let(::trackIdOf).orEmpty()
-                if (expectedPrevUri != null && expectedPrevId.isNotBlank()) {
-                    pendingItemUri = expectedPrevUri
-                    markPending(expectedPrevId)
-                } else {
-                    pendingTrackId = null
-                    pendingItemUri = null
-                }
+                pendingTrackId = null
+                pendingItemUri = null
+                skipSentAt = SystemClock.elapsedRealtime()
                 if (shouldGoBackTrack) {
                     _nowPlaying.value.prev?.let { p ->
                         val prevUri = p.spotifyTrackId.takeIf { it.isNotBlank() }?.let { SPOTIFY_TRACK_PREFIX + it }.orEmpty()
