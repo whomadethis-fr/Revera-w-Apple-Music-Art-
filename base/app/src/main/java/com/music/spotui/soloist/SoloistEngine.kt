@@ -2475,6 +2475,8 @@ object SoloistEngine {
                         nextUris = parsedNext ?: it.nextUris,
                         shuffle = parsed.shuffle ?: it.shuffle,
                         repeat = parsed.repeat ?: it.repeat,
+                        codec = if (changedTrack) null else it.codec,
+                        bitrateBps = if (changedTrack) null else it.bitrateBps,
                     )
                 }
                 if (posMs != null && !bypassedForAlternateSource) {
@@ -2524,6 +2526,8 @@ object SoloistEngine {
                         coverUrl = coverUrl ?: if (changedTrack) null else it.coverUrl,
                         durationMs = durMs ?: if (changedTrack) 0L else it.durationMs,
                         positionMs = posMs,
+                        codec = if (changedTrack) null else it.codec,
+                        bitrateBps = if (changedTrack) null else it.bitrateBps,
                     )
                 }
                 if (!bypassedForAlternateSource) {

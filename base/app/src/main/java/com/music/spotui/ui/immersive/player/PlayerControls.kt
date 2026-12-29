@@ -786,14 +786,19 @@ private fun PlaybackQualityBadge(
     }
     // Native/Web Spotify player never streams Lossless: only local/extension playback can show Lossless/Hi-Res.
     if (com.music.spotui.di.LocalPlayer.active.value) {
-        // A download's metadata should not be mistaken for a live lossless/high-quality stream badge.
-        if (localTrack?.uri?.scheme == "file" && sourceLabel.isNotBlank()) {
-            QualityBadgeRow(sourceLabel, iconPainter = null, animated = false, modifier = modifier)
-            return
-        }
+        val filePath = localTrack?.uri?.takeIf { it.scheme == "file" }?.path.orEmpty()
+        val offlineExt = localTrack?.id?.let { com.music.spotui.data.offline.OfflineStore.byLocalId(it)?.extensionQuality }.orEmpty()
+        val fileLossless = filePath.endsWith(".flac", ignoreCase = true) ||
+            filePath.endsWith(".alac", ignoreCase = true) ||
+            filePath.endsWith(".wav", ignoreCase = true) ||
+            filePath.endsWith(".aiff", ignoreCase = true) ||
+            offlineExt.contains("flac", true) ||
+            offlineExt.contains("alac", true) ||
+            offlineExt.contains("lossless", true)
         val codec = stream?.codec.orEmpty()
         val mime = stream?.mimeType.orEmpty()
-        val isLossless = stream?.manifest != null ||
+        val isLossless = fileLossless ||
+            stream?.manifest != null ||
             codec.contains("flac", true) ||
             codec.contains("alac", true) ||
             codec.contains("wav", true) ||
@@ -801,11 +806,13 @@ private fun PlaybackQualityBadge(
             mime.contains("alac", true) ||
             sourceLabel.contains("flac", true) ||
             sourceLabel.contains("alac", true) ||
+            sourceLabel.contains("wav", true) ||
             sourceLabel.contains("lossless", true)
         if (isLossless) {
             val isHiRes = (stream?.bitDepth ?: 0) > 16 ||
                 (stream?.sampleRate ?: 0) > 48_000 ||
                 sourceLabel.contains("24-bit", true) ||
+                offlineExt.contains("24-bit", true) ||
                 sourceLabel.contains("96 kHz", true) ||
                 sourceLabel.contains("192 kHz", true) ||
                 sourceLabel.contains("88.2 kHz", true)
@@ -815,6 +822,10 @@ private fun PlaybackQualityBadge(
                 animated = true,
                 modifier = modifier,
             )
+            return
+        }
+        if (localTrack?.uri?.scheme == "file" && sourceLabel.isNotBlank()) {
+            QualityBadgeRow(sourceLabel, iconPainter = null, animated = false, modifier = modifier)
             return
         }
     }
