@@ -2610,6 +2610,23 @@ object SongPlayer {
         }
     }
 
+    private var soloistQueuePushJob: kotlinx.coroutines.Job? = null
+
+    private fun pushSoloistUpcomingVerified(
+        contextNextUris: List<String>,
+        disableSpotifyShuffle: Boolean = false,
+    ) {
+        if (_activeDevice.value != null) return
+        if (!com.music.spotui.soloist.SoloistEngine.isHandlingPlayback && !com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred) return
+        soloistQueuePushJob?.cancel()
+        soloistQueuePushJob = scope.launch(Dispatchers.IO) {
+            if (disableSpotifyShuffle) {
+                com.music.spotui.soloist.SoloistEngine.setShuffleSuspending(false)
+            }
+            com.music.spotui.soloist.SoloistEngine.setUpcomingQueueVerified(contextNextUris)
+        }
+    }
+
     private fun syncSoloistOwnedQueue(
         currentUri: String,
         currentSong: SongsModel?,
@@ -2629,7 +2646,7 @@ object SongPlayer {
                         lastSoloistExtendedTailUri = tailUri
                         AppShuffle.markWindowPushed(tailUri)
                         AppLog.d("[SOLOIST] window_extend shuffled current=$currentUri nextWindow=${slice.size} totalRemaining=$totalRemaining")
-                        scope.launch(Dispatchers.IO) { com.music.spotui.soloist.SoloistEngine.setUpcomingQueueVerified(slice) }
+                        pushSoloistUpcomingVerified(slice)
                     }
                 }
             }
@@ -2648,7 +2665,7 @@ object SongPlayer {
                 soloistQueue.markWindowPushed(contextNextUris.lastOrNull())
                 if (contextNextUris.isNotEmpty() || updated.userQueuedUris.isNotEmpty()) {
                     AppLog.d("[SOLOIST] window_extend managed current=$currentUri upcoming=${contextNextUris.size}")
-                    scope.launch(Dispatchers.IO) { com.music.spotui.soloist.SoloistEngine.setUpcomingQueueVerified(contextNextUris) }
+                    pushSoloistUpcomingVerified(contextNextUris)
                 }
             }
             return
@@ -2799,7 +2816,7 @@ object SongPlayer {
                     previewQueueOrder(
                         nextSong ?: _queue.value.current,
                         buildQueueItemsFromUris(afterSnap.userQueuedUris, provider = "queue"),
-                        buildQueueItemsFromUris(afterSnap.upcomingUris, provider = "context"),
+                        buildQueueItemsFromUris(soloistQueue.contextUpcoming(), provider = "context"),
                     )
                     playSong(
                         song = nextSong?.url ?: expectedNext,
@@ -2836,7 +2853,7 @@ object SongPlayer {
                     previewQueueOrder(
                         nextSong ?: _queue.value.current,
                         buildQueueItemsFromUris(snap.userQueuedUris, provider = "queue"),
-                        buildQueueItemsFromUris(snap.upcomingUris, provider = "context"),
+                        buildQueueItemsFromUris(soloistQueue.contextUpcoming(), provider = "context"),
                     )
                     playSong(
                         song = nextSong?.url ?: expectedNext,
@@ -5193,9 +5210,7 @@ object SongPlayer {
             clearShuffleQueueHold()
         }
         if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
-            scope.launch(Dispatchers.IO) {
-                com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(upcomingUris)
-            }
+            pushSoloistUpcomingVerified(upcomingUris, disableSpotifyShuffle = true)
         }
         Log.d(TAG, "restored upcoming plain order seamlessly for $ctx (${upcomingUris.size} tracks)")
         return true
@@ -5269,8 +5284,8 @@ object SongPlayer {
                         AppShuffle.restoreOriginalOrderAsync(curCtx, curUri)
                     }
                 }
-                val contextNextUris = soloistQueue.contextUpcoming()
                 if (snap.orderedUris.isNotEmpty()) {
+                    val contextNextUris = soloistQueue.contextUpcoming()
                     val liveQ = _queue.value
                     previewQueueOrder(
                         liveQ.current,
@@ -5278,13 +5293,12 @@ object SongPlayer {
                         buildQueueItemsFromUris(contextNextUris, provider = "context"),
                         holdMs = 30_000L,
                     )
-                }
-                val handled = com.music.spotui.soloist.SoloistEngine.setShuffle(on)
-                if (contextNextUris.isNotEmpty()) {
                     soloistQueue.markWindowPushed(contextNextUris.lastOrNull())
-                    scope.launch(Dispatchers.IO) { com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(contextNextUris) }
+                    // Local deck owns order: keep Spotify-side shuffle OFF and push verified order sequentially.
+                    pushSoloistUpcomingVerified(contextNextUris, disableSpotifyShuffle = true)
+                    return
                 }
-                if (handled) return
+                if (com.music.spotui.soloist.SoloistEngine.setShuffle(on)) return
             } else {
                 if (com.music.spotui.soloist.SoloistEngine.setShuffle(on)) return
             }
@@ -6576,9 +6590,46 @@ object SongPlayer {
                 }
             }
             if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred) {
-                com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(contextNextUris)
+                pushSoloistUpcomingVerified(contextNextUris)
             }
         }
+    }
+
+    private fun enqueueSoloistTracks(songs: List<SongsModel>, playNext: Boolean) {
+        val entries = ArrayList<Pair<SongsModel, String>>(songs.size)
+        for (song in songs) {
+            val uri = when {
+                song.url.startsWith("episode:") || song.url.startsWith("chapter:") -> "spotify:${song.url}"
+                song.spotifyTrackId.isNotBlank() -> SPOTIFY_TRACK_PREFIX + song.spotifyTrackId
+                else -> continue
+            }
+            trackMetaCache.putIfAbsent(uri, song)
+            entries += song to uri
+        }
+        if (entries.isEmpty()) return
+        promoteSoloistQueueFromNativeIfNeeded()
+        val now = SystemClock.elapsedRealtime()
+        val newItems = entries.mapIndexed { idx, (song, uri) ->
+            QueueItem(song, uri, "q-$now-$idx-${song.spotifyTrackId.ifBlank { uri.substringAfterLast(':') }}", "queue")
+        }
+        val liveQ = _queue.value
+        val newQueued = if (playNext) newItems + liveQ.queued else liveQ.queued + newItems
+        soloistQueue.addAllToQueue(entries.map { it.second }, playNext = playNext)
+        val contextNextUris = if (AppShuffle.isActive) {
+            liveQ.nextUp.map { it.uri }
+        } else {
+            soloistQueue.contextUpcoming().ifEmpty { liveQ.nextUp.map { it.uri } }
+        }
+        val contextNextItems = if (AppShuffle.isActive) {
+            liveQ.nextUp
+        } else {
+            buildQueueItemsFromUris(contextNextUris, provider = "context").ifEmpty { liveQ.nextUp }
+        }
+        soloistQueue.markWindowPushed(contextNextUris.lastOrNull())
+        previewQueueOrder(liveQ.current, newQueued, contextNextItems, holdMs = 30_000L)
+        refreshVideoPrefetchFromQueue()
+        AppLog.d("[SOLOIST] user_queue add_all count=${entries.size} playNext=$playNext queued=${newQueued.size} ctxNext=${contextNextUris.size}")
+        pushSoloistUpcomingVerified(contextNextUris)
     }
 
     /**
@@ -6616,6 +6667,7 @@ object SongPlayer {
             else emptyMap()
             val toLocal = ArrayList<com.music.spotui.data.local.LocalTrack>()
             val toSpotify = ArrayList<String>()
+            val toSoloistSongs = ArrayList<SongsModel>()
             for (s in rows) {
                 val uri = when {
                     s.isDeviceFile -> { if (local) files[s.url]?.let { toLocal += it }; continue }
@@ -6624,19 +6676,23 @@ object SongPlayer {
                     else -> continue
                 }
                 val own = if (local && !s.url.startsWith("episode:") && !s.url.startsWith("chapter:")) com.music.spotui.extensions.ExtensionAudio.queueTrack(s) else null
-                if (own != null) toLocal += own else toSpotify += uri
+                if (own != null) toLocal += own else { toSpotify += uri; toSoloistSongs += s }
             }
             if (toLocal.isNotEmpty()) withContext(Dispatchers.Main) { LocalPlayer.enqueueAll(toLocal, next) }
             if (toSpotify.isNotEmpty()) {
-                val batches = toSpotify.chunked(QUEUE_BATCH)
-                queueCommand {
-                    if (!next) batches.forEach { api.player.addToQueue(it) }
-                    // Each batch goes in front of the one sent before it, so the last is sent first;
-                    // Spotify's queue is shown again between two (playNext reads its first row).
-                    else batches.asReversed().forEachIndexed { i, batch ->
-                        val before = api.player.queue.value
-                        api.player.playNext(batch)
-                        if (i < batches.lastIndex) awaitQueue { it !== before }
+                if (!local && isSoloistActiveSession()) {
+                    withContext(Dispatchers.Main) { enqueueSoloistTracks(toSoloistSongs, playNext = next) }
+                } else {
+                    val batches = toSpotify.chunked(QUEUE_BATCH)
+                    queueCommand {
+                        if (!next) batches.forEach { api.player.addToQueue(it) }
+                        // Each batch goes in front of the one sent before it, so the last is sent first;
+                        // Spotify's queue is shown again between two (playNext reads its first row).
+                        else batches.asReversed().forEachIndexed { i, batch ->
+                            val before = api.player.queue.value
+                            api.player.playNext(batch)
+                            if (i < batches.lastIndex) awaitQueue { it !== before }
+                        }
                     }
                 }
             }
@@ -6762,19 +6818,17 @@ object SongPlayer {
         val liveQ = _queue.value
         _queue.value = liveQ.copy(queued = emptyList())
         if (isSoloistActiveSession()) {
-            if (!soloistQueue.hasSession()) {
-                command { api.player.clearQueue() }
-                return
-            }
             soloistQueue.clearUserQueued()
-            val ctxUpcoming = soloistQueue.contextUpcoming(60)
-            soloistQueue.markWindowPushed(ctxUpcoming.lastOrNull())
-            refreshVideoPrefetchFromQueue()
-            if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred) {
-                scope.launch(Dispatchers.IO) {
-                    com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(ctxUpcoming)
-                }
+            val ctxUpcoming = if (AppShuffle.isActive) {
+                liveQ.nextUp.map { it.uri }
+            } else {
+                soloistQueue.contextUpcoming(SoloistQueueController.WINDOW_DEFAULT_SIZE)
+                    .ifEmpty { liveQ.nextUp.map { it.uri } }
             }
+            soloistQueue.markWindowPushed(ctxUpcoming.lastOrNull())
+            previewQueueOrder(liveQ.current, emptyList(), liveQ.nextUp, holdMs = 30_000L)
+            refreshVideoPrefetchFromQueue()
+            pushSoloistUpcomingVerified(ctxUpcoming)
             return
         }
         command { api.player.clearQueue() }
@@ -6892,9 +6946,7 @@ object SongPlayer {
                     previewQueueOrder(curQ.current, mutable, curQ.nextUp, holdMs = 30_000L)
                     refreshVideoPrefetchFromQueue()
                     if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred) {
-                        scope.launch(Dispatchers.IO) {
-                            com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(curQ.nextUp.map { it.uri })
-                        }
+                        pushSoloistUpcomingVerified(curQ.nextUp.map { it.uri })
                     }
                     return
                 }
@@ -6918,7 +6970,7 @@ object SongPlayer {
                     soloistQueue.markWindowPushed(updatedWindow.lastOrNull())
                     refreshVideoPrefetchFromQueue()
                     if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred) {
-                        scope.launch(Dispatchers.IO) { com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(updatedWindow) }
+                        pushSoloistUpcomingVerified(updatedWindow)
                     }
                     return
                 }
@@ -6960,7 +7012,7 @@ object SongPlayer {
             val insertAt = if (tIdx == null) 0 else (if (after) tIdx + 1 else tIdx).coerceIn(0, mutableQueued.size)
             mutableQueued.add(insertAt, movedItem)
             soloistQueue.removeUpcoming(item.uri)
-            soloistQueue.addToQueue(item.uri, playNext = insertAt == 0)
+            soloistQueue.insertUserQueued(item.uri, insertAt)
             val newNext = if (AppShuffle.isActive) {
                 AppShuffle.removeUpcoming(item.uri)?.let { buildQueueItemsFromUris(it, provider = "context") }
                     ?: curQ.nextUp.filterNot { it.uid == item.uid && it.uri == item.uri }
@@ -6970,9 +7022,7 @@ object SongPlayer {
             previewQueueOrder(curQ.current, mutableQueued, newNext, holdMs = 30_000L)
             refreshVideoPrefetchFromQueue()
             if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred) {
-                scope.launch(Dispatchers.IO) {
-                    com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(newNext.map { it.uri })
-                }
+                pushSoloistUpcomingVerified(newNext.map { it.uri })
             }
             return
         }
@@ -7017,9 +7067,7 @@ object SongPlayer {
             previewQueueOrder(updatedQ.current, updatedQ.queued, buildQueueItemsFromUris(upcomingUris, provider = "context"), holdMs = 30_000L)
             refreshVideoPrefetchFromQueue()
             if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred) {
-                scope.launch(Dispatchers.IO) {
-                    com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(upcomingUris)
-                }
+                pushSoloistUpcomingVerified(upcomingUris)
             }
             return
         }

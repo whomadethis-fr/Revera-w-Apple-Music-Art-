@@ -645,8 +645,8 @@ object AppShuffle {
                         SongPlayer.syncSoloistPlainOrder(was, np.uri, plainUris, curQueue.queued.map { it.uri })
                     }
                     MyspotiRuntime.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                        com.music.spotui.soloist.SoloistEngine.setShuffle(false)
-                        com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(uris)
+                        com.music.spotui.soloist.SoloistEngine.setShuffleSuspending(false)
+                        com.music.spotui.soloist.SoloistEngine.setUpcomingQueueVerified(uris)
                     }
                 }
             } else {
@@ -755,8 +755,16 @@ object AppShuffle {
                 val upcomingUris = upcoming.map { it.uri }
                 markWindowPushed(upcomingUris.lastOrNull())
                 MyspotiRuntime.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                    com.music.spotui.soloist.SoloistEngine.setShuffle(false)
-                    com.music.spotui.soloist.SoloistEngine.setUpcomingQueueVerified(upcomingUris)
+                    com.music.spotui.soloist.SoloistEngine.setShuffleSuspending(false)
+                    val pushed = com.music.spotui.soloist.SoloistEngine.setUpcomingQueueVerified(upcomingUris)
+                    if (pushed) {
+                        synchronized(this@AppShuffle) {
+                            if (g == gen.get()) {
+                                orderLoadedInEngine = true
+                                pendingShuffleOn = false
+                            }
+                        }
+                    }
                 }
             }
             AppLog.d("[SOLOIST] queue_build shuffle armed ctx=$effectiveCtx total=${dealt.size} next=${dealt.getOrNull(nextAt + 1)}")
@@ -1032,10 +1040,11 @@ object AppShuffle {
             val expectedNextUri = order.getOrNull(expectedNextIdx)
 
             when {
-                !pendingShuffleOn && expectedNextUri != null && toUri == expectedNextUri -> {
+                expectedNextUri != null && toUri == expectedNextUri -> {
                     at = expectedNextIdx
                     if (history.lastOrNull() != toUri) history.add(toUri)
                     orderLoadedInEngine = true
+                    pendingShuffleOn = false
                     TransitionDecision.ALIGNED
                 }
                 expectedNextUri != null || repeatMode == LocalRepeat.ALL -> {

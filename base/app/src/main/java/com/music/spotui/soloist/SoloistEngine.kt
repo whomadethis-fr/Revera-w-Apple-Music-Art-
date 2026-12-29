@@ -1948,19 +1948,38 @@ object SoloistEngine {
         val soloistId = _state.value.deviceId?.takeIf { it.isNotBlank() }
         if (soloistId != null && MyspotiRuntime.isStarted) {
             scope.launch {
-                val fromId = resolveFromDeviceId(soloistId)
-                val url = "https://spclient.wg.spotify.com/connect-state/v1/player/command/from/$fromId/to/$soloistId"
-                val body = JSONObject().put(
-                    "command",
-                    JSONObject()
-                        .put("endpoint", "set_shuffling_context")
-                        .put("value", enabled)
-                        .put("logging_params", loggingParams()),
-                ).toString()
-                runCatching { MyspotiRuntime.spotify.http.send("POST", url, body) }
+                sendConnectShuffle(soloistId, enabled)
             }
         }
         return sent || soloistId != null
+    }
+
+    /**
+     * Sets shuffle on Soloist and awaits the Connect `set_shuffling_context` HTTP request so a
+     * subsequent `setUpcomingQueueVerified` never races Spotify resetting the queue.
+     */
+    suspend fun setShuffleSuspending(enabled: Boolean): Boolean {
+        val sent = sendCommand("set_shuffle", "enabled" to enabled)
+        _state.update { it.copy(shuffle = enabled) }
+        val soloistId = _state.value.deviceId?.takeIf { it.isNotBlank() }
+            ?: ensureConnectDeviceId(forceRefresh = false)
+        if (soloistId != null && MyspotiRuntime.isStarted) {
+            sendConnectShuffle(soloistId, enabled)
+        }
+        return sent || soloistId != null
+    }
+
+    private suspend fun sendConnectShuffle(soloistId: String, enabled: Boolean) {
+        val fromId = resolveFromDeviceId(soloistId)
+        val url = "https://spclient.wg.spotify.com/connect-state/v1/player/command/from/$fromId/to/$soloistId"
+        val body = JSONObject().put(
+            "command",
+            JSONObject()
+                .put("endpoint", "set_shuffling_context")
+                .put("value", enabled)
+                .put("logging_params", loggingParams()),
+        ).toString()
+        runCatching { MyspotiRuntime.spotify.http.send("POST", url, body) }
     }
     fun setRepeat(mode: String): Boolean {
         val sent = when (mode) {

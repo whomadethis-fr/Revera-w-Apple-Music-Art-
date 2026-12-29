@@ -292,6 +292,27 @@ class SoloistQueueController(
     }
 
     @Synchronized
+    fun addAllToQueue(uris: List<String>, playNext: Boolean = false): Snapshot {
+        val cleaned = uris.mapNotNull(::canonicalTrackUri)
+        if (cleaned.isEmpty()) return snapshotLocked()
+        if (playNext) {
+            userQueued.addAll(0, cleaned)
+        } else {
+            userQueued.addAll(cleaned)
+        }
+        pushedWindowTailUri = null
+        return snapshotLocked()
+    }
+
+    @Synchronized
+    fun insertUserQueued(uri: String, index: Int): Snapshot {
+        val clean = canonicalTrackUri(uri) ?: return snapshotLocked()
+        userQueued.add(index.coerceIn(0, userQueued.size), clean)
+        pushedWindowTailUri = null
+        return snapshotLocked()
+    }
+
+    @Synchronized
     fun clear() {
         contextUri = null
         contextAliases.clear()
@@ -598,16 +619,16 @@ class SoloistQueueController(
         return AutoTransitionResult.Unmanaged
     }
 
-    /** True when the remaining items up to [pushedWindowTailUri] fall below [threshold] and more context tracks exist. */
+    /** True when the remaining context items up to [pushedWindowTailUri] fall below [threshold] and more context tracks exist. */
     @Synchronized
     fun needsWindowExtension(threshold: Int = WINDOW_EXTEND_THRESHOLD): Boolean {
-        val totalRemaining = userQueued.size + (orderedUris.size - 1 - currentIndex).coerceAtLeast(0)
-        if (totalRemaining <= 0) return false
+        val contextRemaining = (orderedUris.size - 1 - currentIndex).coerceAtLeast(0)
+        if (contextRemaining <= 0) return false
         val tailUri = pushedWindowTailUri ?: return true
-        val windowUpcoming = upcomingLocked(limit = WINDOW_DEFAULT_SIZE)
-        val idxTail = windowUpcoming.indexOf(tailUri)
+        val windowContext = contextUpcoming(limit = WINDOW_DEFAULT_SIZE)
+        val idxTail = windowContext.indexOf(tailUri)
         val remainingInWindow = if (idxTail >= 0) idxTail + 1 else 0
-        return remainingInWindow <= threshold && totalRemaining > remainingInWindow
+        return remainingInWindow <= threshold && contextRemaining > remainingInWindow
     }
 
     /** Returns up to [maxCount] next track IDs (keyed by ID) that need preloading now. */

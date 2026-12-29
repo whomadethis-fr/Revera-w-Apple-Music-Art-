@@ -326,4 +326,52 @@ class SoloistQueueControllerTest {
         val r2 = controller.onAutomaticTransition("spotify:track:userNext1", "spotify:track:drifted2", SoloistQueueController.REPEAT_OFF)
         assertEquals(SoloistQueueController.AutoTransitionResult.Drifted(list[4]), r2)
     }
+
+    @Test
+    fun windowExtensionIgnoresUserQueuedAndContextUpcomingExcludesQueued() {
+        val list = tracks(200, prefix = "u")
+        val controller = SoloistQueueController(::deterministicShuffle)
+        controller.start("spotify:playlist:big", list[0], list, shuffle = false)
+        controller.currentWindow(maxWindow = 80) // tail is list[79]
+
+        val q1 = "spotify:track:q1"
+        val q2 = "spotify:track:q2"
+        controller.addAllToQueue(listOf(q1, q2), playNext = true)
+        controller.markWindowPushed(list[79])
+
+        // Context tail is still 79 tracks ahead (> threshold 25), so extension must NOT fire.
+        assertFalse(controller.needsWindowExtension(threshold = 25))
+
+        // contextUpcoming must never duplicate user-queued entries.
+        val ctxUp = controller.contextUpcoming()
+        assertFalse(q1 in ctxUp)
+        assertFalse(q2 in ctxUp)
+        assertEquals(list[1], ctxUp.first())
+    }
+
+    @Test
+    fun addAllToQueueAndInsertUserQueuedPreserveExactSlots() {
+        val list = tracks(5, prefix = "slot")
+        val controller = SoloistQueueController(::deterministicShuffle)
+        controller.start("spotify:playlist:slots", list[0], list, shuffle = false)
+
+        controller.addAllToQueue(listOf("spotify:track:a", "spotify:track:b"), playNext = false)
+        controller.addAllToQueue(listOf("spotify:track:first1", "spotify:track:first2"), playNext = true)
+        assertEquals(
+            listOf("spotify:track:first1", "spotify:track:first2", "spotify:track:a", "spotify:track:b"),
+            controller.snapshot().userQueuedUris,
+        )
+
+        controller.insertUserQueued("spotify:track:mid", index = 2)
+        assertEquals(
+            listOf("spotify:track:first1", "spotify:track:first2", "spotify:track:mid", "spotify:track:a", "spotify:track:b"),
+            controller.snapshot().userQueuedUris,
+        )
+
+        controller.insertUserQueued("spotify:track:front", index = 0)
+        assertEquals("spotify:track:front", controller.snapshot().userQueuedUris.first())
+
+        controller.insertUserQueued("spotify:track:end", index = 99)
+        assertEquals("spotify:track:end", controller.snapshot().userQueuedUris.last())
+    }
 }
