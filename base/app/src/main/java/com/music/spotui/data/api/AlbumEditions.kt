@@ -32,13 +32,14 @@ object AlbumEditions {
     }
 
     private val PAREN_EDITION_REGEX = Regex(
-        """\s*[\(\[]([^)\]]*(deluxe|edition|explicit|clean|extended|expanded|anniversary|remaster|complete|special|bonus|super|tour|collector|digital|standard|legacy|reissue|version|mono|stereo|atmos|spatial|instrumental|commentary|live)[^)\]]*)[\)\]]""",
+        """\s*[\(\[]([^)\]]*(deluxe|edition|explicit|clean|edited|extended|expanded|anniversary|remaster|complete|special|bonus|super|tour|collector|digital|standard|legacy|reissue|version|mono|stereo|atmos|spatial|instrumental|commentary|live|platinum|diamond|director|uncut|acoustic|sped\s*up|slowed|target|apple\s*music)[^)\]]*)[\)\]]""",
         RegexOption.IGNORE_CASE,
     )
     private val DASH_EDITION_REGEX = Regex(
-        """\s*[-–—:]\s*(.*?(deluxe|edition|explicit|clean|extended|expanded|anniversary|remaster|complete|special|bonus|super|tour|collector|standard|version|instrumental|live).*)$""",
+        """\s*[-–—:]\s*(.*?(deluxe|edition|explicit|clean|edited|extended|expanded|anniversary|remaster|complete|special|bonus|super|tour|collector|standard|version|instrumental|live|platinum|diamond|director|uncut|acoustic).*)$""",
         RegexOption.IGNORE_CASE,
     )
+    private val DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
 
     suspend fun findFor(
         albumUri: String,
@@ -64,14 +65,28 @@ object AlbumEditions {
                 runCatching { MyspotiRuntime.api.search.albums(query, limit = 24).items }
                     .getOrDefault(emptyList())
             }
+            val deluxeDeferred = async {
+                runCatching { MyspotiRuntime.api.search.albums("$targetBase deluxe $primaryArtist".trim(), limit = 12).items }
+                    .getOrDefault(emptyList())
+            }
+            val twinQueryDeferred = async {
+                val twinTerm = when (currentExplicit) {
+                    true -> "clean"
+                    false -> "explicit"
+                    null -> ""
+                }
+                if (twinTerm.isEmpty()) emptyList()
+                else runCatching { MyspotiRuntime.api.search.albums("$targetBase $twinTerm $primaryArtist".trim(), limit = 10).items }
+                    .getOrDefault(emptyList())
+            }
             val discoDeferred = async {
                 val aUri = artistUri?.trim().orEmpty()
                 if (aUri.startsWith("spotify:artist:")) {
-                    runCatching { MyspotiRuntime.api.catalog.discography(aUri, limit = 50).items }
+                    runCatching { MyspotiRuntime.api.catalog.discography(aUri, limit = 100).items }
                         .getOrDefault(emptyList())
                 } else emptyList()
             }
-            val candidates = searchDeferred.await() + discoDeferred.await()
+            val candidates = searchDeferred.await() + deluxeDeferred.await() + twinQueryDeferred.await() + discoDeferred.await()
 
             val seenUris = HashSet<String>().apply { add(albumUri.trim()) }
             val matched = ArrayList<Album>()
@@ -86,26 +101,17 @@ object AlbumEditions {
             }
 
             val currentBadge = editionBadge(cleanName)
-            // Any candidate with the exact same name+badge as current (or another candidate) may be a Clean/Explicit twin.
-            val nameBadgeCounts = HashMap<String, Int>()
-            for (c in matched) {
-                val k = "${normalize(c.name)}|${normalize(editionBadge(c.name))}"
-                nameBadgeCounts[k] = (nameBadgeCounts[k] ?: 0) + 1
-            }
-            val currentKey = "${normalize(cleanName)}|${normalize(currentBadge)}"
             val twinExplicitByUri = HashMap<String, Boolean?>()
             val twinCandidates = matched.filter { c ->
                 val b = editionBadge(c.name)
-                val k = "${normalize(c.name)}|${normalize(b)}"
-                (!b.contains("Clean") && !b.contains("Explicit")) &&
-                    (k == currentKey || (nameBadgeCounts[k] ?: 0) > 1)
-            }.take(6)
+                !b.contains("Clean") && !b.contains("Explicit")
+            }.take(12)
 
             if (twinCandidates.isNotEmpty()) {
                 val checks = twinCandidates.map { c ->
                     c.uri to async {
                         runCatching {
-                            MyspotiRuntime.api.catalog.albumTracks(c.uri, offset = 0, limit = 20).items.any { it.explicit }
+                            MyspotiRuntime.api.catalog.albumTracks(c.uri, offset = 0, limit = 10).items.any { it.explicit }
                         }.getOrNull()
                     }
                 }
@@ -148,8 +154,8 @@ object AlbumEditions {
             }
 
             editions
-                .sortedWith(compareBy<AlbumEdition> { badgePriority(it.badge) }.thenByDescending { it.year })
-                .take(10)
+                .sortedWith(compareBy<AlbumEdition> { badgePriority(it.badge, currentExplicit) }.thenByDescending { it.year })
+                .take(12)
         }
 
         synchronized(cache) { cache[cacheKey] = found }
@@ -183,24 +189,27 @@ object AlbumEditions {
             low.contains("remaster") -> tags += "Remastered"
             low.contains("special edition") || low.contains("collector") -> tags += "Special"
             low.contains("instrumental") -> tags += "Instrumental"
+            low.contains("acoustic") -> tags += "Acoustic"
             low.contains("live") -> tags += "Live"
             low.contains("bonus") -> tags += "Bonus Tracks"
         }
         when {
-            Regex("\\bclean\\b").containsMatchIn(low) || low.contains("edited") -> tags += "Clean"
+            Regex("\\bclean\\b").containsMatchIn(low) || Regex("\\bedited\\b").containsMatchIn(low) -> tags += "Clean"
             Regex("\\bexplicit\\b").containsMatchIn(low) -> tags += "Explicit"
         }
         return if (tags.isEmpty()) "Standard" else tags.distinct().joinToString(" · ")
     }
 
-    private fun badgePriority(badge: String): Int = when {
-        badge == "Standard" -> 0
+    private fun badgePriority(badge: String, currentExplicit: Boolean?): Int = when {
+        currentExplicit == true && badge.contains("Clean") -> 0
+        currentExplicit == false && badge.contains("Explicit") -> 0
         badge.contains("Deluxe") -> 1
-        badge.contains("Extended") || badge.contains("Expanded") -> 2
-        badge.contains("Anniversary") -> 3
-        badge.contains("Remastered") -> 4
-        badge.contains("Explicit") || badge.contains("Clean") -> 5
-        else -> 6
+        badge == "Standard" -> 2
+        badge.contains("Extended") || badge.contains("Expanded") -> 3
+        badge.contains("Anniversary") -> 4
+        badge.contains("Remastered") -> 5
+        badge.contains("Explicit") || badge.contains("Clean") -> 6
+        else -> 7
     }
 
     private fun primaryArtistOf(raw: String): String =
@@ -216,7 +225,9 @@ object AlbumEditions {
     }
 
     private fun normalize(raw: String): String =
-        raw.lowercase()
+        java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFD)
+            .replace(DIACRITICS_REGEX, "")
+            .lowercase()
             .replace(Regex("[^a-z0-9\\s]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()

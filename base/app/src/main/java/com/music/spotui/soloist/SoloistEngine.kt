@@ -1942,13 +1942,14 @@ object SoloistEngine {
         app?.let(::maybeRunDeferredQualityRestart)
         return sent
     }
-    fun next(): Boolean {
+    fun next(expectedTargetUri: String? = null): Boolean {
         pausedAtMs = -1L
         pausedTrack = null
         resumeGeneration.incrementAndGet()
         resumeWatchdogJob?.cancel()
-        pendingSkipTargetUri = null
-        pendingSkipUntilMs = 0L
+        val cleanedTarget = expectedTargetUri?.substringBefore('|')?.trim()?.takeIf { it.isNotEmpty() }
+        pendingSkipTargetUri = cleanedTarget
+        pendingSkipUntilMs = if (cleanedTarget != null) android.os.SystemClock.elapsedRealtime() + 2_200L else 0L
         clearPausedSeekState()
         SoloistAudio.prepareForTrackStart()
         app?.let { armSkipFlag(it) }
@@ -1957,13 +1958,14 @@ object SoloistEngine {
         if (sent) scope.launch { delay(140L); requestStateSync() }
         return sent
     }
-    fun previous(forcePreviousTrack: Boolean = false): Boolean {
+    fun previous(forcePreviousTrack: Boolean = false, expectedTargetUri: String? = null): Boolean {
         pausedAtMs = -1L
         pausedTrack = null
         resumeGeneration.incrementAndGet()
         resumeWatchdogJob?.cancel()
-        pendingSkipTargetUri = null
-        pendingSkipUntilMs = 0L
+        val cleanedTarget = expectedTargetUri?.substringBefore('|')?.trim()?.takeIf { it.isNotEmpty() }
+        pendingSkipTargetUri = cleanedTarget
+        pendingSkipUntilMs = if (cleanedTarget != null) android.os.SystemClock.elapsedRealtime() + 2_200L else 0L
         clearPausedSeekState()
         val trackBefore = _state.value.confirmedTrackUri ?: _state.value.trackUri
         val decoderPosBefore = _state.value.positionMs

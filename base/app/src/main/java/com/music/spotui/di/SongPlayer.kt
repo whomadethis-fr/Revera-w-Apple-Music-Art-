@@ -4684,22 +4684,29 @@ object SongPlayer {
                     return
                 }
             }
-            if (com.music.spotui.soloist.SoloistEngine.next()) {
+            val curQ = _queue.value
+            val (nextSong, remQueued, remNext) = when {
+                curQ.queued.isNotEmpty() -> Triple(curQ.queued.first().song, curQ.queued.drop(1), curQ.nextUp)
+                curQ.nextUp.isNotEmpty() -> Triple(curQ.nextUp.first().song, emptyList(), curQ.nextUp.drop(1))
+                else -> Triple(_nowPlaying.value.next, emptyList(), emptyList())
+            }
+            val expectedNextUri = nextSong?.spotifyTrackId?.takeIf { it.isNotBlank() }?.let { SPOTIFY_TRACK_PREFIX + it }
+            if (com.music.spotui.soloist.SoloistEngine.next(expectedTargetUri = expectedNextUri)) {
                 cancelBurst()
                 pendingSkip = 0
-                pendingTrackId = null
-                pendingItemUri = null
+                val expectedNextId = expectedNextUri?.let(::trackIdOf).orEmpty()
+                if (expectedNextUri != null && expectedNextId.isNotBlank()) {
+                    pendingItemUri = expectedNextUri
+                    markPending(expectedNextId)
+                } else {
+                    pendingTrackId = null
+                    pendingItemUri = null
+                }
                 skipSentAt = now
                 positionMs = 0L
                 positionAt = now
                 // Optimistically advance mirrored queue + nowPlaying so rapid consecutive skips stay
                 // locked to the new upcoming cover/title before Soloist WS track_changed lands.
-                val curQ = _queue.value
-                val (nextSong, remQueued, remNext) = when {
-                    curQ.queued.isNotEmpty() -> Triple(curQ.queued.first().song, curQ.queued.drop(1), curQ.nextUp)
-                    curQ.nextUp.isNotEmpty() -> Triple(curQ.nextUp.first().song, emptyList(), curQ.nextUp.drop(1))
-                    else -> Triple(_nowPlaying.value.next, emptyList(), emptyList())
-                }
                 nextSong?.let { n ->
                     val nextUri = n.spotifyTrackId.takeIf { it.isNotBlank() }?.let { SPOTIFY_TRACK_PREFIX + it }.orEmpty()
                     val prevSong = curQ.current ?: _nowPlaying.value.currentSongOrNull()
@@ -5042,10 +5049,19 @@ object SongPlayer {
                     }
                 }
             }
-            if (com.music.spotui.soloist.SoloistEngine.previous(forcePreviousTrack = shouldGoBackTrack)) {
+            val expectedPrevUri = if (shouldGoBackTrack) {
+                _nowPlaying.value.prev?.spotifyTrackId?.takeIf { it.isNotBlank() }?.let { SPOTIFY_TRACK_PREFIX + it }
+            } else null
+            if (com.music.spotui.soloist.SoloistEngine.previous(forcePreviousTrack = shouldGoBackTrack, expectedTargetUri = expectedPrevUri)) {
                 pendingSkip = 0
-                pendingTrackId = null
-                pendingItemUri = null
+                val expectedPrevId = expectedPrevUri?.let(::trackIdOf).orEmpty()
+                if (expectedPrevUri != null && expectedPrevId.isNotBlank()) {
+                    pendingItemUri = expectedPrevUri
+                    markPending(expectedPrevId)
+                } else {
+                    pendingTrackId = null
+                    pendingItemUri = null
+                }
                 if (shouldGoBackTrack) {
                     _nowPlaying.value.prev?.let { p ->
                         val prevUri = p.spotifyTrackId.takeIf { it.isNotBlank() }?.let { SPOTIFY_TRACK_PREFIX + it }.orEmpty()

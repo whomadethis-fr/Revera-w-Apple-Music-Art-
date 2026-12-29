@@ -1379,6 +1379,11 @@ private fun AlbumEditionsShelf(
     }
 }
 
+private data class FeaturedOnResult(
+    val playlists: List<app.myspoti.api.Playlist> = emptyList(),
+    val appearsOn: List<app.myspoti.api.Album> = emptyList(),
+)
+
 /** Other albums and singles by the primary artist. */
 @Composable
 private fun MoreByArtistShelf(
@@ -1389,26 +1394,46 @@ private fun MoreByArtistShelf(
 ) {
     val leadName = artistName.substringBefore(",").trim()
     if (!artistUri.startsWith("spotify:artist:") || leadName.isBlank()) return
-    val albums by produceState(emptyList<app.myspoti.api.Album>(), artistUri, currentAlbumUri) {
-        value = runCatching { MyspotiRuntime.api.catalog.discography(artistUri, limit = 16).items }
+    val response by produceState<com.music.spotui.data.api.Response<List<app.myspoti.api.Album>>>(
+        initialValue = com.music.spotui.data.api.Response.Loading,
+        artistUri,
+        currentAlbumUri,
+    ) {
+        val list = runCatching { MyspotiRuntime.api.catalog.discography(artistUri, limit = 16).items }
             .getOrDefault(emptyList())
             .filter { it.uri != currentAlbumUri }
             .distinctBy { it.uri }
             .take(12)
+        value = com.music.spotui.data.api.Response.Success(list)
     }
-    if (albums.isEmpty()) return
-    ImmersiveShelf(title = "More By $leadName", modifier = Modifier.padding(top = 24.dp)) {
-        items(albums.size, key = { albums[it].uri }, contentType = { "shelf_card" }) { i ->
-            val a = albums[i]
-            val artists = a.artists.joinToString(", ") { it.name }.ifBlank { leadName }
-            ImmersiveShelfCard(
-                title = a.name,
-                subtitle = artists,
-                imageUrl = a.images.maxByOrNull { it.width ?: 0 }?.url,
-                onClick = { navController.navigate(albumRoute(a.name, artists, a.uri.substringAfterLast(':'))) },
-            )
-        }
-    }
+    com.music.spotui.ui.immersive.components.ImmersiveResponseHandoff(
+        response = response,
+        modifier = Modifier.animateContentSize(
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        ),
+        label = "moreByArtist",
+        loading = {
+            Box(Modifier.padding(top = 24.dp)) {
+                com.music.spotui.ui.immersive.components.ImmersiveShelfSkeleton(index = 0)
+            }
+        },
+        error = {},
+        success = { albums ->
+            if (albums.isEmpty()) return@ImmersiveResponseHandoff
+            ImmersiveShelf(title = "More By $leadName", modifier = Modifier.padding(top = 24.dp)) {
+                items(albums.size, key = { albums[it].uri }, contentType = { "shelf_card" }) { i ->
+                    val a = albums[i]
+                    val artists = a.artists.joinToString(", ") { it.name }.ifBlank { leadName }
+                    ImmersiveShelfCard(
+                        title = a.name,
+                        subtitle = artists,
+                        imageUrl = a.images.maxByOrNull { it.width ?: 0 }?.url,
+                        onClick = { navController.navigate(albumRoute(a.name, artists, a.uri.substringAfterLast(':'))) },
+                    )
+                }
+            }
+        },
+    )
 }
 
 /** Playlists & compilations featuring this artist. */
@@ -1420,73 +1445,121 @@ private fun FeaturedOnShelf(
 ) {
     val leadName = artistName.substringBefore(",").trim()
     if (leadName.isBlank()) return
-    val playlists by produceState(emptyList<app.myspoti.api.Playlist>(), leadName) {
-        value = runCatching { MyspotiRuntime.api.search.playlists(leadName, limit = 10).items }
-            .getOrDefault(emptyList())
-            .distinctBy { it.uri }
-    }
-    val appearsOn by produceState(emptyList<app.myspoti.api.Album>(), artistUri) {
-        if (!artistUri.startsWith("spotify:artist:")) return@produceState
-        value = runCatching { MyspotiRuntime.api.catalog.appearsOn(artistUri) }
-            .getOrDefault(emptyList())
-            .distinctBy { it.uri }
-            .take(10)
-    }
-    if (playlists.isEmpty() && appearsOn.isEmpty()) return
-    ImmersiveShelf(title = "Featured On", modifier = Modifier.padding(top = 24.dp)) {
-        if (playlists.isNotEmpty()) {
-            items(playlists.size, key = { playlists[it].uri }, contentType = { "shelf_card" }) { i ->
-                val pl = playlists[i]
-                ImmersiveShelfCard(
-                    title = pl.name,
-                    subtitle = pl.owner.orEmpty(),
-                    imageUrl = pl.images.maxByOrNull { it.width ?: 0 }?.url,
-                    onClick = {
-                        navController.navigate(
-                            com.music.spotui.ui.navigation.playlistRoute(
-                                pl.uri.substringAfterLast(':'),
-                                pl.name,
-                            )
-                        )
-                    },
-                )
+    val response by produceState<com.music.spotui.data.api.Response<FeaturedOnResult>>(
+        initialValue = com.music.spotui.data.api.Response.Loading,
+        artistUri,
+        leadName,
+    ) {
+        val result = kotlinx.coroutines.coroutineScope {
+            val playlistsDef = kotlinx.coroutines.async {
+                runCatching { MyspotiRuntime.api.search.playlists(leadName, limit = 10).items }
+                    .getOrDefault(emptyList())
+                    .distinctBy { it.uri }
             }
-        } else {
-            items(appearsOn.size, key = { appearsOn[it].uri }, contentType = { "shelf_card" }) { i ->
-                val a = appearsOn[i]
-                val artists = a.artists.joinToString(", ") { it.name }
-                ImmersiveShelfCard(
-                    title = a.name,
-                    subtitle = artists,
-                    imageUrl = a.images.maxByOrNull { it.width ?: 0 }?.url,
-                    onClick = { navController.navigate(albumRoute(a.name, artists, a.uri.substringAfterLast(':'))) },
-                )
+            val appearsOnDef = kotlinx.coroutines.async {
+                if (!artistUri.startsWith("spotify:artist:")) emptyList()
+                else runCatching { MyspotiRuntime.api.catalog.appearsOn(artistUri) }
+                    .getOrDefault(emptyList())
+                    .distinctBy { it.uri }
+                    .take(10)
             }
+            FeaturedOnResult(playlists = playlistsDef.await(), appearsOn = appearsOnDef.await())
         }
+        value = com.music.spotui.data.api.Response.Success(result)
     }
+    com.music.spotui.ui.immersive.components.ImmersiveResponseHandoff(
+        response = response,
+        modifier = Modifier.animateContentSize(
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        ),
+        label = "featuredOn",
+        loading = {
+            Box(Modifier.padding(top = 24.dp)) {
+                com.music.spotui.ui.immersive.components.ImmersiveShelfSkeleton(index = 1)
+            }
+        },
+        error = {},
+        success = { data ->
+            val playlists = data.playlists
+            val appearsOn = data.appearsOn
+            if (playlists.isEmpty() && appearsOn.isEmpty()) return@ImmersiveResponseHandoff
+            ImmersiveShelf(title = "Featured On", modifier = Modifier.padding(top = 24.dp)) {
+                if (playlists.isNotEmpty()) {
+                    items(playlists.size, key = { playlists[it].uri }, contentType = { "shelf_card" }) { i ->
+                        val pl = playlists[i]
+                        ImmersiveShelfCard(
+                            title = pl.name,
+                            subtitle = pl.owner.orEmpty(),
+                            imageUrl = pl.images.maxByOrNull { it.width ?: 0 }?.url,
+                            onClick = {
+                                navController.navigate(
+                                    com.music.spotui.ui.navigation.playlistRoute(
+                                        pl.uri.substringAfterLast(':'),
+                                        pl.name,
+                                    )
+                                )
+                            },
+                        )
+                    }
+                } else {
+                    items(appearsOn.size, key = { appearsOn[it].uri }, contentType = { "shelf_card" }) { i ->
+                        val a = appearsOn[i]
+                        val artists = a.artists.joinToString(", ") { it.name }
+                        ImmersiveShelfCard(
+                            title = a.name,
+                            subtitle = artists,
+                            imageUrl = a.images.maxByOrNull { it.width ?: 0 }?.url,
+                            onClick = { navController.navigate(albumRoute(a.name, artists, a.uri.substringAfterLast(':'))) },
+                        )
+                    }
+                }
+            }
+        },
+    )
 }
 
 /** "More like this" under an album: the catalogue's similar albums, from its first song. */
 @Composable
 private fun SimilarAlbums(navController: NavController, firstTrackId: String, albumUri: String) {
-    val albums by produceState(emptyList<app.myspoti.api.Album>(), firstTrackId) {
-        if (firstTrackId.isBlank()) return@produceState
-        value = runCatching { MyspotiRuntime.api.catalog.similarAlbums("spotify:track:$firstTrackId", 12) }
-            .getOrDefault(emptyList()).filter { it.uri != albumUri }
+    if (firstTrackId.isBlank()) return
+    val response by produceState<com.music.spotui.data.api.Response<List<app.myspoti.api.Album>>>(
+        initialValue = com.music.spotui.data.api.Response.Loading,
+        firstTrackId,
+        albumUri,
+    ) {
+        val list = runCatching { MyspotiRuntime.api.catalog.similarAlbums("spotify:track:$firstTrackId", 12) }
+            .getOrDefault(emptyList())
+            .filter { it.uri != albumUri }
+        value = com.music.spotui.data.api.Response.Success(list)
     }
-    if (albums.isEmpty()) return
-    ImmersiveShelf(title = stringResource(R.string.more_like_this), modifier = Modifier.padding(top = 24.dp)) {
-        items(albums.size, key = { albums[it].uri }, contentType = { "shelf_card" }) { i ->
-            val a = albums[i]
-            val artists = a.artists.joinToString(", ") { it.name }
-            ImmersiveShelfCard(
-                title = a.name,
-                subtitle = artists,
-                imageUrl = a.images.maxByOrNull { it.width ?: 0 }?.url,
-                onClick = { navController.navigate(albumRoute(a.name, artists, a.uri.substringAfterLast(':'))) },
-            )
-        }
-    }
+    com.music.spotui.ui.immersive.components.ImmersiveResponseHandoff(
+        response = response,
+        modifier = Modifier.animateContentSize(
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        ),
+        label = "similarAlbums",
+        loading = {
+            Box(Modifier.padding(top = 24.dp)) {
+                com.music.spotui.ui.immersive.components.ImmersiveShelfSkeleton(index = 2)
+            }
+        },
+        error = {},
+        success = { albums ->
+            if (albums.isEmpty()) return@ImmersiveResponseHandoff
+            ImmersiveShelf(title = stringResource(R.string.more_like_this), modifier = Modifier.padding(top = 24.dp)) {
+                items(albums.size, key = { albums[it].uri }, contentType = { "shelf_card" }) { i ->
+                    val a = albums[i]
+                    val artists = a.artists.joinToString(", ") { it.name }
+                    ImmersiveShelfCard(
+                        title = a.name,
+                        subtitle = artists,
+                        imageUrl = a.images.maxByOrNull { it.width ?: 0 }?.url,
+                        onClick = { navController.navigate(albumRoute(a.name, artists, a.uri.substringAfterLast(':'))) },
+                    )
+                }
+            }
+        },
+    )
 }
 
 private const val RECS_COUNT_SHOWN = 10

@@ -14,6 +14,11 @@ on:
         required: false
         default: false
         type: boolean
+      build_release_apk:
+        description: "Skip unit tests and build Release APK"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -43,7 +48,7 @@ jobs:
       # testDebugUnitTest, the JVM modules (extensions, api-spotify, host-cdp) run test.
       # The live tests in host-cdp skip themselves without a browser to drive.
       - name: Unit tests
-        if: ${{ !inputs.build_debug_apk }}
+        if: ${{ !inputs.build_debug_apk && !inputs.build_release_apk }}
         run: ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :extensions:test :api-spotify:test :host-cdp:test
 
       - name: Test reports
@@ -58,14 +63,25 @@ jobs:
           if-no-files-found: ignore
 
       - name: Debug APK
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.build_release_apk }}
         run: ./gradlew assembleDebug
 
       - uses: actions/upload-artifact@v7
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.build_release_apk }}
         with:
           name: myspoti-debug
           path: base/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+
+      - name: Release APK
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && inputs.build_release_apk }}
+        run: ./gradlew assembleRelease
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && inputs.build_release_apk }}
+        with:
+          name: myspoti-release
+          path: base/app/build/outputs/apk/release/*.apk
           retention-days: 14
 
   release:
