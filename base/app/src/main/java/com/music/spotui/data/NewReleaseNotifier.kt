@@ -16,6 +16,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import app.myspoti.api.WhatsNewContent
+import app.myspoti.api.WhatsNewItem
 import app.myspoti.engine.R
 import app.myspoti.host.android.MyspotiRuntime
 import kotlinx.coroutines.CoroutineScope
@@ -26,17 +28,17 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * A notification when an artist the user follows releases something (asked on Reddit, Discord
- * and GitHub #125 #130): Spotify's own "What's New" feed is read while the app runs, at most
- * every [GAP_MS], and what it did not hold the last time is said, five at most, a tap opening
- * the release. The first read only remembers the feed: nothing old is announced.
+ * Notifications when a followed artist releases music or a followed podcast publishes an episode:
+ * Spotify's "What's New" feed is polled while the app runs, at most every [GAP_MS], and unseen
+ * items are posted (up to [MAX_SHOWN] per check) on separate channels for music and podcasts.
  */
 object NewReleaseNotifier {
     private const val PREFS = "new_releases"
     private const val KEY_ON = "on"
     private const val KEY_SEEN = "seen"
     private const val KEY_AT = "checked_at"
-    private const val CHANNEL = "new_releases"
+    private const val CHANNEL_RELEASES = "new_releases"
+    private const val CHANNEL_EPISODES = "new_episodes"
     private const val GROUP = "app.myspoti.new_releases"
     private const val GAP_MS = 6 * 3_600_000L
     private const val MAX_SHOWN = 5
@@ -70,7 +72,7 @@ object NewReleaseNotifier {
         val prefs = context.getSharedPreferences(PREFS, 0)
         val now = System.currentTimeMillis()
         if (now - prefs.getLong(KEY_AT, 0L) in 0 until GAP_MS) return
-        val feed = MyspotiRuntime.api.home.whatsNew(0, 30).items
+        val feed = MyspotiRuntime.api.home.whatsNewFeed(0, 30, WhatsNewContent.ALL).items
         val seen = prefs.getString(KEY_SEEN, null)?.split('\n')?.filter { it.isNotBlank() }
         val fresh = if (seen == null) emptyList() else feed.filter { it.uri !in seen }
         prefs.edit()
@@ -80,26 +82,72 @@ object NewReleaseNotifier {
         if (fresh.isNotEmpty()) show(context, fresh.take(MAX_SHOWN))
     }
 
-    private fun show(context: Context, releases: List<app.myspoti.api.Album>) {
+    private fun show(context: Context, items: List<WhatsNewItem>) {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL) == null)
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.notify_releases_channel), NotificationManager.IMPORTANCE_DEFAULT))
+        if (manager.getNotificationChannel(CHANNEL_RELEASES) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_RELEASES, context.getString(R.string.notify_releases_channel), NotificationManager.IMPORTANCE_DEFAULT),
+            )
+        }
+        if (manager.getNotificationChannel(CHANNEL_EPISODES) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_EPISODES, "New episodes", NotificationManager.IMPORTANCE_DEFAULT),
+            )
+        }
         val compat = NotificationManagerCompat.from(context)
-        releases.forEach { a ->
-            val id = a.uri.substringAfterLast(':')
-            val open = Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/album/$id")).setClassName(context, "app.myspoti.MainActivity")
+        items.forEach { item ->
+            val ep = item.episode
+            val alb = item.album
+            val (channel, title, itemName, description, linkUri) = when {
+                ep != null -> {
+                    val id = ep.uri.substringAfterLast(':')
+                    val showId = ep.show?.uri?.substringAfterLast(':')?.takeIf { it.isNotBlank() }
+                    val url = if (showId != null) "https://open.spotify.com/show/$showId" else "https://open.spotify.com/episode/$id"
+                    ReleaseParts(
+                        channel = CHANNEL_EPISODES,
+                        from = ep.show?.name?.takeIf { it.isNotBlank() } ?: ep.name,
+                        name = ep.name,
+                        description = ep.description?.trim()?.takeIf { it.isNotEmpty() },
+                        url = url,
+                    )
+                }
+                alb != null -> {
+                    val id = alb.uri.substringAfterLast(':')
+                    ReleaseParts(
+                        channel = CHANNEL_RELEASES,
+                        from = alb.artists.joinToString { it.name }.ifBlank { alb.name },
+                        name = alb.name,
+                        description = null,
+                        url = "https://open.spotify.com/album/$id",
+                    )
+                }
+                else -> return@forEach
+            }
+            val open = Intent(Intent.ACTION_VIEW, Uri.parse(linkUri)).setClassName(context, "app.myspoti.MainActivity")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val tap = PendingIntent.getActivity(context, id.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            val artist = a.artists.joinToString { it.name }
-            val n = NotificationCompat.Builder(context, CHANNEL)
+            val reqCode = item.uri.hashCode()
+            val tap = PendingIntent.getActivity(context, reqCode, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val builder = NotificationCompat.Builder(context, channel)
                 .setSmallIcon(R.drawable.msp_ic_notification)
-                .setContentTitle(context.getString(R.string.notify_release_title, artist))
-                .setContentText(a.name)
-                .setContentIntent(tap).setAutoCancel(true).setGroup(GROUP)
-                .build()
-            runCatching { compat.notify(id.hashCode(), n) }
+                .setContentTitle(title)
+                .setContentText(itemName)
+                .setContentIntent(tap)
+                .setAutoCancel(true)
+                .setGroup(GROUP)
+            if (description != null) {
+                builder.setStyle(NotificationCompat.BigTextStyle().bigText("$itemName\n$description"))
+            }
+            runCatching { compat.notify(reqCode, builder.build()) }
         }
     }
+
+    private data class ReleaseParts(
+        val channel: String,
+        val from: String,
+        val name: String,
+        val description: String?,
+        val url: String,
+    )
 }

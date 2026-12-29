@@ -69,8 +69,10 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.draw.clip
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -629,6 +631,8 @@ private fun QueueEntry(row: QRow, removed: SnapshotStateList<String>, dragging: 
             }
         },
     ) {
+        val online by com.music.spotui.data.offline.OfflineStore.online.collectAsStateWithLifecycle()
+        val offlineUnavailable = !online && !com.music.spotui.data.offline.OfflineStore.isPlayableOffline(item.song)
         QueueRow(
             title = item.song.title,
             artist = item.song.singer,
@@ -636,6 +640,7 @@ private fun QueueEntry(row: QRow, removed: SnapshotStateList<String>, dragging: 
             isCurrent = false,
             explicit = item.song.explicit,
             onClick = { SongPlayer.skipTo(item) },
+            modifier = if (offlineUnavailable) Modifier.alpha(0.42f) else Modifier,
             handle = {
                 Icon(
                     Icons.Rounded.DragHandle,

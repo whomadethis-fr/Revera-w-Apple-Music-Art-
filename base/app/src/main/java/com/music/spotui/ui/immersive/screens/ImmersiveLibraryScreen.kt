@@ -388,8 +388,13 @@ private fun libraryEntries(entries: Response<List<LibraryEntry>>): Pair<List<Lib
             spotifyId = com.music.spotui.radio.RadioFeaturePref.LIBRARY_ENTRY_ID, name = radioName, subtitle = "",
             coverUri = "android.resource://$packageName/drawable/live_radio_cover", isPlaylist = true,
         )
+        val offlineCount = com.music.spotui.data.offline.OfflineStore.tracks.size
         val downloads = LibraryEntry(
-            spotifyId = Api.HomeCache.DOWNLOADS_ID, name = downloadsName, subtitle = "", coverUri = "", isPlaylist = true,
+            spotifyId = Api.HomeCache.DOWNLOADS_ID,
+            name = downloadsName,
+            subtitle = if (offlineCount > 0) "Available offline · $offlineCount songs" else "Available offline",
+            coverUri = "",
+            isPlaylist = true,
         )
         val at = list.indexOfFirst { (it.spotifyId == Api.HomeCache.LIKED_SONGS_ID || it.uri == com.music.spotui.data.api.YtmScreens.LIKED_MUSIC_URI) } + 1
         // The phone's own playlists: files of this phone, not on the account.

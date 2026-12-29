@@ -15,9 +15,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.statusBarsPadding
 import android.annotation.SuppressLint
 import android.os.Build
 import androidx.compose.material3.Scaffold
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +45,14 @@ fun App() {
 
     // Debug and beta builds: `myspoti-cli nav <route>` (see CliReceiver).
     LaunchedEffect(Unit) { com.music.spotui.cli.CliReceiver.nav.collect { r -> runCatching { navController.navigate(r) } } }
+    LaunchedEffect(Unit) {
+        pendingNotificationRoute.collect { route ->
+            if (!route.isNullOrBlank()) {
+                pendingNotificationRoute.value = null
+                runCatching { navController.navigate(route) { launchSingleTop = true } }
+            }
+        }
+    }
     // A page the onboarding asked for ("See the extensions").
     LaunchedEffect(Unit) {
         com.music.spotui.ui.screens.Setup.openAfter?.let { r -> com.music.spotui.ui.screens.Setup.openAfter = null; runCatching { navController.navigate(r) } }
@@ -159,7 +170,38 @@ fun App() {
  */
 @Composable
 private fun ImmersiveShell(navController: androidx.navigation.NavHostController) {
+    val online by com.music.spotui.data.offline.OfflineStore.online.collectAsStateWithLifecycle()
     androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !online,
+            enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { -it },
+            exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { -it },
+            modifier = Modifier
+                .align(androidx.compose.ui.Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 6.dp),
+        ) {
+            androidx.compose.foundation.layout.Row(
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(com.music.spotui.ui.immersive.Immersive.Surface.copy(alpha = 0.92f))
+                    .clickable {
+                        navController.navigate(com.music.spotui.ui.navigation.Routes.Downloads.route) {
+                            launchSingleTop = true
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                androidx.compose.material3.Text(
+                    text = "Offline · Available offline",
+                    style = com.music.spotui.ui.immersive.Immersive.Caption.copy(
+                        color = com.music.spotui.ui.immersive.Immersive.Text,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    ),
+                )
+            }
+        }
         com.music.spotui.ui.immersive.shell.ImmersiveBottomChrome(
             navController,
             miniPlayer = { m -> com.music.spotui.ui.immersive.player.ImmersiveMiniPlayer(m) },
@@ -174,6 +216,7 @@ private fun ImmersiveShell(navController: androidx.navigation.NavHostController)
  * Settings, which is why it is not private to [UpdatePrompt].
  */
 internal val updateRelease = mutableStateOf<com.music.spotui.data.api.UpdateChecker.Release?>(null)
+internal val pendingNotificationRoute = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
 /**
  * "New version" dialog: checked at launch and on every return to the app (off the UI thread), shown as soon as the answer is

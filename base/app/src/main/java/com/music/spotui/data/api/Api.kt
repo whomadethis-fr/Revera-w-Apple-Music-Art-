@@ -424,9 +424,16 @@ class Api constructor(
 
     /** [facet]: "" (all), "music-chip", "podcasts-chip", "audiobooks-chip", or a sub-chip Spotify sent (HomeSubChips). */
     suspend fun getHomeFeed(facet: String = ""): Flow<Response<HomeFeedModel>> = flow {
+        val t0 = android.os.SystemClock.elapsedRealtime()
         if (ytmChosen) { YtmScreens.home(facet).collect { emit(it) }; return@flow }
-        val cached = if (facet.isEmpty()) HomeCache.home ?: diskHome() else HomeCache.facets[facet]
-        cached?.let { emit(Response.Success(it)) } ?: emit(Response.Loading())
+        val mem = if (facet.isEmpty()) HomeCache.home else HomeCache.facets[facet]
+        val cached = mem ?: if (facet.isEmpty()) diskHome() else null
+        if (cached != null) {
+            PagePerf.record("home", if (mem != null) "mem" else "disk", t0)
+            emit(Response.Success(cached))
+        } else {
+            emit(Response.Loading())
+        }
         if (!ready()) { if (cached == null) emit(Response.Error(notSignedIn())); return@flow }
         // Any facet Spotify offers: a top chip, or one opened beside it (Music > Following).
         runCatching { api.home.feed(facet, itemsPerShelf = 20) }.fold(
@@ -439,6 +446,7 @@ class Api constructor(
                 }.distinctBy { it.title.lowercase().ifBlank { it.hashCode().toString() } }
                 val model = HomeFeedModel(greeting = feed.greeting, sections = sections)
                 if (facet.isEmpty()) { HomeCache.home = model; ScreenCache.home.write(model) } else HomeCache.facets[facet] = model
+                PagePerf.record("home", "net", t0)
                 emit(Response.Success(model))
             },
             onFailure = { Log.e("Api", "getHomeFeed failed", it); if (cached == null) emit(Response.Error(it.message ?: "error")) },
@@ -448,6 +456,10 @@ class Api constructor(
     suspend fun getMoreHome(token: String): Flow<Response<HomeFeedModel>> = YtmScreens.home(continuation = token)
 
     // ── Search ──
+
+    private val searchMemCache = object : LinkedHashMap<String, Pair<Long, SearchResults>>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, SearchResults>>?): Boolean = size > 24
+    }
 
     suspend fun searchTracks(query: String): Flow<Response<List<SongsModel>>> = flow {
         emit(Response.Loading())
@@ -461,9 +473,19 @@ class Api constructor(
 
     /** Tracks, albums, artists, playlists, podcasts and episodes in parallel, then lyrics. */
     suspend fun searchEverything(query: String): Flow<Response<SearchResults>> = flow {
-        emit(Response.Loading())
+        val t0 = android.os.SystemClock.elapsedRealtime()
         if (query.isBlank()) { emit(Response.Success(SearchResults())); return@flow }
-        if (!readyToRead()) { emit(Response.Error(notSignedIn())); return@flow }
+        val key = query.trim().lowercase()
+        val cached = synchronized(searchMemCache) {
+            searchMemCache[key]?.takeIf { System.currentTimeMillis() - it.first < 5 * 60_000L }?.second
+        }
+        if (cached != null) {
+            PagePerf.record("search", "mem", t0)
+            emit(Response.Success(cached))
+        } else {
+            emit(Response.Loading())
+        }
+        if (!readyToRead()) { if (cached == null) emit(Response.Error(notSignedIn())); return@flow }
         coroutineScope {
             val showsDeferred = async {
                 if (!Features.PODCASTS) emptyList()
@@ -476,7 +498,9 @@ class Api constructor(
             val music = searchRequest { api.search.all(query, limit = 20) }.getOrElse {
                 showsDeferred.cancel()
                 episodesDeferred.cancel()
-                Log.e("Api", "searchEverything failed", it); emit(Response.Error(it.message ?: "error")); return@coroutineScope
+                Log.e("Api", "searchEverything failed", it)
+                if (cached == null) emit(Response.Error(it.message ?: "error"))
+                return@coroutineScope
             }
             val base = SearchResults(
                 songs = music.tracks.items.map(::songOf),
@@ -484,6 +508,8 @@ class Api constructor(
                 artists = music.artists.items.map(::artistOf),
                 playlists = music.playlists.items.map(::playlistEntry),
             )
+            PagePerf.record("search", "net", t0)
+            synchronized(searchMemCache) { searchMemCache[key] = System.currentTimeMillis() to base }
             emit(Response.Success(base))
             val lyricsDeferred = async {
                 runCatching { LyricsSearch.search(query, base.songs, ::songOf) }.getOrDefault(emptyList())
@@ -491,11 +517,15 @@ class Api constructor(
             val shows = showsDeferred.await()
             val episodes = episodesDeferred.await()
             val lyricHits = lyricsDeferred.await()
-            if (shows.isNotEmpty() || episodes.isNotEmpty() || lyricHits.isNotEmpty()) emit(Response.Success(base.copy(
-                shows = shows.map { PodcastModel(it.uri.substringAfterLast(':'), it.title, it.subtitle.orEmpty(), cover(it.images)) },
-                episodes = episodes.map(::episodeSong),
-                lyricMatches = lyricHits,
-            )))
+            if (shows.isNotEmpty() || episodes.isNotEmpty() || lyricHits.isNotEmpty()) {
+                val full = base.copy(
+                    shows = shows.map { PodcastModel(it.uri.substringAfterLast(':'), it.title, it.subtitle.orEmpty(), cover(it.images)) },
+                    episodes = episodes.map(::episodeSong),
+                    lyricMatches = lyricHits,
+                )
+                synchronized(searchMemCache) { searchMemCache[key] = System.currentTimeMillis() to full }
+                emit(Response.Success(full))
+            }
         }
     }
 
@@ -721,7 +751,7 @@ class Api constructor(
 
     /** The full artist page; [knownArtistId] avoids the fuzzy name lookup. */
     suspend fun getArtistOverview(artistName: String, knownArtistId: String = "", warmOnly: Boolean = false): Flow<Response<ArtistOverviewModel>> = flow {
-        emit(Response.Loading())
+        val t0 = android.os.SystemClock.elapsedRealtime()
         if (artistName.isBlank() && knownArtistId.isBlank()) { emit(Response.Success(ArtistOverviewModel(name = artistName))); return@flow }
         if (!catalogReady(knownArtistId)) { emit(Response.Error(notSignedIn())); return@flow }
         val uri = when {
@@ -734,11 +764,24 @@ class Api constructor(
         }
         if (uri == null) { emit(Response.Error(context.getString(R.string.artist_not_found))); return@flow }
         val catalog = if (uri.startsWith("ytmusic:")) com.music.spotui.di.YtmRuntime.account.metadata else api.catalog
+        val artistId = idOf(uri)
         // Shown again within a few minutes (back, the releases page, another tap): from memory,
         // without asking Spotify for the page and the whole discography once more.
-        ArtistCache.map[uri]?.let { (at, cached) ->
-            emit(Response.Success(cached))
-            if (System.currentTimeMillis() - at < ArtistCache.FRESH_MS) return@flow
+        val memHit = ArtistCache.map[uri]
+        if (memHit != null) {
+            PagePerf.record("artist", "mem", t0)
+            emit(Response.Success(memHit.second))
+            if (System.currentTimeMillis() - memHit.first < ArtistCache.FRESH_MS) return@flow
+        } else {
+            val diskHit = if (!uri.startsWith("ytmusic:") && artistId.isNotBlank()) {
+                withContext(Dispatchers.IO) { ScreenCache.artistPage(artistId).read() }
+            } else null
+            if (diskHit != null) {
+                PagePerf.record("artist", "disk", t0)
+                emit(Response.Success(diskHit))
+            } else {
+                emit(Response.Loading())
+            }
         }
         val firstReleases = kotlinx.coroutines.coroutineScope {
             // The discography's first page goes out with the page itself, not after it.
@@ -750,7 +793,9 @@ class Api constructor(
             }
             page to releases
         } ?: run {
-            if (ArtistCache.map[uri] == null) emit(Response.Error(context.getString(R.string.page_load_failed)))
+            if (ArtistCache.map[uri] == null && (uri.startsWith("ytmusic:") || withContext(Dispatchers.IO) { ScreenCache.artistPage(artistId).read() } == null)) {
+                emit(Response.Error(context.getString(R.string.page_load_failed)))
+            }
             return@flow
         }
         val page = firstReleases.first
@@ -758,7 +803,7 @@ class Api constructor(
         val top = page.topTracks.map { t -> songOf(t.track).let { if (it.coverUri.isBlank()) it.copy(coverUri = avatar) else it } to t.playcount }
         SongPlayer.registerContext(top.map { it.first.url }, uri)
         val model = ArtistOverviewModel(
-            id = idOf(uri),
+            id = artistId,
             name = page.artist.name.ifBlank { artistName },
             verified = page.artist.verified,
             monthlyListeners = page.artist.monthlyListeners,
@@ -771,8 +816,13 @@ class Api constructor(
             appearsOn = page.appearsOn.map(::albumOf),
             relatedArtists = page.related.map(::artistOf),
         )
+        PagePerf.record("artist", "net", t0)
         emit(Response.Success(model))
         ArtistCache.map[uri] = System.currentTimeMillis() to model
+        if (!uri.startsWith("ytmusic:") && artistId.isNotBlank()) {
+            ScreenCache.artistPage(artistId).write(model)
+            ScreenCache.pruneArtistPages(12)
+        }
         if (warmOnly) return@flow
         // The overview carries only part of the discography: the whole list follows.
         // Every page of it (big artists have hundreds of singles), up to a sane cap.
@@ -1176,12 +1226,23 @@ class Api constructor(
 
     /** "Your Library" as Spotify shows it: Liked Songs, then folders, playlists and albums in the user's order. */
     suspend fun getLibraryRoot(): Flow<Response<List<LibraryEntry>>> = flow {
+        val t0 = android.os.SystemClock.elapsedRealtime()
         if (ytmChosen) { YtmScreens.library().collect { emit(it) }; return@flow }
-        if (HomeCache.libraryRoot == null) HomeCache.libraryRoot = withContext(Dispatchers.IO) { ScreenCache.libraryRoot.read() }
-        HomeCache.libraryRoot?.let { emit(Response.Success(it)) } ?: emit(Response.Loading())
+        val memHit = HomeCache.libraryRoot != null
+        if (!memHit) HomeCache.libraryRoot = withContext(Dispatchers.IO) { ScreenCache.libraryRoot.read() }
+        HomeCache.libraryRoot?.let {
+            PagePerf.record("library", if (memHit) "mem" else "disk", t0)
+            emit(Response.Success(it))
+        } ?: emit(Response.Loading())
         if (!ready()) { if (HomeCache.libraryRoot == null) emit(Response.Error(notSignedIn())); return@flow }
         runCatching { listOf(likedEntry()) + libraryLevel(null).mapNotNull(::entryOf) }.fold(
-            onSuccess = { HomeCache.libraryRoot = it; ScreenCache.libraryRoot.write(it); PagePrefetch.schedule(it); emit(Response.Success(it)) },
+            onSuccess = {
+                HomeCache.libraryRoot = it
+                ScreenCache.libraryRoot.write(it)
+                PagePrefetch.schedule(it)
+                PagePerf.record("library", "net", t0)
+                emit(Response.Success(it))
+            },
             onFailure = { Log.e("Api", "getLibraryRoot failed", it); if (HomeCache.libraryRoot == null) emit(Response.Error(it.message ?: "error")) },
         )
     }

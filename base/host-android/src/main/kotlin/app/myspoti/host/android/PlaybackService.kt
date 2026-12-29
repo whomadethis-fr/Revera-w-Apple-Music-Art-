@@ -50,6 +50,7 @@ data class NowPlayingInfo(
     val buffering: Boolean = false,
     val liked: Boolean = false,
     val shuffle: Boolean = false,
+    val repeatMode: Int = 0,
     val episode: Boolean = false,
     val streamed: Boolean = true,
     val speed: Float = 1f,
@@ -65,7 +66,7 @@ data class NowPlayingInfo(
 
     /** Everything but the position: a moving position alone is not a new state. */
     fun sameAs(other: NowPlayingInfo) = sameMetadata(other) && playing == other.playing && buffering == other.buffering &&
-        liked == other.liked && shuffle == other.shuffle && episode == other.episode && streamed == other.streamed &&
+        liked == other.liked && shuffle == other.shuffle && repeatMode == other.repeatMode && episode == other.episode && streamed == other.streamed &&
         kotlin.math.abs(speed - other.speed) < 0.01f
 
     /** The session's metadata is the same (what it carries with its artwork, sent again only when it changes). */
@@ -113,6 +114,7 @@ interface PlaybackControls {
     fun playFromSearch(query: String)
     fun setRemoteVolume(volume: Int)
     fun setShuffle(on: Boolean) {}
+    fun setRepeatMode(mode: Int) {}
     /** What plays is a podcast episode. */
     val isEpisode: Boolean get() = false
     /** Skips [deltaMs] within the episode; at its end, goes on to the next item. */
@@ -316,6 +318,14 @@ class PlaybackService : MediaBrowserServiceCompat() {
         override fun onSetShuffleMode(shuffleMode: Int) = command("shuffle mode $shuffleMode", wake = false) {
             setShuffle(shuffleMode != PlaybackStateCompat.SHUFFLE_MODE_NONE)
         }
+        override fun onSetRepeatMode(repeatMode: Int) = command("repeat mode $repeatMode", wake = false) {
+            val mapped = when (repeatMode) {
+                PlaybackStateCompat.REPEAT_MODE_ALL, PlaybackStateCompat.REPEAT_MODE_GROUP -> 1
+                PlaybackStateCompat.REPEAT_MODE_ONE -> 2
+                else -> 0
+            }
+            setRepeatMode(mapped)
+        }
         override fun onSkipToQueueItem(id: Long) = command("queue row $id") { skipToQueueItem(id) }
         override fun onPlayFromSearch(query: String, extras: Bundle?) = command("play from search") {
             // "Play music" with no words (Assistant, the car's voice button) is a plain play, not a search.
@@ -381,6 +391,13 @@ class PlaybackService : MediaBrowserServiceCompat() {
             else -> PlaybackStateCompat.STATE_PAUSED
         }
         session.setShuffleMode(if (info.shuffle) PlaybackStateCompat.SHUFFLE_MODE_ALL else PlaybackStateCompat.SHUFFLE_MODE_NONE)
+        session.setRepeatMode(
+            when (info.repeatMode) {
+                1 -> PlaybackStateCompat.REPEAT_MODE_ALL
+                2, 3 -> PlaybackStateCompat.REPEAT_MODE_ONE
+                else -> PlaybackStateCompat.REPEAT_MODE_NONE
+            },
+        )
         session.setPlaybackState(PlaybackStateCompat.Builder()
             .setActions(if (info.episode) ACTIONS or SKIP_ACTIONS else ACTIONS)
             // Like on the left of previous / play / next, shuffle on the right: five buttons, so

@@ -27,8 +27,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -119,7 +121,9 @@ fun ImmersiveSongRow(
         song.singer.ifBlank { song.album }
     }
     val trackNumStyle = remember(secondary) { Immersive.Body.copy(color = secondary) }
-    val dimmed = !song.playable || com.music.spotui.data.preferences.HiddenSongs.isHidden(song.spotifyTrackId)
+    val online by com.music.spotui.data.offline.OfflineStore.online.collectAsStateWithLifecycle()
+    val offlineUnavailable = !online && !com.music.spotui.data.offline.OfflineStore.isPlayableOffline(song)
+    val dimmed = !song.playable || offlineUnavailable || com.music.spotui.data.preferences.HiddenSongs.isHidden(song.spotifyTrackId)
     RowScaffold(
         title = song.title,
         subtitle = subtitle,

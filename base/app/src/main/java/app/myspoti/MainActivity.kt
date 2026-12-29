@@ -682,6 +682,9 @@ class MainActivity : AppCompatActivity() {
      */
     private fun handle(intent: Intent?) {
         intent ?: return
+        intent.getStringExtra("open_route")?.takeIf { it.isNotBlank() }?.let { route ->
+            com.music.spotui.pendingNotificationRoute.value = route
+        }
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 val link = intent.data?.toString() ?: return

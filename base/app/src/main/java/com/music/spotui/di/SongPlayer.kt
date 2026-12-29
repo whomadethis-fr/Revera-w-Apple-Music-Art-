@@ -287,6 +287,7 @@ object SongPlayer {
     }
 
     private fun handleSoloistHealthFallback(snap: com.music.spotui.soloist.SoloistEngine.FallbackSnapshot) {
+        com.music.spotui.data.PlaybackStatusNotifier.notifyFallbackOnce(Graph.app)
         main.post {
             if (_activeDevice.value != null || LocalPlayer.active.value || YtmWebPlayback.active) return@post
             val uri = snap.trackUri?.takeIf { it.isNotBlank() } ?: _nowPlaying.value.uri.takeIf { it.isNotBlank() } ?: return@post
@@ -453,6 +454,14 @@ object SongPlayer {
                 }
             }
         }
+        scope.launch {
+            com.music.spotui.data.offline.OfflineStore.online
+                .drop(1)
+                .distinctUntilChanged()
+                .collect { online ->
+                    onConnectivityChanged(online)
+                }
+        }
         // T4: the player keeps the ad out of [api.player.state] on purpose (the last song stays
         // there, buffering); its own flag is collected here so the UI can say an ad is on. Only an
         // ad that is still on after AD_SHOW_AFTER_MS is shown: a blocked ad is gone within a second
@@ -541,6 +550,7 @@ object SongPlayer {
         override fun playFromSearch(query: String) { scope.launch { AutoBrowser.playFromSearch(query) } }
         override fun setRemoteVolume(volume: Int) = SongPlayer.setRemoteVolume(volume)
         override fun setShuffle(on: Boolean) = SongPlayer.setShuffle(on)
+        override fun setRepeatMode(mode: Int) = SongPlayer.setRepeatMode(mode)
         override val isEpisode: Boolean get() = SongPlayer.isEpisode
         override fun skipBy(deltaMs: Long) {
             // Past the end of the episode a +15 s is the normal end: on to the next item.
@@ -620,6 +630,7 @@ object SongPlayer {
             id = uri, title = title, artist = p.getString("singer", "").orEmpty(), album = p.getString("album", "").orEmpty(),
             coverUrl = coverUrl.ifBlank { null }, durationMs = durationMs, positionMs = positionMs,
             playing = false, liked = state.likeState.value, shuffle = state.shuffle.value == true,
+            repeatMode = _repeatMode.value,
             episode = uri.startsWith("spotify:episode:") || uri.startsWith("spotify:chapter:"),
         ))
         // Spotify's own queue too: the page's replaces it once it reports.
@@ -884,6 +895,7 @@ object SongPlayer {
             // The car and the lock screen flip what they read here: the local queue's own on an
             // extension's song, or their shuffle button could only ever turn it on (reported).
             shuffle = isShuffleOn(),
+            repeatMode = _repeatMode.value,
             episode = !ad && isEpisode,
             streamed = streamedNow(),
             speed = when {
@@ -1713,6 +1725,33 @@ object SongPlayer {
         if (com.music.spotui.data.DataSaver.active) {
             main.post {
                 android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.data_saver_blocked, android.widget.Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        if (!com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) {
+            val store = com.music.spotui.data.offline.OfflineStore
+            val ctx = if (alone) "" else (contextUri ?: contextRegistry[song]).orEmpty()
+            val candidateSongs = songs ?: ctx.takeIf { it.isNotBlank() }?.let { preservedSongsFor(it) }
+            val playable = candidateSongs.orEmpty()
+                .filter { it.spotifyTrackId.isNotBlank() && store.isDownloaded(it.spotifyTrackId) }
+                .distinctBy { it.spotifyTrackId }
+                .mapNotNull { store.tracks[it.spotifyTrackId]?.let(store::toLocalTrack) }
+            if (playable.isNotEmpty()) {
+                if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || com.music.spotui.soloist.SoloistAudio.isOutputPlaying) {
+                    com.music.spotui.soloist.SoloistEngine.prepareForRemoteTransfer()
+                }
+                LocalPlayer.play(
+                    playable,
+                    0,
+                    shuffle = isShuffleOn(),
+                    context = knownContextName(ctx),
+                    contextUri = ctx,
+                    startMs = 0L,
+                )
+            } else {
+                main.post {
+                    android.widget.Toast.makeText(Graph.app, "Offline — song isn't downloaded", android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
             return
         }
@@ -2637,6 +2676,96 @@ object SongPlayer {
             com.music.spotui.soloist.SoloistEngine.setShuffleSuspending(false)
             val pushed = com.music.spotui.soloist.SoloistEngine.setUpcomingQueueVerified(contextNextUris)
             onResult(pushed)
+        }
+    }
+
+    private data class PreOfflineSnapshot(
+        val trackUri: String,
+        val contextUri: String?,
+        val order: List<String>,
+        val positionMs: Long,
+    )
+
+    @Volatile private var preOfflineSnapshot: PreOfflineSnapshot? = null
+    @Volatile private var offlineNoticeShown = false
+
+    private fun onConnectivityChanged(online: Boolean) {
+        val store = com.music.spotui.data.offline.OfflineStore
+        if (!online) {
+            if (_activeDevice.value != null || LocalPlayer.active.value) return
+            val streamingNow = playing || com.music.spotui.soloist.SoloistEngine.isHandlingPlayback ||
+                com.music.spotui.soloist.SoloistAudio.isOutputPlaying
+            if (!streamingNow) return
+            val np = _nowPlaying.value
+            val curUri = np.uri
+            if (curUri.isBlank()) return
+            val q = _queue.value
+            val orderUris = buildList {
+                if (curUri.isNotBlank()) add(curUri)
+                q.queued.forEach { add(it.uri) }
+                q.nextUp.forEach { add(it.uri) }
+            }.distinct()
+            preOfflineSnapshot = PreOfflineSnapshot(
+                trackUri = curUri,
+                contextUri = np.contextUri.ifBlank { null },
+                order = orderUris,
+                positionMs = getCurrentPosition(),
+            )
+            val queueSongs = buildList {
+                q.current?.let(::add)
+                q.queued.forEach { add(it.song) }
+                q.nextUp.forEach { add(it.song) }
+            }
+            val ctx = np.contextUri.ifBlank { null }
+            val candidates = if (queueSongs.any { store.isPlayableOffline(it) }) {
+                queueSongs
+            } else {
+                ctx?.let { preservedSongsFor(it) }.orEmpty()
+            }
+            val playableTracks = candidates
+                .filter { it.spotifyTrackId.isNotBlank() && store.isDownloaded(it.spotifyTrackId) }
+                .distinctBy { it.spotifyTrackId }
+                .mapNotNull { store.tracks[it.spotifyTrackId]?.let(store::toLocalTrack) }
+                .ifEmpty { store.list().map(store::toLocalTrack) }
+            if (playableTracks.isNotEmpty()) {
+                if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || com.music.spotui.soloist.SoloistAudio.isOutputPlaying) {
+                    com.music.spotui.soloist.SoloistEngine.prepareForRemoteTransfer()
+                } else if (playing) {
+                    intendPaused()
+                    transport(pullBack = false) { api.player.pause() }
+                }
+                if (!offlineNoticeShown) {
+                    offlineNoticeShown = true
+                    com.music.spotui.data.PlaybackStatusNotifier.notifyOfflineOnce(Graph.app)
+                }
+                main.post {
+                    LocalPlayer.play(
+                        playableTracks,
+                        0,
+                        shuffle = isShuffleOn(),
+                        context = if (candidates.isNotEmpty() && ctx != null) knownContextName(ctx) else "Available offline",
+                        contextUri = ctx.orEmpty(),
+                        startMs = 0L,
+                    )
+                }
+            }
+        } else {
+            offlineNoticeShown = false
+            com.music.spotui.data.PlaybackStatusNotifier.resetOffline()
+            val snap = preOfflineSnapshot ?: return
+            preOfflineSnapshot = null
+            if (LocalPlayer.active.value && snap.trackUri.isNotBlank()) {
+                main.post {
+                    LocalPlayer.stop()
+                    playSong(
+                        song = snap.trackUri,
+                        contextUri = snap.contextUri,
+                        order = snap.order.takeIf { it.isNotEmpty() },
+                        positionMs = snap.positionMs,
+                        askExtensions = false,
+                    )
+                }
+            }
         }
     }
 
@@ -5350,6 +5479,7 @@ object SongPlayer {
             Repeat.CONTEXT -> "context"
             Repeat.OFF -> "off"
         }
+        pushNotification(null, false)
         if (_activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback && com.music.spotui.soloist.SoloistEngine.setRepeat(soloistRepeat)) return
         command { api.player.setRepeat(pageRepeat) }
     }

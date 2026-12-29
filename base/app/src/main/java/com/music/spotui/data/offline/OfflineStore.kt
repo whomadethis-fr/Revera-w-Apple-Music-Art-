@@ -2,6 +2,9 @@ package com.music.spotui.data.offline
 import app.myspoti.host.android.AppLog
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Environment
 import androidx.compose.runtime.mutableStateMapOf
@@ -9,6 +12,9 @@ import androidx.compose.runtime.snapshots.SnapshotStateMap
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.LocalTrack
 import com.music.spotui.data.preferences.isPublicDownloads
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -150,12 +156,43 @@ object OfflineStore {
     val notAnswering: SnapshotStateMap<String, String> = mutableStateMapOf()
 
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private val _online = MutableStateFlow(true)
+    val online: StateFlow<Boolean> = _online.asStateFlow()
+    @Volatile private var netCallbackRegistered = false
+
+    fun refreshOnline(context: Context): Boolean {
+        val now = isOnline(context)
+        if (_online.value != now) _online.value = now
+        return now
+    }
+
+    fun isPlayableOffline(song: SongsModel): Boolean {
+        if (song.url.startsWith("content:") || song.url.startsWith("file:")) return true
+        val key = OfflineSongKey.of(song)
+        return key.isNotBlank() && isDownloaded(key)
+    }
 
     fun init(context: Context, onReady: (() -> Unit)? = null) {
         if (::root.isInitialized) return
         val app = context.applicationContext
         root = File(app.filesDir, "offline")
         refreshPublicMode(app)
+        refreshOnline(app)
+        if (!netCallbackRegistered) {
+            val cm = app.getSystemService(ConnectivityManager::class.java)
+            if (cm != null) {
+                runCatching {
+                    cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                        override fun onAvailable(network: Network) { refreshOnline(app) }
+                        override fun onLost(network: Network) { refreshOnline(app) }
+                        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                            refreshOnline(app)
+                        }
+                    })
+                    netCallbackRegistered = true
+                }
+            }
+        }
         Thread({
             // Only the private store's files: a file in the Download folder must never be encrypted.
             val plain = load(root, publishOnMain = true, onPublishedOnMain = onReady).filter { it.parentFile == audioDir }

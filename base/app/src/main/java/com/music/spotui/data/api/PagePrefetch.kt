@@ -1,6 +1,8 @@
 package com.music.spotui.data.api
 import app.myspoti.host.android.AppLog
 
+import com.music.spotui.data.entity.AlbumsModel
+import com.music.spotui.data.entity.ArtistsModel
 import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.di.Graph
 import kotlinx.coroutines.CoroutineScope
@@ -11,13 +13,14 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * The playlists at the top of the library, fetched ahead on Wi-Fi while the app sits idle and
- * kept on storage (not in memory): opening one shows it whole at once, after a restart too, and
- * the network only refreshes it behind. A few pages, refreshed at most every half hour, the
- * oldest deleted; nothing on mobile data or under the data saver.
+ * Prefetches Home, Liked Songs, and top playlists/albums/artists on unmetered Wi-Fi while idle so
+ * opening them is instant (memory or disk cache) and refreshes quietly in the background.
+ * Always respects [com.music.spotui.data.DataSaver.active] and [com.music.spotui.data.DataSaver.metered].
  */
 object PagePrefetch {
     private const val COUNT = 4
+    private const val ALBUM_COUNT = 3
+    private const val ARTIST_COUNT = 3
     /** Pages kept on storage: the prefetched ones plus the most recent playlists the user opened. */
     const val KEEP = 12
     private const val IDLE_MS = 20_000L
@@ -29,6 +32,11 @@ object PagePrefetch {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var lastRun = 0L
 
+    private fun prefetchBlocked(): Boolean =
+        com.music.spotui.data.DataSaver.active ||
+            com.music.spotui.data.DataSaver.metered ||
+            !com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)
+
     /**
      * At startup, once the player is ready: the library as last saved, so the prefetch does not
      * wait for the Library tab to be opened.
@@ -36,6 +44,7 @@ object PagePrefetch {
     fun start() {
         scope.launch {
             if (kotlinx.coroutines.withTimeoutOrNull(60_000) { app.myspoti.host.android.MyspotiRuntime.api.ready.first { it } } == null) return@launch
+            if (prefetchBlocked()) return@launch
             val root = Api.HomeCache.libraryRoot ?: ScreenCache.libraryRoot.read() ?: return@launch
             schedule(root)
         }
@@ -43,18 +52,49 @@ object PagePrefetch {
 
     /** Called with the library's first level each time it is read; runs at most every 10 minutes. */
     fun schedule(entries: List<LibraryEntry>) {
+        if (prefetchBlocked()) return
         val now = System.currentTimeMillis()
         if (now - lastRun < MIN_GAP_MS) return
         lastRun = now
-        val ids = entries.asSequence()
+        val playlistIds = entries.asSequence()
             .filter { it.isPlaylist && it.uri.startsWith("spotify:playlist:") }
             .map { it.uri.substringAfterLast(':') }
             .take(COUNT).toList()
-        if (ids.isEmpty()) return
+        val albumIds = entries.asSequence()
+            .filter { !it.isPlaylist && it.uri.startsWith("spotify:album:") }
+            .map { it.uri.substringAfterLast(':') }
+            .take(ALBUM_COUNT).toList()
+        val artistTargets = (Api.HomeCache.home?.sections.orEmpty()
+            .flatMap { it.items }
+            .filterIsInstance<ArtistsModel>()
+            .map { it.name to it.id } +
+            entries.asSequence()
+                .filter { it.uri.startsWith("spotify:artist:") }
+                .map { it.name to it.uri.substringAfterLast(':') })
+            .distinctBy { it.second.ifBlank { it.first } }
+            .take(ARTIST_COUNT).toList()
+        val homeAlbumIds = Api.HomeCache.home?.sections.orEmpty()
+            .flatMap { it.items }
+            .filterIsInstance<AlbumsModel>()
+            .map { it.id }
+            .filter { it.isNotBlank() }
+            .take(ALBUM_COUNT).toList()
+        val allAlbums = (albumIds + homeAlbumIds).distinct().take(ALBUM_COUNT)
+
         scope.launch {
             delay(IDLE_MS)
-            for (id in ids) {
-                if (com.music.spotui.data.DataSaver.metered) return@launch
+            if (prefetchBlocked()) return@launch
+            if (Api.HomeCache.home == null && ScreenCache.home.read() == null) {
+                runCatching { Graph.api.getHomeFeed().first { it is Response.Success || it is Response.Error } }
+                delay(1_000)
+            }
+            if (prefetchBlocked()) return@launch
+            if (ScreenCache.liked.read() == null) {
+                runCatching { Graph.api.getLikedPage().first { it is Response.Success || it is Response.Error } }
+                delay(1_000)
+            }
+            for (id in playlistIds) {
+                if (prefetchBlocked()) return@launch
                 val saved = ScreenCache.pageSavedAt(id)
                 if (saved != null && System.currentTimeMillis() - saved < FRESH_MS) continue
                 val page = runCatching {
@@ -63,9 +103,28 @@ object PagePrefetch {
                 val kept = (page as? Response.Success)?.data?.takeIf { it.tracks.isNotEmpty() && it.tracks.size <= MAX_TRACKS }
                 kept?.let { ScreenCache.page(id).write(it) }
                 AppLog.d("prefetch playlist ${id.take(6)}…: ${kept?.tracks?.size?.let { "$it songs kept on storage" } ?: "not kept"}")
-                delay(1_500) // one after the other, gently
+                delay(1_500)
+            }
+            for (id in allAlbums) {
+                if (prefetchBlocked()) return@launch
+                if (ScreenCache.albumPage(id).read() != null) continue
+                runCatching {
+                    Graph.api.getAlbumPage(id).first { it is Response.Success || it is Response.Error }
+                }
+                delay(1_200)
+            }
+            for ((name, id) in artistTargets) {
+                if (prefetchBlocked()) return@launch
+                if (id.isNotBlank() && ScreenCache.artistPage(id).read() != null) continue
+                runCatching {
+                    Graph.api.getArtistOverview(name, knownArtistId = id, warmOnly = true)
+                        .first { it is Response.Success || it is Response.Error }
+                }
+                delay(1_200)
             }
             ScreenCache.prunePages(KEEP)
+            ScreenCache.pruneAlbumPages(KEEP)
+            ScreenCache.pruneArtistPages(KEEP)
         }
     }
 

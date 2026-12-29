@@ -53,6 +53,17 @@ object ScreenCache {
         }
     }
 
+    /** An artist page opened before, one file per artist: opens immediately from disk, refreshed behind. */
+    fun artistPage(id: String) = Entry("artist_page_$id", com.music.spotui.data.entity.ArtistOverviewModel.serializer())
+
+    /** Keeps the [keep] most recent artist pages on storage and deletes the others. */
+    fun pruneArtistPages(keep: Int) {
+        io.launch {
+            dir.listFiles { f -> f.name.startsWith("artist_page_") && f.name.endsWith(".json") }
+                ?.sortedByDescending { it.lastModified() }?.drop(keep)?.forEach { it.delete() }
+        }
+    }
+
     /** A playlist page fetched ahead (see PagePrefetch), one file per playlist. */
     fun page(id: String) = Entry("page_$id", com.music.spotui.data.entity.ContextPageModel.serializer())
 
@@ -75,17 +86,35 @@ object ScreenCache {
         }
     }
 
+    @Volatile private var clearEpoch: Int = 0
+
     class Entry<T>(private val name: String, private val serializer: KSerializer<T>) {
         private val file get() = AtomicFile(File(dir, "$name.json"))
+        @Volatile private var mem: T? = null
+        @Volatile private var memEpoch: Int = -1
 
-        /** Blocking read: call from a background thread. */
-        fun read(): T? = runCatching {
-            if (!file.baseFile.exists()) return null
-            json.decodeFromString(serializer, file.readFully().decodeToString())
-        }.onFailure { Log.w(TAG, "drop unreadable $name: ${it.javaClass.simpleName}"); runCatching { file.delete() } }.getOrNull()
+        /** Fast memory hit or blocking disk read: call from a background thread. */
+        fun read(): T? {
+            val epoch = clearEpoch
+            val cached = mem
+            if (cached != null && memEpoch == epoch) return cached
+            val loaded = runCatching {
+                if (!file.baseFile.exists()) return null
+                json.decodeFromString(serializer, file.readFully().decodeToString())
+            }.onFailure { Log.w(TAG, "drop unreadable $name: ${it.javaClass.simpleName}"); runCatching { file.delete() } }.getOrNull()
+            if (loaded != null && clearEpoch == epoch) {
+                mem = loaded
+                memEpoch = epoch
+            }
+            return loaded
+        }
 
         fun write(value: T) {
+            val epoch = clearEpoch
+            mem = value
+            memEpoch = epoch
             io.launch {
+                if (clearEpoch != epoch) return@launch
                 runCatching {
                     val f = file
                     val out = f.startWrite()
@@ -99,5 +128,15 @@ object ScreenCache {
     }
 
     /** Logout / account switch. */
-    fun clear() { io.launch { dir.listFiles()?.forEach { it.delete() } } }
+    fun clear() {
+        clearEpoch++
+        io.launch { dir.listFiles()?.forEach { it.delete() } }
+    }
+}
+
+object PagePerf {
+    fun record(page: String, source: String, startMs: Long) {
+        val elapsed = (android.os.SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
+        app.myspoti.host.android.AppLog.d("[PERF] page=$page source=$source ms=$elapsed")
+    }
 }

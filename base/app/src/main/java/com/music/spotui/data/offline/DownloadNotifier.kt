@@ -67,9 +67,14 @@ internal object DownloadNotifier {
                 CHANNEL, context.getString(R.string.download_notify_channel), NotificationManager.IMPORTANCE_LOW,
             ))
         }
-        val open = PendingIntent.getActivity(context, ID, Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val open = PendingIntent.getActivity(
+            context,
+            ID,
+            Intent(context, MainActivity::class.java)
+                .putExtra("open_route", com.music.spotui.ui.navigation.Routes.Downloads.route)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         val names = state.current.take(4)
         val title = context.getString(R.string.download_notify_remaining, state.remaining)
         val detail = if (names.isEmpty()) context.getString(R.string.download_notify_waiting)
