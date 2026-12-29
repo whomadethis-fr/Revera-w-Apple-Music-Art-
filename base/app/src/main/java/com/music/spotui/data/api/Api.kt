@@ -459,40 +459,44 @@ class Api constructor(
         )
     }
 
-    /** Tracks, albums, artists and playlists in parallel, then podcasts and episodes. */
+    /** Tracks, albums, artists, playlists, podcasts and episodes in parallel, then lyrics. */
     suspend fun searchEverything(query: String): Flow<Response<SearchResults>> = flow {
         emit(Response.Loading())
         if (query.isBlank()) { emit(Response.Success(SearchResults())); return@flow }
         if (!readyToRead()) { emit(Response.Error(notSignedIn())); return@flow }
-        val music = searchRequest { api.search.all(query, limit = 20) }.getOrElse {
-            Log.e("Api", "searchEverything failed", it); emit(Response.Error(it.message ?: "error")); return@flow
-        }
-        val base = SearchResults(
-            songs = music.tracks.items.map(::songOf),
-            albums = music.albums.items.map(::albumOf),
-            artists = music.artists.items.map(::artistOf),
-            playlists = music.playlists.items.map(::playlistEntry),
-        )
-        emit(Response.Success(base))
-        val (shows, episodes, lyricHits) = coroutineScope {
-            val s = async {
+        coroutineScope {
+            val showsDeferred = async {
                 if (!Features.PODCASTS) emptyList()
                 else searchRequest { api.search.shows(query, limit = 12).items }.getOrDefault(emptyList())
             }
-            val e = async {
+            val episodesDeferred = async {
                 if (!Features.PODCASTS) emptyList()
                 else searchRequest { api.search.episodes(query, limit = 12).items }.getOrDefault(emptyList())
             }
-            val l = async {
+            val music = searchRequest { api.search.all(query, limit = 20) }.getOrElse {
+                showsDeferred.cancel()
+                episodesDeferred.cancel()
+                Log.e("Api", "searchEverything failed", it); emit(Response.Error(it.message ?: "error")); return@coroutineScope
+            }
+            val base = SearchResults(
+                songs = music.tracks.items.map(::songOf),
+                albums = music.albums.items.map(::albumOf),
+                artists = music.artists.items.map(::artistOf),
+                playlists = music.playlists.items.map(::playlistEntry),
+            )
+            emit(Response.Success(base))
+            val lyricsDeferred = async {
                 runCatching { LyricsSearch.search(query, base.songs, ::songOf) }.getOrDefault(emptyList())
             }
-            Triple(s.await(), e.await(), l.await())
+            val shows = showsDeferred.await()
+            val episodes = episodesDeferred.await()
+            val lyricHits = lyricsDeferred.await()
+            if (shows.isNotEmpty() || episodes.isNotEmpty() || lyricHits.isNotEmpty()) emit(Response.Success(base.copy(
+                shows = shows.map { PodcastModel(it.uri.substringAfterLast(':'), it.title, it.subtitle.orEmpty(), cover(it.images)) },
+                episodes = episodes.map(::episodeSong),
+                lyricMatches = lyricHits,
+            )))
         }
-        if (shows.isNotEmpty() || episodes.isNotEmpty() || lyricHits.isNotEmpty()) emit(Response.Success(base.copy(
-            shows = shows.map { PodcastModel(it.uri.substringAfterLast(':'), it.title, it.subtitle.orEmpty(), cover(it.images)) },
-            episodes = episodes.map(::episodeSong),
-            lyricMatches = lyricHits,
-        )))
     }
 
     // ── Podcasts ──

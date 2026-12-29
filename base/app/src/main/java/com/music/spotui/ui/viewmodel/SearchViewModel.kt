@@ -228,9 +228,15 @@ class SearchViewModel constructor(
         com.music.spotui.di.SongPlayer.playSong(song.url, context, songs = listOf(song), alone = true)
     }
 
+    private var localPreviewJob: Job? = null
     private var lastSubmittedNorm = ""
 
-    fun search(query: String) = runSearchInternal(query)
+    fun search(query: String) = runSearchInternal(query, immediate = false)
+
+    fun searchNow(query: String) {
+        lastSubmittedNorm = ""
+        runSearchInternal(query, immediate = true)
+    }
 
     private fun refreshSuggestions(trimmed: String) {
         if (trimmed.isBlank()) {
@@ -257,12 +263,13 @@ class SearchViewModel constructor(
         }
     }
 
-    private fun runSearchInternal(query: String) {
+    private fun runSearchInternal(query: String, immediate: Boolean = false) {
         this.query = query
         val trimmed = query.trim()
         val norm = trimmed.lowercase()
         if (norm.isBlank()) {
             searchJob?.cancel()
+            localPreviewJob?.cancel()
             suggestionJob?.cancel()
             profileJob?.cancel()
             lastSubmittedNorm = ""
@@ -279,6 +286,7 @@ class SearchViewModel constructor(
         // Cache hit: zero-delay display using pre-ranked snapshot.
         RecentSearches.get(query)?.let { cached ->
             searchJob?.cancel()
+            localPreviewJob?.cancel()
             lastSubmittedNorm = norm
             _rankedState.value = RankedSearchSnapshot(
                 query = query,
@@ -292,32 +300,60 @@ class SearchViewModel constructor(
             return
         }
 
-        if (norm == lastSubmittedNorm && searchJob?.isActive == true) return
+        if (!immediate && norm == lastSubmittedNorm && searchJob?.isActive == true) return
         searchJob?.cancel()
+        localPreviewJob?.cancel()
         lastSubmittedNorm = norm
 
+        // Instant 0 ms local library & offline downloads preview while Spotify catalog loads.
+        localPreviewJob = viewModelScope.launch(Dispatchers.Default) {
+            val local = runCatching { SearchRanker.searchLocalLibrary(trimmed) }.getOrNull() ?: return@launch
+            val hasLocal = local.songs.isNotEmpty() || local.albums.isNotEmpty() ||
+                local.artists.isNotEmpty() || local.playlists.isNotEmpty()
+            if (!hasLocal) return@launch
+            val rankedLocal = SearchRanker.rank(trimmed, local)
+            if (this@SearchViewModel.query.trim().lowercase() == norm &&
+                (_rankedState.value.query.trim().lowercase() != norm || _rankedState.value.hasInstantPreview)
+            ) {
+                _rankedState.value = RankedSearchSnapshot(
+                    query = this@SearchViewModel.query,
+                    rawCatalog = local,
+                    effective = local,
+                    ranked = rankedLocal,
+                    hasInstantPreview = true,
+                )
+                _results.value = Response.Success(local)
+                _songs.value = Response.Success(local.songs)
+            }
+        }
+
         searchJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(85) // Crisp debounce: instant feel without firing on every keystroke
+            if (!immediate) delay(85) // Crisp debounce: instant feel without firing on every keystroke
             var lastCatalog: SearchResults? = null
             var lastRanked: RankedSearchResults? = null
             repository.searchEverything(trimmed).collect { result ->
                 when (result) {
                     is Response.Loading -> {
-                        if ((_results.value as? Response.Success)?.data?.let { it != SearchResults() } != true) {
+                        val snap = _rankedState.value
+                        val hasPreviewForQuery = snap.hasInstantPreview && snap.query.trim().lowercase() == norm
+                        if (!hasPreviewForQuery &&
+                            (_results.value as? Response.Success)?.data?.let { it != SearchResults() } != true
+                        ) {
                             _results.value = result
                             _songs.value = Response.Loading()
                         }
                     }
                     is Response.Success -> {
+                        localPreviewJob?.cancel()
                         val catalogData = result.data
                         lastCatalog = catalogData
                         val ranked = withContext(Dispatchers.Default) {
                             SearchRanker.rank(trimmed, catalogData)
                         }
                         lastRanked = ranked
-                        if (query.trim().lowercase() == norm) {
+                        if (this@SearchViewModel.query.trim().lowercase() == norm) {
                             _rankedState.value = RankedSearchSnapshot(
-                                query = query,
+                                query = this@SearchViewModel.query,
                                 rawCatalog = catalogData,
                                 effective = catalogData,
                                 ranked = ranked,
@@ -328,8 +364,12 @@ class SearchViewModel constructor(
                         }
                     }
                     is Response.Error -> {
-                        _results.value = result
-                        _songs.value = Response.Error(result.error)
+                        val snap = _rankedState.value
+                        val hasPreviewForQuery = snap.hasInstantPreview && snap.query.trim().lowercase() == norm
+                        if (!hasPreviewForQuery) {
+                            _results.value = result
+                            _songs.value = Response.Error(result.error)
+                        }
                     }
                 }
             }

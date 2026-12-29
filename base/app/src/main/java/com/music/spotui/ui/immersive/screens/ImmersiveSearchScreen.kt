@@ -216,7 +216,7 @@ fun ImmersiveSearchScreen(navController: NavController) {
                         ImmersiveSearchField(
                             query = text,
                             onQueryChange = { vm.search(it) },
-                            onSubmit = { vm.search(text) },
+                            onSubmit = { vm.searchNow(text); dismissKeyboard() },
                             focusRequester = fieldFocus,
                             placeholder = stringResource(R.string.search_header_field_hint),
                             selectAllToken = selectAllToken,
@@ -276,7 +276,7 @@ fun ImmersiveSearchScreen(navController: NavController) {
                 // The completions for what is typed: one tap searches it.
                 if (suggestions.isNotEmpty() && filter != SearchFilter.Lyrics) {
                     items(suggestions, key = { term -> "suggest:${term.lowercase()}" }) { term ->
-                        SuggestionRow(term) { vm.search(term) }
+                        SuggestionRow(term) { vm.searchNow(term); dismissKeyboard() }
                     }
                 }
                 searchResults(
