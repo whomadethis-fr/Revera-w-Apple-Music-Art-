@@ -67,6 +67,7 @@ fun ImmersiveButton(
     val fill by animateColorAsState(if (filled) Immersive.Accent else Immersive.Raised, stateFade(reduce), label = "buttonFill")
     Row(
         modifier = modifier
+            .toggleSquash(filled to icon, squashX = 1.05f, squashY = 0.91f)
             .immersiveClickable(onClick = onClick, enabled = enabled)
             .height(ImmersiveActionButtonHeight)
             .clip(shape)
@@ -103,6 +104,7 @@ fun ImmersiveCircleButton(
     val shownTint by animateColorAsState(tint, stateFade(rememberReduceMotion()), label = "circleTint")
     Box(
         modifier = modifier
+            .toggleSquash(icon to tint, squashX = 1.08f, squashY = 0.88f)
             .immersiveClickable(onClick = onClick)
             .size(size)
             .clip(CircleShape)

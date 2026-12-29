@@ -5,6 +5,8 @@
 package com.music.spotui.ui.immersive.player
 
 import androidx.annotation.DrawableRes
+import com.music.spotui.ui.immersive.components.pressScale
+import com.music.spotui.ui.immersive.components.toggleSquash
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -1215,13 +1217,16 @@ private fun PillSegment(
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "pillSegmentTint",
     )
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .width(width)
             .height(BOTTOM_ACTION_SIZE)
+            .toggleSquash(highlighted to icon, squashX = 1.08f, squashY = 0.88f)
+            .pressScale(interaction, pressedScale = 0.90f)
             .background(bg)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interaction,
                 indication = null,
             ) {
                 Haptics.toggle(!highlighted)
@@ -1268,15 +1273,18 @@ private fun BottomGlyph(
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "bottomGlyphTint",
     )
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .size(BOTTOM_ACTION_SIZE)
+            .toggleSquash(highlighted, squashX = 1.08f, squashY = 0.88f)
+            .pressScale(interaction, pressedScale = 0.90f, enabled = enabled)
             .clip(CircleShape)
             .background(bg)
             .then(if (enabled) Modifier else Modifier.alpha(0.3f))
             .clickable(
                 enabled = enabled,
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interaction,
                 indication = null,
             ) {
                 Haptics.toggle(!highlighted)

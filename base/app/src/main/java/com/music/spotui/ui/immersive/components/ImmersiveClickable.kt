@@ -63,3 +63,67 @@ fun Modifier.immersiveClickable(
             },
         )
 }
+
+/**
+ * Tactile press-down scale for custom clickables that manage their own [MutableInteractionSource].
+ */
+fun Modifier.pressScale(
+    interactionSource: MutableInteractionSource,
+    pressedScale: Float = 0.92f,
+    enabled: Boolean = true,
+): Modifier = composed {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && pressed) pressedScale else 1f,
+        animationSpec = if (reduceMotion) androidx.compose.animation.core.snap()
+        else com.music.spotui.ui.immersive.motion.ImmersiveMotion.pressSpring(),
+        label = "pressScale",
+    )
+    this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/**
+ * BitChord-style toggle squash: when [state] changes after first composition, briefly squashes
+ * horizontally/vertically and rebounds to `1f` with [ImmersiveMotion.bouncySpring]. No-op on first
+ * display and under Reduce Motion.
+ */
+fun Modifier.toggleSquash(
+    state: Any?,
+    squashX: Float = 1.07f,
+    squashY: Float = 0.89f,
+): Modifier = composed {
+    val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
+    val scaleXAnim = remember { androidx.compose.animation.core.Animatable(1f) }
+    val scaleYAnim = remember { androidx.compose.animation.core.Animatable(1f) }
+    val lastState = remember { androidx.compose.runtime.mutableStateOf(state) }
+
+    androidx.compose.runtime.LaunchedEffect(state, reduceMotion) {
+        if (lastState.value == state) return@LaunchedEffect
+        lastState.value = state
+        if (reduceMotion) {
+            scaleXAnim.snapTo(1f)
+            scaleYAnim.snapTo(1f)
+            return@LaunchedEffect
+        }
+        scaleXAnim.snapTo(squashX)
+        scaleYAnim.snapTo(squashY)
+        kotlinx.coroutines.coroutineScope {
+            kotlinx.coroutines.launch {
+                scaleXAnim.animateTo(1f, com.music.spotui.ui.immersive.motion.ImmersiveMotion.bouncySpring())
+            }
+            kotlinx.coroutines.launch {
+                scaleYAnim.animateTo(1f, com.music.spotui.ui.immersive.motion.ImmersiveMotion.bouncySpring())
+            }
+        }
+    }
+
+    this.graphicsLayer {
+        scaleX = scaleXAnim.value
+        scaleY = scaleYAnim.value
+    }
+}
+
