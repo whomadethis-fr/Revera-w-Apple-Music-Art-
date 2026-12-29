@@ -8,6 +8,12 @@ on:
     branches: ["**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      build_debug_apk:
+        description: "Skip unit tests and build Debug APK"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -37,6 +43,7 @@ jobs:
       # testDebugUnitTest, the JVM modules (extensions, api-spotify, host-cdp) run test.
       # The live tests in host-cdp skip themselves without a browser to drive.
       - name: Unit tests
+        if: ${{ !inputs.build_debug_apk }}
         run: ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :extensions:test :api-spotify:test :host-cdp:test
 
       - name: Test reports
