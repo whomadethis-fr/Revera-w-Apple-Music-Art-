@@ -1047,12 +1047,23 @@ object SoloistEngine {
     /** Transfers active Spotify Connect playback onto this phone's Soloist device. */
     suspend fun transferHere(play: Boolean = false): Boolean {
         if (!MyspotiRuntime.isStarted) return false
-        val id = ensureConnectDeviceId(forceRefresh = false) ?: return false
+        var id = ensureConnectDeviceId(forceRefresh = false) ?: return false
         val resumeSeekTarget = if (play) pendingPausedSeekMs else null
-        val ok = runCatching {
+        var ok = runCatching {
             MyspotiRuntime.spotify.devices.transfer(id, play)
             true
         }.onFailure { Log.w(TAG, "transfer to Soloist failed: ${it.message}") }.getOrDefault(false)
+        if (!ok) {
+            staleDeviceIds.add(id)
+            val refreshedId = ensureConnectDeviceId(forceRefresh = true)
+            if (refreshedId != null && refreshedId != id) {
+                id = refreshedId
+                ok = runCatching {
+                    MyspotiRuntime.spotify.devices.transfer(id, play)
+                    true
+                }.onFailure { Log.w(TAG, "transfer retry to Soloist failed: ${it.message}") }.getOrDefault(false)
+            }
+        }
         diag("transferHere id=${id.take(10)} play=$play ok=$ok seekTarget=$resumeSeekTarget")
         if (ok) {
             app?.let { com.music.spotui.di.NativeAudio.leaveForRemoteDevice(SoloistNames.connectName(it)) }

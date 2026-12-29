@@ -497,7 +497,10 @@ object SoloistAudio {
                         writtenBytes = out.write(bytes, 0, length, AudioTrack.WRITE_BLOCKING)
                         writtenSampleBytes = 2
                     }
-                    if (writtenBytes > 0) {
+                    if (writtenBytes < 0) {
+                        Log.w(TAG, "AudioTrack write error ($writtenBytes); recreating track")
+                        releaseTrack()
+                    } else if (writtenBytes > 0) {
                         val bytesPerFrame = channels * writtenSampleBytes
                         if (bytesPerFrame > 0) {
                             writtenFrames.addAndGet((writtenBytes / bytesPerFrame).toLong())
