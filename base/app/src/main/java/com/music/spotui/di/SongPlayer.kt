@@ -2627,6 +2627,19 @@ object SongPlayer {
         }
     }
 
+    internal fun pushSoloistUpcomingFromShuffle(
+        contextNextUris: List<String>,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        if (_activeDevice.value != null || !com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) return
+        soloistQueuePushJob?.cancel()
+        soloistQueuePushJob = scope.launch(Dispatchers.IO) {
+            com.music.spotui.soloist.SoloistEngine.setShuffleSuspending(false)
+            val pushed = com.music.spotui.soloist.SoloistEngine.setUpcomingQueueVerified(contextNextUris)
+            onResult(pushed)
+        }
+    }
+
     private fun syncSoloistOwnedQueue(
         currentUri: String,
         currentSong: SongsModel?,
@@ -6784,7 +6797,7 @@ object SongPlayer {
                             shuffle = false,
                         )
                     } else {
-                        com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(liveQ.nextUp.map { it.uri })
+                        com.music.spotui.soloist.SoloistEngine.setUpcomingQueueVerified(liveQ.nextUp.map { it.uri })
                     }
                 }
                 return

@@ -4,6 +4,9 @@
 package com.music.spotui.soloist
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.StatFs
 import android.util.Log
 import app.myspoti.host.android.AppLog
@@ -22,6 +25,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -136,6 +141,7 @@ object SoloistEngine {
     @Volatile private var wsReconnects = 0
     @Volatile private var activeKeyForRedact = ""
     @Volatile private var qualityAppliedRestart = false
+    @Volatile private var pendingQualityRestart = false
     /** When true, user explicitly switched away from Soloist to Native/Web playback for this session. */
     @Volatile var bypassedForAlternateSource: Boolean = false
         private set
@@ -151,8 +157,70 @@ object SoloistEngine {
     private val wsEventSeq = AtomicInteger(0)
     private val wsWaiters = ArrayList<CompletableDeferred<Unit>>()
     private val queuePushSeq = AtomicInteger(0)
+    private val queuePushMutex = Mutex()
     @Volatile private var lastSetQueueSignature: String = ""
     @Volatile private var lastSetQueueAtMs: Long = 0L
+
+    @Volatile private var networkCallbackRegistered = false
+    @Volatile private var lastNetworkCheckAtMs: Long = 0L
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = onNetworkChanged()
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                onNetworkChanged()
+            }
+        }
+    }
+
+    private fun onNetworkChanged() {
+        val ctx = app ?: return
+        if (stopping || !isEnabled(ctx) || process?.isAlive != true) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastNetworkCheckAtMs < 2_000L) return
+        lastNetworkCheckAtMs = now
+        val port = _state.value.socketPort
+        if (socket == null && port != null) {
+            wsReconnects = 0
+            connectSocket(ctx, port)
+        } else if (socket != null) {
+            requestStateSync()
+            if (!_state.value.loggedIn) {
+                scheduleOfflineRetry(ctx)
+            }
+        }
+    }
+
+    private fun registerNetworkCallback(ctx: Context) {
+        if (networkCallbackRegistered) return
+        val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return
+        runCatching {
+            cm.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
+        }
+    }
+
+    private fun unregisterNetworkCallback(ctx: Context) {
+        if (!networkCallbackRegistered) return
+        val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return
+        networkCallbackRegistered = false
+        runCatching { cm.unregisterNetworkCallback(networkCallback) }
+    }
+
+    private fun maybeRunDeferredQualityRestart(ctx: Context) {
+        if (!pendingQualityRestart || qualityAppliedRestart || stopping || !isEnabled(ctx)) return
+        scope.launch {
+            delay(1_200L)
+            if (pendingQualityRestart && !qualityAppliedRestart && !stopping &&
+                isEnabled(ctx) && process?.isAlive == true &&
+                !_state.value.playing && !SoloistAudio.isOutputPlaying
+            ) {
+                pendingQualityRestart = false
+                qualityAppliedRestart = true
+                say("running deferred quality restart now that playback is idle")
+                restart(ctx)
+            }
+        }
+    }
 
     /** Pause -> seek -> resume state so a stalled paused seek recovers cleanly on resume. */
     @Volatile private var pendingPausedSeekMs: Long? = null
@@ -898,6 +966,7 @@ object SoloistEngine {
             launching = true
             stopping = false
         }
+        registerNetworkCallback(ctx)
         Thread({
             loadLyricsOffset(ctx)
             if (warmCache) warmKnownDurationsFromCache(ctx)
@@ -936,6 +1005,7 @@ object SoloistEngine {
             oldProc = process
             process = null
         }
+        app?.let(::unregisterNetworkCallback)
         stateHeartbeatJob?.cancel()
         stateHeartbeatJob = null
         resumeWatchdogJob?.cancel()
@@ -1560,9 +1630,9 @@ object SoloistEngine {
         upcomingUris: List<String>,
         force: Boolean = false,
         promoteHeadToQueueCount: Int = 0,
-    ): Boolean {
-        var soloistId = ensureConnectDeviceId(forceRefresh = false) ?: return false
-        if (!MyspotiRuntime.isStarted) return false
+    ): Boolean = queuePushMutex.withLock {
+        var soloistId = ensureConnectDeviceId(forceRefresh = false) ?: return@withLock false
+        if (!MyspotiRuntime.isStarted) return@withLock false
         val handQueued = com.music.spotui.di.SongPlayer.engineQueue.value.queued
             .mapNotNull { item -> item.uri.takeIf { it.startsWith("spotify:") }?.let { it to item.uid } }
         val contextSlice = upcomingUris.asSequence()
@@ -1573,7 +1643,7 @@ object SoloistEngine {
         val sig = "$promoteHeadToQueueCount|${handQueued.joinToString(",") { it.first }}|${contextSlice.joinToString(",")}"
         val nowMs = android.os.SystemClock.elapsedRealtime()
         if (!force && sig == lastSetQueueSignature && nowMs - lastSetQueueAtMs < 2_500L) {
-            return true
+            return@withLock true
         }
         lastSetQueueSignature = sig
         lastSetQueueAtMs = nowMs
@@ -1613,7 +1683,7 @@ object SoloistEngine {
         repeat(2) { attempt ->
             val fromId = resolveFromDeviceId(soloistId)
             val url = "https://spclient.wg.spotify.com/connect-state/v1/player/command/from/$fromId/to/$soloistId"
-            val res = runCatching { MyspotiRuntime.spotify.http.send("POST", url, body) }.getOrNull() ?: return false
+            val res = runCatching { MyspotiRuntime.spotify.http.send("POST", url, body) }.getOrNull() ?: return@withLock false
             diag("setUpcomingQueue queued=${handQueued.size} ctxWindow=${contextSlice.size} promote=$promoteHeadToQueueCount http=${res.first}")
             if (res.first in 200..299) {
                 scope.launch {
@@ -1621,7 +1691,7 @@ object SoloistEngine {
                     requestQueueSync()
                     requestStateSync()
                 }
-                return true
+                return@withLock true
             }
             if ((res.first == 404 || res.first == 410) && attempt == 0) {
                 val refreshed = ensureConnectDeviceId(forceRefresh = true)
@@ -1632,9 +1702,9 @@ object SoloistEngine {
                 }
             }
             Log.w(TAG, "Connect set_queue failed (${res.first}): ${res.second.take(120)}")
-            return false
+            return@withLock false
         }
-        return false
+        false
     }
 
     /** Jumps directly to a queued or upcoming item via Spotify Connect `skip_next` on Soloist. */
@@ -1648,16 +1718,6 @@ object SoloistEngine {
         SoloistAudio.prepareForTrackStart()
         app?.let { armSkipFlag(it) }
         resetClockAnchor()
-        if (_state.value.active && socket != null) {
-            val wsSeq = wsEventSeq.get()
-            if (sendCommand("play", "uri" to cleaned) &&
-                awaitWsTrackConfirmation(cleaned, playGeneration.get(), wsSeq, timeoutMs = 1_200L)
-            ) {
-                app?.let { com.music.spotui.di.NativeAudio.leaveForRemoteDevice(SoloistNames.connectName(it)) }
-                diag("skipToTrack_ws_ok track=$cleaned")
-                return true
-            }
-        }
         val soloistId = ensureConnectDeviceId(forceRefresh = false) ?: return false
         if (!MyspotiRuntime.isStarted) return false
         val fromId = resolveFromDeviceId(soloistId)
@@ -1680,14 +1740,6 @@ object SoloistEngine {
             _state.update { it.copy(active = true) }
             if (awaitWsTrackConfirmation(cleaned, playGeneration.get(), seqBefore, timeoutMs = 1_500L)) {
                 return true
-            }
-            if (socket != null) {
-                val wsSeq = wsEventSeq.get()
-                if (sendCommand("play", "uri" to cleaned) &&
-                    awaitWsTrackConfirmation(cleaned, playGeneration.get(), wsSeq, timeoutMs = 1_500L)
-                ) {
-                    return true
-                }
             }
             return false
         }
@@ -1880,7 +1932,9 @@ object SoloistEngine {
         pausedTrack = _state.value.confirmedTrackUri ?: _state.value.trackUri
         Log.d(TAG, "pause at heard position $pausedAtMs ms")
         SoloistAudio.pauseOutputNow()
-        return sendCommand("pause")
+        val sent = sendCommand("pause")
+        app?.let(::maybeRunDeferredQualityRestart)
+        return sent
     }
     fun next(): Boolean {
         pausedAtMs = -1L
@@ -2022,9 +2076,9 @@ object SoloistEngine {
         }
         val sent = firstOk && secondOk
         val soloistId = _state.value.deviceId?.takeIf { it.isNotBlank() && it !in staleDeviceIds }
-        if (sent || soloistId != null) {
+        if (sent) {
             _state.update { it.copy(repeat = mode) }
-            if (sent) scope.launch { delay(180L); requestStateSync() }
+            scope.launch { delay(180L); requestStateSync() }
             if (soloistId != null && MyspotiRuntime.isStarted) {
                 scope.launch {
                     val fromId = resolveFromDeviceId(soloistId)
@@ -2041,7 +2095,7 @@ object SoloistEngine {
                 }
             }
         }
-        return sent || soloistId != null
+        return sent
     }
 
     // ------------------------------------------------------------- Process lifecycle
@@ -2369,16 +2423,24 @@ object SoloistEngine {
         if (!bypassedForAlternateSource && isEnabled(ctx)) {
             com.music.spotui.di.NativeAudio.leaveForRemoteDevice(SoloistNames.connectName(ctx))
         }
-        if (prefsUpdated && !qualityAppliedRestart && isEnabled(ctx) && !_state.value.playing && playGeneration.get() == 0) {
-            qualityAppliedRestart = true
-            say("applied quality=${quality(ctx)} to account prefs; restarting once to enable FLAC")
-            scope.launch {
-                delay(1_500L)
-                if (!stopping && isEnabled(ctx) && process?.isAlive == true && !_state.value.playing && playGeneration.get() == 0) {
-                    restart(ctx)
+        if (prefsUpdated && !qualityAppliedRestart && isEnabled(ctx)) {
+            if (!_state.value.playing && playGeneration.get() == 0) {
+                pendingQualityRestart = false
+                say("applied quality=${quality(ctx)} to account prefs; restarting once to enable FLAC")
+                scope.launch {
+                    delay(1_500L)
+                    if (!stopping && isEnabled(ctx) && process?.isAlive == true && !_state.value.playing && playGeneration.get() == 0) {
+                        qualityAppliedRestart = true
+                        restart(ctx)
+                    } else if (!stopping && isEnabled(ctx) && !qualityAppliedRestart) {
+                        pendingQualityRestart = true
+                    }
                 }
+                return
+            } else {
+                pendingQualityRestart = true
+                say("applied quality=${quality(ctx)} to account prefs; deferring restart until playback is idle")
             }
-            return
         }
         if (_state.value.deviceId.isNullOrBlank()) {
             scope.launch {
@@ -2630,8 +2692,9 @@ object SoloistEngine {
                 if (bypassedForAlternateSource && rawStatus == "playing") {
                     pause()
                     SoloistAudio.stopAndSilence()
-                } else if (!bypassedForAlternateSource && rawStatus == "paused") {
+                } else if (!bypassedForAlternateSource && (rawStatus == "paused" || rawStatus == "stopped")) {
                     SoloistAudio.pauseFromEngine()
+                    maybeRunDeferredQualityRestart(ctx)
                 }
                 _state.update {
                     it.copy(

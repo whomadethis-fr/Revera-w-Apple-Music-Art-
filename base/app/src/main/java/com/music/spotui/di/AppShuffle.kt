@@ -644,10 +644,7 @@ object AppShuffle {
                     if (!plainUris.isNullOrEmpty()) {
                         SongPlayer.syncSoloistPlainOrder(was, np.uri, plainUris, curQueue.queued.map { it.uri })
                     }
-                    MyspotiRuntime.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                        com.music.spotui.soloist.SoloistEngine.setShuffleSuspending(false)
-                        com.music.spotui.soloist.SoloistEngine.setUpcomingQueueVerified(uris)
-                    }
+                    SongPlayer.pushSoloistUpcomingFromShuffle(uris)
                 }
             } else {
                 SongPlayer.clearShuffleQueueHold()
@@ -754,9 +751,7 @@ object AppShuffle {
             if (SongPlayer.activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
                 val upcomingUris = upcoming.map { it.uri }
                 markWindowPushed(upcomingUris.lastOrNull())
-                MyspotiRuntime.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                    com.music.spotui.soloist.SoloistEngine.setShuffleSuspending(false)
-                    val pushed = com.music.spotui.soloist.SoloistEngine.setUpcomingQueueVerified(upcomingUris)
+                SongPlayer.pushSoloistUpcomingFromShuffle(upcomingUris) { pushed ->
                     if (pushed) {
                         synchronized(this@AppShuffle) {
                             if (g == gen.get()) {

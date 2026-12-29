@@ -36,6 +36,7 @@ object BetaLogs {
         "Myspoti", "MspPlayer", "Api", "player", "Offline", "OfflineLists", "Extensions",
         "DashFlacRemux", "SpotifySync", "LyricsApi", "LyricTranslate", "MusicVideo",
         "ScreenCache", "AppUpdater",
+        "ReveraSoloist", "SoloistAudio", "SoloistRuntime", "SoloistZeroConf",
     )
 
     /** Lines that only repeat what the page or the player already said. */
