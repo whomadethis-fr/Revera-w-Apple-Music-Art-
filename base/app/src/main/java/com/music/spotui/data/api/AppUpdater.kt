@@ -43,7 +43,7 @@ object AppUpdater {
 
     private const val ACTION = "app.myspoti.UPDATE_STATUS"
     private val http by lazy {
-        OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
+        com.music.spotui.data.AppHttp.newBuilder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
     }
 
     /** Android lets this app install packages (the "Install unknown apps" switch). */

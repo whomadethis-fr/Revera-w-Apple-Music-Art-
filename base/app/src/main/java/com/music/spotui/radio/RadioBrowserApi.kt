@@ -77,7 +77,7 @@ object RadioBrowserApi {
     private val UUID = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
     private val json = Json { ignoreUnknownKeys = true }
-    private val http by lazy { OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).build() }
+    private val http by lazy { com.music.spotui.data.AppHttp.newBuilder().callTimeout(12, TimeUnit.SECONDS).build() }
     /** For asking a stream whether it answers: a station that takes longer than this to is not worth waiting for. */
     private val probe by lazy { http.newBuilder().callTimeout(6, TimeUnit.SECONDS).build() }
 

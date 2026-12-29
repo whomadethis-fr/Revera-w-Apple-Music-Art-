@@ -29,7 +29,7 @@ object AppleCatalog {
     private const val PREFS = "apple-catalog"
 
     private val client by lazy {
-        OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
+        AppHttp.newBuilder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
     }
     private val tokenLock = Mutex()
     private var token: String? = null

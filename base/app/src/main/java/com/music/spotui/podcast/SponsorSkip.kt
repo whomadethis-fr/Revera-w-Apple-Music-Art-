@@ -138,7 +138,7 @@ object SponsorSkip {
     }
 
     private val http: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        com.music.spotui.data.AppHttp.newBuilder()
             .addInterceptor(com.music.spotui.data.DataSaver.interceptor)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)

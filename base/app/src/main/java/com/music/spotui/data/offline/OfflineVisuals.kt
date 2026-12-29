@@ -43,7 +43,7 @@ object OfflineVisuals {
     @Volatile private var syncedExisting = false
 
     private val http: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        com.music.spotui.data.AppHttp.newBuilder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)

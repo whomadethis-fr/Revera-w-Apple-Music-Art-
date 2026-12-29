@@ -57,7 +57,7 @@ object BadgeClient {
     private val profileCache = ConcurrentHashMap<String, CachedEntry>()
 
     private val http by lazy {
-        OkHttpClient.Builder()
+        com.music.spotui.data.AppHttp.newBuilder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .callTimeout(8, TimeUnit.SECONDS)
             .build()

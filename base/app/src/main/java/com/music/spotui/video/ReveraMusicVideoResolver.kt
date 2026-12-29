@@ -45,10 +45,12 @@ object ReveraMusicVideoResolver {
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     private const val MAX_CACHE_ENTRIES = 200
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .build()
+    private val client by lazy {
+        com.music.spotui.data.AppHttp.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
 
     private class CachedEntry(val match: ReveraMusicVideoMatch?)
     private val cache = ConcurrentHashMap<String, CachedEntry>()

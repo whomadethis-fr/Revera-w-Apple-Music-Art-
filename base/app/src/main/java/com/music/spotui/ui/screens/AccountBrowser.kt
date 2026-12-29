@@ -65,7 +65,7 @@ class AccountBrowser : ComponentActivity() {
 
     companion object {
         private val http by lazy {
-            OkHttpClient.Builder().followRedirects(false).callTimeout(6, TimeUnit.SECONDS).build()
+            com.music.spotui.data.AppHttp.newBuilder().followRedirects(false).callTimeout(6, TimeUnit.SECONDS).build()
         }
         private val MARKET = Regex("^/([a-z]{2})(?:-[a-z]{2})?/")
 

@@ -632,7 +632,7 @@ object OfflineDownloader {
 
     // Covers and other plain files of the downloads (not music video): data saver aware, as before.
     private val plainHttp: okhttp3.OkHttpClient by lazy {
-        okhttp3.OkHttpClient.Builder()
+        com.music.spotui.data.AppHttp.newBuilder()
             .addInterceptor(com.music.spotui.data.DataSaver.interceptor)
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)

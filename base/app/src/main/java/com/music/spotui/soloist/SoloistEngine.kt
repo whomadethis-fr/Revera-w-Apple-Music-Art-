@@ -112,7 +112,7 @@ object SoloistEngine {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
+    private val client by lazy { com.music.spotui.data.AppHttp.newBuilder().pingInterval(20, TimeUnit.SECONDS).build() }
     private val lifecycleLock = Any()
     private val fifoSeq = AtomicInteger(0)
     private val playGeneration = AtomicInteger(0)

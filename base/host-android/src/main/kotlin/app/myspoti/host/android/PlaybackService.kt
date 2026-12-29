@@ -833,7 +833,11 @@ class PlaybackService : MediaBrowserServiceCompat() {
             PlaybackStateCompat.ACTION_SET_SHUFFLE_MODE
         /** Added while an episode plays: the notification's 15 s buttons and the keys of the same name. */
         private val SKIP_ACTIONS = PlaybackStateCompat.ACTION_FAST_FORWARD or PlaybackStateCompat.ACTION_REWIND
-        private val http = OkHttpClient()
+        private val http by lazy {
+            MyspotiRuntime.apiHttp.newBuilder()
+                .pingInterval(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .build()
+        }
         /** The largest side kept for artwork: what Android's media controls expect (640 is Spotify's biggest cover). */
         private const val COVER_MAX_PX = 640
         /** About four 640 px covers. */

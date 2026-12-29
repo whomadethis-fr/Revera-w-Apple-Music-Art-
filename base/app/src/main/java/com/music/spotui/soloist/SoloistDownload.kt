@@ -36,10 +36,12 @@ object SoloistDownload {
     private val _progress = MutableStateFlow<Progress>(Progress.Idle)
     val progress: StateFlow<Progress> = _progress.asStateFlow()
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .build()
+    private val client by lazy {
+        com.music.spotui.data.AppHttp.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences("soloist", Context.MODE_PRIVATE)
