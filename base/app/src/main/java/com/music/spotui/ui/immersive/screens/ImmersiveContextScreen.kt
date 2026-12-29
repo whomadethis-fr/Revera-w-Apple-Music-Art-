@@ -1103,6 +1103,7 @@ private fun ContextHeader(
                 )
             }
         }
+        val ctx = androidx.compose.ui.platform.LocalContext.current
         val albumMetaInfo by produceState<com.music.spotui.data.AppleCatalog.AlbumMetadata?>(
             initialValue = null,
             key1 = p.name,
@@ -1110,7 +1111,7 @@ private fun ContextHeader(
             key3 = isAlbum,
         ) {
             if (isAlbum) {
-                value = com.music.spotui.data.AppleCatalog.albumMetadata(context, p.name, p.ownerName)
+                value = com.music.spotui.data.AppleCatalog.albumMetadata(ctx, p.name, p.ownerName)
             }
         }
         if (p.metaLine.isNotBlank() || p.explicit || albumMetaInfo != null) {
