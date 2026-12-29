@@ -5896,15 +5896,20 @@ object SongPlayer {
                 launch { runCatching { MyspotiRuntime.spotify.player.refreshState() } }
             }
             val nowMs = SystemClock.elapsedRealtime()
-            if (com.music.spotui.connect.ConnectSyncPolicy.shouldAutoPullFromRefresh(
-                    hasRemoteActive = newRemote != null,
-                    chosenRemoteId = chosenRemote,
-                    hasActiveLocalSession = localActiveBeforeRefresh,
-                    hasLocalIntent = localIntentBeforeRefresh,
-                    nativeOrSoloistLocal = NativeAudio.on || com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify,
-                    msSinceLastAutoPull = nowMs - lastAutoPullAt,
-                )
+            val willAutoPull = com.music.spotui.connect.ConnectSyncPolicy.shouldAutoPullFromRefresh(
+                hasRemoteActive = newRemote != null,
+                chosenRemoteId = chosenRemote,
+                hasActiveLocalSession = localActiveBeforeRefresh,
+                hasLocalIntent = localIntentBeforeRefresh,
+                nativeOrSoloistLocal = NativeAudio.on || com.music.spotui.soloist.SoloistEngine.shouldRouteSpotify,
+                msSinceLastAutoPull = nowMs - lastAutoPullAt,
+            )
+            if (newRemote != null && !willAutoPull &&
+                (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || com.music.spotui.soloist.SoloistAudio.isOutputPlaying)
             ) {
+                com.music.spotui.soloist.SoloistEngine.prepareForRemoteTransfer()
+            }
+            if (willAutoPull) {
                 lastAutoPullAt = nowMs
                 takeBackPlayback()
             }
@@ -5939,7 +5944,16 @@ object SongPlayer {
         }
             .sortedWith(compareByDescending<ConnectDevice> { it.isSelf }.thenBy { it.name })
         _activeDevice.value = list.firstOrNull { it.isActive && !it.isSelf }
-        val remoteNow = _activeDevice.value != null
+        val activeRemote = _activeDevice.value
+        val remoteNow = activeRemote != null
+        if (activeRemote != null) {
+            api.devices.devices.value.firstOrNull { it.id == activeRemote.id }?.volume?.takeIf { it >= 0 }?.let {
+                if (SystemClock.elapsedRealtime() > volumeHoldUntil && !com.music.spotui.connect.RemoteAdMute.muting) {
+                    _remoteVolume.intValue = (it * 100).toInt().coerceIn(0, 100)
+                    remoteVolumeOf = activeRemote.id
+                }
+            }
+        }
         MyspotiRuntime.spotify.player.remoteControl = remoteNow
         PlaybackService.setPlaybackDevice(remoteNow, remoteVolume)
         // Kinds only (no names or ids): a report that says "no speaker" shows whether Spotify listed one.
@@ -6106,6 +6120,15 @@ object SongPlayer {
         }
         chosenRemote = if (resolvedDevice.isSelf) null else resolvedDevice.id
         _activeDevice.value = if (resolvedDevice.isSelf) null else resolvedDevice
+        if (!resolvedDevice.isSelf) {
+            val targetVol = api.devices.devices.value.firstOrNull { it.id == resolvedDevice.id }?.volume
+            if (targetVol != null && targetVol >= 0) {
+                _remoteVolume.intValue = (targetVol * 100).toInt().coerceIn(0, 100)
+                remoteVolumeOf = resolvedDevice.id
+            } else {
+                remoteVolumeOf = null
+            }
+        }
         MyspotiRuntime.spotify.player.remoteControl = !resolvedDevice.isSelf
         PlaybackService.setPlaybackDevice(!resolvedDevice.isSelf, remoteVolume)
         if (!resolvedDevice.isSelf) {

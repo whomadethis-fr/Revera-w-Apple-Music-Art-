@@ -381,6 +381,8 @@ object SoloistSongCache {
     @Volatile private var core: SoloistSongCacheCore? = null
     @Volatile private var initialized = false
     @Volatile private var flushScheduled = false
+    @Volatile private var cachedHasDiskData: Boolean? = null
+    @Volatile private var cachedHasDiskDataAtMs: Long = 0L
     private val initLock = Any()
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
@@ -495,10 +497,16 @@ object SoloistSongCache {
     }
 
     fun hasDiskCacheData(context: Context): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cached = cachedHasDiskData
+        if (cached != null && now - cachedHasDiskDataAtMs < 5_000L) return cached
         val dir = File(SoloistRuntime.home(context.applicationContext), CACHE_DIR_NAME)
-        return dir.isDirectory && runCatching {
+        val hasData = dir.isDirectory && runCatching {
             dir.walkTopDown().any { it.isFile && it.length() > 0L }
         }.getOrDefault(false)
+        cachedHasDiskData = hasData
+        cachedHasDiskDataAtMs = now
+        return hasData
     }
 
     fun diskCacheBytes(context: Context): Long {
@@ -510,6 +518,8 @@ object SoloistSongCache {
     }
 
     fun clearDiskCache(context: Context) {
+        cachedHasDiskData = false
+        cachedHasDiskDataAtMs = android.os.SystemClock.elapsedRealtime()
         val dir = File(SoloistRuntime.home(context.applicationContext), CACHE_DIR_NAME)
         runCatching {
             if (dir.isDirectory) {
@@ -548,5 +558,6 @@ object SoloistSongCache {
         init(context)
         store()?.clear()
         bumpRevision()
+        scheduleFlush()
     }
 }
