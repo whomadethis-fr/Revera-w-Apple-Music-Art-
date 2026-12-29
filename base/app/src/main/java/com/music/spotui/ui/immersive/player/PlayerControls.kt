@@ -760,10 +760,9 @@ private fun PlaybackQualityBadge(
         localTrack?.uri?.takeIf { it.scheme == ExtensionAudio.SCHEME }?.lastPathSegment?.let(ExtensionAudio::streamOf)
     }
     val soloistState by com.music.spotui.soloist.SoloistEngine.state.collectAsStateWithLifecycle()
-    val activeRemoteDevice by SongPlayer.activeDevice.collectAsStateWithLifecycle()
     val soloistLosslessPinned = !soloistState.bypassed &&
         !com.music.spotui.di.LocalPlayer.active.value &&
-        activeRemoteDevice == null &&
+        SongPlayer.activeDevice.value == null &&
         com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred &&
         soloistState.requestedLossless
     if (soloistLosslessPinned) {
