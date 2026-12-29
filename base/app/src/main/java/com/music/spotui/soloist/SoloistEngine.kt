@@ -1392,8 +1392,9 @@ object SoloistEngine {
             val built = buildContextJson(resolvedCtxUri, cleanedTrack, null) ?: return null
             val skip = JSONObject().apply {
                 if (cleanedTrack != null && resolvedCtxUri != null && resolvedCtxUri != cleanedTrack) {
+                    // Never send a potentially mismatched track_index (e.g. 0 from a sliced window)
+                    // alongside track_uri on a native context; Connect resolves track_uri directly.
                     put("track_uri", cleanedTrack)
-                    if (index != null && index >= 0) put("track_index", index)
                 } else if (cleanedTrack != null) {
                     put("track_index", 0)
                     put("track_uri", cleanedTrack)

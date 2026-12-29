@@ -754,30 +754,38 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
             // An album: "More like this", albums close to its first song.
             // Under an album's songs: its release date, label and copyright lines.
             if (p.type == "album" && p.footer.isNotEmpty() && find.isBlank()) item(key = "album-footer", contentType = "album_footer") {
-                Column(Modifier.padding(horizontal = Immersive.Gutter, vertical = 14.dp)) {
+                Column(immersiveItemPlacement().padding(horizontal = Immersive.Gutter, vertical = 14.dp)) {
                     p.footer.forEachIndexed { i, line ->
                         Text(line, style = Immersive.Caption.copy(color = if (i == 0) Immersive.TextSecondary else Immersive.TextTertiary), modifier = Modifier.padding(vertical = 1.dp))
                     }
                 }
             }
             if (p.type == "album" && find.isBlank()) item(key = "album-editions", contentType = "shelf") {
-                AlbumEditionsShelf(
-                    navController = navController,
-                    albumUri = p.uri,
-                    albumName = p.name,
-                    artistName = p.ownerName,
-                    artistUri = p.ownerUri,
-                    currentExplicit = p.tracks.any { it.explicit },
-                )
+                Box(immersiveItemPlacement()) {
+                    AlbumEditionsShelf(
+                        navController = navController,
+                        albumUri = p.uri,
+                        albumName = p.name,
+                        artistName = p.ownerName,
+                        artistUri = p.ownerUri,
+                        currentExplicit = p.tracks.any { it.explicit },
+                    )
+                }
             }
             if (p.type == "album" && find.isBlank()) item(key = "more-by-artist", contentType = "shelf") {
-                MoreByArtistShelf(navController, p.ownerUri, p.ownerName, p.uri)
+                Box(immersiveItemPlacement()) {
+                    MoreByArtistShelf(navController, p.ownerUri, p.ownerName, p.uri)
+                }
             }
             if (p.type == "album" && find.isBlank()) item(key = "featured-on", contentType = "shelf") {
-                FeaturedOnShelf(navController, p.ownerUri, p.ownerName)
+                Box(immersiveItemPlacement()) {
+                    FeaturedOnShelf(navController, p.ownerUri, p.ownerName)
+                }
             }
             if (p.type == "album") item(key = "similar", contentType = "shelf") {
-                SimilarAlbums(navController, p.tracks.firstOrNull()?.spotifyTrackId.orEmpty(), p.uri)
+                Box(immersiveItemPlacement()) {
+                    SimilarAlbums(navController, p.tracks.firstOrNull()?.spotifyTrackId.orEmpty(), p.uri)
+                }
             }
         }
       }

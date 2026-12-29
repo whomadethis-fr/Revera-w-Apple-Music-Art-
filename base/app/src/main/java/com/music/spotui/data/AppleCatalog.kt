@@ -238,7 +238,7 @@ object AppleCatalog {
                 } else null
 
                 if (match != null) {
-                    var resolvedAttrs = match
+                    var resolvedAttrs: JsonObject = match
                     var traits = (resolvedAttrs["audioTraits"] as? kotlinx.serialization.json.JsonArray)
                         ?.map { it.jsonPrimitive.content.lowercase() }
                         .orEmpty()
