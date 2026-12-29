@@ -1660,6 +1660,55 @@ object SongPlayer {
             } else YtmWebPlayback.start(song, songs, contextUri.orEmpty(), knownContextName(contextUri.orEmpty()), positionMs ?: 0L)
             return
         }
+        val spoken = song.startsWith("episode:") || song.startsWith("chapter:")
+        val videoQueueWanted = !spoken && !videoAudioFallbackBypass && _activeDevice.value == null &&
+            com.music.spotui.data.preferences.VideoQueuePref.enabled && com.music.spotui.data.preferences.MusicVideoPref.on
+        val routedId = if (spoken) null else spotifyTrackIdForPlayback(song)
+        if (!spoken && !videoQueueWanted && _activeDevice.value == null && routedId != null &&
+            com.music.spotui.data.offline.OfflineStore.isDownloaded(routedId)
+        ) {
+            val store = com.music.spotui.data.offline.OfflineStore
+            val saved = store.tracks[routedId]
+            if (saved != null) {
+                YtmWebPlayback.stop()
+                if (com.music.spotui.video.ReveraMusicVideoController.active.value) {
+                    com.music.spotui.video.ReveraVideoExo.stopAndClear()
+                }
+                val ctx = if (alone) "" else (contextUri ?: contextRegistry[song]).orEmpty()
+                val canMixStreams = com.music.spotui.extensions.Extensions.hasAudioSource() &&
+                    !com.music.spotui.data.DataSaver.active &&
+                    store.isOnline(Graph.app)
+                val queue = if (!songs.isNullOrEmpty()) {
+                    val base = songs.filter { it.spotifyTrackId.isNotBlank() && it.playable }.distinctBy { it.spotifyTrackId }
+                    val mapped = if (canMixStreams) {
+                        base.map(com.music.spotui.extensions.ExtensionAudio::localTrack)
+                    } else {
+                        base.mapNotNull { s -> store.tracks[s.spotifyTrackId]?.takeIf { store.isDownloaded(s.spotifyTrackId) }?.let(store::toLocalTrack) }
+                    }
+                    mapped.ifEmpty { listOf(store.toLocalTrack(saved)) }
+                } else {
+                    listOf(store.toLocalTrack(saved))
+                }
+                val targetId = store.localIdOf(routedId)
+                val startIndex = queue.indexOfFirst { it.id == targetId }.coerceAtLeast(0)
+                if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || com.music.spotui.soloist.SoloistAudio.isOutputPlaying) {
+                    com.music.spotui.soloist.SoloistEngine.prepareForRemoteTransfer()
+                } else if (playing && !LocalPlayer.active.value) {
+                    intendPaused()
+                    transport(pullBack = false) { api.player.pause() }
+                }
+                AppLog.d("offline: prioritizing downloaded track $routedId over streaming (ctx=${ctx.ifBlank { "none" }}, queue=${queue.size})")
+                LocalPlayer.play(
+                    queue,
+                    startIndex,
+                    shuffle = isShuffleOn(),
+                    context = knownContextName(ctx),
+                    contextUri = ctx,
+                    startMs = positionMs ?: 0L,
+                )
+                return
+            }
+        }
         // Data saver on mobile data: Spotify can't stream, only downloads and Local Files play.
         if (com.music.spotui.data.DataSaver.active) {
             main.post {
@@ -1670,14 +1719,10 @@ object SongPlayer {
         YtmWebPlayback.stop()
         // A song of another provider (the catalog's): played as its Spotify recording once found, alone.
         if (song.startsWith(com.music.spotui.data.catalog.CatalogRuntime.PLAY_PREFIX)) { playCatalogSong(song, context, askExtensions); return }
-        val spoken = song.startsWith("episode:") || song.startsWith("chapter:")
-        val videoQueueWanted = !spoken && !videoAudioFallbackBypass && _activeDevice.value == null &&
-            com.music.spotui.data.preferences.VideoQueuePref.enabled && com.music.spotui.data.preferences.MusicVideoPref.on
         if (!videoQueueWanted && com.music.spotui.video.ReveraMusicVideoController.active.value && !spoken) {
             // Audio fallback or explicit switch back to audio leaves Video mode cleanly.
             com.music.spotui.video.ReveraVideoExo.stopAndClear()
         }
-        val routedId = if (spoken) null else spotifyTrackIdForPlayback(song)
         val soloistPrimary = !spoken && !videoQueueWanted && _activeDevice.value == null && com.music.spotui.soloist.SoloistEngine.isPrimaryPreferred
         if (_activeDevice.value == null && askExtensions && !soloistPrimary && !videoQueueWanted &&
             com.music.spotui.extensions.AudioRoute.asks(routedId, com.music.spotui.extensions.Extensions.hasAudioSource())
