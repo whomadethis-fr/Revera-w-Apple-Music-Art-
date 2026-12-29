@@ -1371,7 +1371,12 @@ object SoloistEngine {
                     "revera" to null,
                 )
             }
-            if (windowOrder != null) {
+            val useNativeUrl = isNativeContext &&
+                !resolvedCtxUri.isNullOrBlank() &&
+                !resolvedCtxUri.endsWith(":collection") &&
+                !com.music.spotui.di.AppShuffle.isActiveFor(resolvedCtxUri) &&
+                com.music.spotui.di.SongPlayer.engineQueue.value.queued.isEmpty()
+            if (windowOrder != null && !useNativeUrl) {
                 val built = buildContextJson(resolvedCtxUri, cleanedTrack, windowOrder) ?: return null
                 val posInWindow = cleanedTrack?.let { windowOrder.indexOf(it).takeIf { i -> i >= 0 } } ?: 0
                 val skip = JSONObject().apply {
@@ -1600,7 +1605,8 @@ object SoloistEngine {
         expectedGeneration: Int? = null,
     ): Boolean {
         if (expectedGeneration != null && playGeneration.get() != expectedGeneration) return false
-        val ok = setUpcomingQueue(upcomingUris, force = true, promoteHeadToQueueCount = 0)
+        val initialPromote = if (lastPlayUsedSingleTrackFallback) 3 else 0
+        val ok = setUpcomingQueue(upcomingUris, force = true, promoteHeadToQueueCount = initialPromote)
         if (expectedGeneration != null && playGeneration.get() != expectedGeneration) return ok
         val expectedFirst = com.music.spotui.di.SongPlayer.engineQueue.value.queued
             .firstOrNull { it.uri.startsWith("spotify:") }?.uri

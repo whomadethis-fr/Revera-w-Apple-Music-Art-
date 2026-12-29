@@ -1116,60 +1116,69 @@ private fun ContextHeader(
                 value = com.music.spotui.data.AppleCatalog.albumMetadata(ctx, p.name, p.ownerName)
             }
         }
+        val reduceMotionMeta = com.music.spotui.ui.look.rememberReduceMotion()
         if (p.metaLine.isNotBlank() || p.explicit || albumMetaInfo != null) {
             Spacer(Modifier.height(4.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.padding(horizontal = HeaderGutter),
-            ) {
-                val year = Regex("(19|20)\\d{2}").find(p.metaLine)?.value ?: albumMetaInfo?.year
-                val genre = albumMetaInfo?.genre?.takeIf { it.isNotBlank() }
-                val hasLossless = isAlbum && albumMetaInfo?.lossless == true
-                val subtext = if (isAlbum) {
-                    val parts = listOfNotNull(genre, year)
-                    if (parts.isNotEmpty()) parts.joinToString(" · ")
-                    else if (p.complete && p.tracks.isNotEmpty()) {
-                        val minutes = (p.tracks.sumOf { it.durationMs.toLong() } / 60_000L).toInt()
-                        listOfNotNull(
-                            stringResource(R.string.album_meta_album),
-                            year,
-                            stringResource(R.string.album_meta_tracks, p.tracks.size),
-                            minutes.takeIf { it > 0 }?.let { stringResource(R.string.album_meta_min, it) },
-                        ).joinToString(" · ")
-                    } else p.metaLine
-                } else {
-                    p.metaLine
-                }
-                Text(
-                    text = subtext,
-                    style = Immersive.Caption.copy(fontWeight = FontWeight.Medium, color = pal.secondary),
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (hasLossless) {
-                    if (subtext.isNotBlank()) {
+            val year = Regex("(19|20)\\d{2}").find(p.metaLine)?.value ?: albumMetaInfo?.year
+            val genre = albumMetaInfo?.genre?.takeIf { it.isNotBlank() }
+            val hasLossless = isAlbum && albumMetaInfo?.lossless == true
+            val isHiRes = albumMetaInfo?.hiResLossless == true
+            androidx.compose.animation.Crossfade(
+                targetState = Triple(genre, year, if (hasLossless) (if (isHiRes) 2 else 1) else 0),
+                animationSpec = com.music.spotui.ui.immersive.motion.ImmersiveMotion.fadeSpring(reduceMotionMeta),
+                modifier = Modifier.animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+                label = "albumMetaSubtext",
+            ) { (resolvedGenre, resolvedYear, losslessTier) ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = HeaderGutter),
+                ) {
+                    val subtext = if (isAlbum) {
+                        val parts = listOfNotNull(resolvedGenre, resolvedYear)
+                        if (parts.isNotEmpty()) parts.joinToString(" · ")
+                        else if (p.complete && p.tracks.isNotEmpty()) {
+                            val minutes = (p.tracks.sumOf { it.durationMs.toLong() } / 60_000L).toInt()
+                            listOfNotNull(
+                                stringResource(R.string.album_meta_album),
+                                resolvedYear,
+                                stringResource(R.string.album_meta_tracks, p.tracks.size),
+                                minutes.takeIf { it > 0 }?.let { stringResource(R.string.album_meta_min, it) },
+                            ).joinToString(" · ")
+                        } else p.metaLine
+                    } else {
+                        p.metaLine
+                    }
+                    Text(
+                        text = subtext,
+                        style = Immersive.Caption.copy(fontWeight = FontWeight.Medium, color = pal.secondary),
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (losslessTier > 0) {
+                        if (subtext.isNotBlank()) {
+                            Text(
+                                text = " · ",
+                                style = Immersive.Caption.copy(fontWeight = FontWeight.Medium, color = pal.secondary),
+                            )
+                        }
+                        Icon(
+                            painter = androidx.compose.ui.res.painterResource(R.drawable.ic_bc_lossless),
+                            contentDescription = null,
+                            tint = pal.secondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
                         Text(
-                            text = " · ",
+                            text = stringResource(
+                                if (losslessTier == 2) R.string.player_badge_hi_res_lossless
+                                else R.string.player_badge_lossless,
+                            ),
                             style = Immersive.Caption.copy(fontWeight = FontWeight.Medium, color = pal.secondary),
+                            maxLines = 1,
                         )
                     }
-                    Icon(
-                        painter = androidx.compose.ui.res.painterResource(R.drawable.ic_bc_lossless),
-                        contentDescription = null,
-                        tint = pal.secondary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = stringResource(
-                            if (albumMetaInfo?.hiResLossless == true) R.string.player_badge_hi_res_lossless
-                            else R.string.player_badge_lossless,
-                        ),
-                        style = Immersive.Caption.copy(fontWeight = FontWeight.Medium, color = pal.secondary),
-                        maxLines = 1,
-                    )
                 }
             }
         }
@@ -1363,20 +1372,31 @@ private fun AlbumEditionsShelf(
             currentExplicit = currentExplicit,
         )
     }
-    if (editions.isEmpty()) return
-    ImmersiveShelf(title = "Other Versions", modifier = Modifier.padding(top = 20.dp)) {
-        items(editions.size, key = { editions[it].uri }, contentType = { "shelf_card" }) { i ->
-            val ed = editions[i]
-            val meta = listOf(ed.badge, ed.year).filter { it.isNotBlank() }.joinToString(" · ")
-            ImmersiveShelfCard(
-                title = ed.name,
-                subtitle = meta.ifBlank { ed.artists },
-                imageUrl = ed.coverUrl.ifBlank { null },
-                onClick = {
-                    com.music.spotui.di.Haptics.light()
-                    navController.navigate(albumRoute(ed.name, ed.artists, ed.id))
-                },
-            )
+    val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
+    androidx.compose.animation.AnimatedVisibility(
+        visible = editions.isNotEmpty(),
+        enter = if (reduceMotion) androidx.compose.animation.EnterTransition.None
+        else androidx.compose.animation.fadeIn(
+            com.music.spotui.ui.immersive.motion.ImmersiveMotion.fadeSpring(false),
+        ) + androidx.compose.animation.expandVertically(
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        ),
+        exit = androidx.compose.animation.ExitTransition.None,
+    ) {
+        ImmersiveShelf(title = "Other Versions", modifier = Modifier.padding(top = 20.dp)) {
+            items(editions.size, key = { editions[it].uri }, contentType = { "shelf_card" }) { i ->
+                val ed = editions[i]
+                val meta = listOf(ed.badge, ed.year).filter { it.isNotBlank() }.joinToString(" · ")
+                ImmersiveShelfCard(
+                    title = ed.name,
+                    subtitle = meta.ifBlank { ed.artists },
+                    imageUrl = ed.coverUrl.ifBlank { null },
+                    onClick = {
+                        com.music.spotui.di.Haptics.light()
+                        navController.navigate(albumRoute(ed.name, ed.artists, ed.id))
+                    },
+                )
+            }
         }
     }
 }

@@ -2004,13 +2004,7 @@ object SongPlayer {
                             val preserved = preservedUrisFor(ctx)
                             if (preserved.isNotEmpty() && itemUri in preserved) {
                                 soloistQueue.selectOrSwitch(ctx, itemUri, preserved, shuffle = false)
-                                val upcoming = soloistQueue.contextUpcoming()
-                                if (upcoming.isNotEmpty()) {
-                                    scope.launch(Dispatchers.IO) {
-                                        com.music.spotui.soloist.SoloistEngine.setUpcomingQueue(upcoming)
-                                    }
-                                }
-                                AppLog.d("[SOLOIST] promoted_fallback_context ctx=$ctx track=$itemUri upcoming=${upcoming.size}")
+                                AppLog.d("[SOLOIST] promoted_fallback_context ctx=$ctx track=$itemUri")
                             }
                         }
                         com.music.spotui.soloist.SoloistEngine.recordConfirmedAudio()
@@ -4662,7 +4656,13 @@ object SongPlayer {
                     }
                 }
             }
-            if (snap.userQueuedUris.isNotEmpty() || snap.orderedUris.isNotEmpty()) {
+            val remoteCtxNow = com.music.spotui.soloist.SoloistEngine.state.value.contextUri
+            val nativeContextMatches = !com.music.spotui.soloist.SoloistEngine.lastPlayUsedSingleTrackFallback &&
+                !remoteCtxNow.isNullOrBlank() &&
+                remoteCtxNow == (snap.contextUri ?: currentContextUri.ifBlank { userSelectedContextUri }) &&
+                snap.userQueuedUris.isEmpty() &&
+                !AppShuffle.isActiveFor(remoteCtxNow)
+            if (!nativeContextMatches && (snap.userQueuedUris.isNotEmpty() || snap.orderedUris.isNotEmpty())) {
                 val nextUri = soloistQueue.skipForward(_repeatMode.value, naturalEnd = false)
                 if (nextUri != null) {
                     val afterSnap = soloistQueue.snapshot()
@@ -4683,6 +4683,9 @@ object SongPlayer {
                     )
                     return
                 }
+            }
+            if (nativeContextMatches && snap.orderedUris.isNotEmpty()) {
+                soloistQueue.skipForward(_repeatMode.value, naturalEnd = false)
             }
             val curQ = _queue.value
             val (nextSong, remQueued, remNext) = when {
@@ -5028,7 +5031,13 @@ object SongPlayer {
                         }
                     }
                 }
-                if (snapBefore.orderedUris.isNotEmpty()) {
+                val remoteCtxPrev = com.music.spotui.soloist.SoloistEngine.state.value.contextUri
+                val nativePrevMatches = !com.music.spotui.soloist.SoloistEngine.lastPlayUsedSingleTrackFallback &&
+                    !remoteCtxPrev.isNullOrBlank() &&
+                    remoteCtxPrev == (snapBefore.contextUri ?: currentContextUri.ifBlank { userSelectedContextUri }) &&
+                    snapBefore.userQueuedUris.isEmpty() &&
+                    !AppShuffle.isActiveFor(remoteCtxPrev)
+                if (!nativePrevMatches && snapBefore.orderedUris.isNotEmpty()) {
                     val prevUri = soloistQueue.skipBackward()
                     if (prevUri != null) {
                         val afterSnap = soloistQueue.snapshot()
@@ -5047,6 +5056,9 @@ object SongPlayer {
                         )
                         return
                     }
+                }
+                if (nativePrevMatches && snapBefore.orderedUris.isNotEmpty()) {
+                    soloistQueue.skipBackward()
                 }
             }
             val expectedPrevUri = if (shouldGoBackTrack) {
