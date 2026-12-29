@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import app.myspoti.engine.R
 import app.myspoti.host.android.LoginLoad
@@ -166,7 +167,7 @@ class MainActivity : AppCompatActivity() {
                         // The sign-in page opening (the app's own screen, never a white page) or not coming (an
                         // error with Try again, never a page that stays blank): over whatever is under it.
                         if (showingLogin) {
-                            val load by MyspotiRuntime.host.loginLoad.collectAsState()
+                            val load by MyspotiRuntime.host.loginLoad.collectAsStateWithLifecycle()
                             when {
                                 load == LoginLoad.FAILED || loginProblem -> LoginProblemScreen(onRetry = {
                                     if (load == LoginLoad.FAILED) MyspotiRuntime.host.retryLogin()

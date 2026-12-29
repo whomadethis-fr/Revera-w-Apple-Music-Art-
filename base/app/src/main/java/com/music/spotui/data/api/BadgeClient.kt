@@ -155,19 +155,30 @@ object BadgeClient {
         }.getOrNull()
     }
 
+    private val sessionGen = java.util.concurrent.atomic.AtomicInteger(0)
+
     fun init(context: Context) {
-        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val lastUser = p.getString(KEY_LAST_USER, null)?.takeIf { it.isNotBlank() }
-        val loaded = if (lastUser != null) {
-            p.getString(KEY_RAW_PREFIX + lastUser, null)?.let { parseAndVerify(it, lastUser) }
-        } else {
-            null
+        val appCtx = context.applicationContext
+        val gen = sessionGen.get()
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+            val p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val lastUser = p.getString(KEY_LAST_USER, null)?.takeIf { it.isNotBlank() }
+            val loaded = if (lastUser != null) {
+                p.getString(KEY_RAW_PREFIX + lastUser, null)?.let { parseAndVerify(it, lastUser) }
+            } else {
+                null
+            }
+            withContext(Dispatchers.Main.immediate) {
+                if (sessionGen.get() == gen) {
+                    myState = loaded
+                    SupportReminder.setServerPerks(appCtx, loaded?.perks == true)
+                }
+            }
         }
-        myState = loaded
-        SupportReminder.setServerPerks(context, loaded?.perks == true)
     }
 
     fun clearSession(context: Context? = null) {
+        sessionGen.incrementAndGet()
         myState = null
         profileCache.clear()
         context?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.remove(KEY_LAST_USER)?.apply()
@@ -176,6 +187,7 @@ object BadgeClient {
 
     fun onAccountLoaded(context: Context, userId: String) {
         if (userId.isBlank()) return
+        sessionGen.incrementAndGet()
         val appCtx = context.applicationContext
         val p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         p.edit().putString(KEY_LAST_USER, userId).apply()

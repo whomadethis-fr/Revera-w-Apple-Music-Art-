@@ -839,15 +839,17 @@ object SoloistEngine {
     fun autoStartIfConfigured(context: Context) {
         val ctx = context.applicationContext
         app = ctx
-        loadLyricsOffset(ctx)
-        warmKnownDurationsFromCache(ctx)
-        val en = isEnabled(ctx)
-        _state.update { it.copy(enabled = en, account = signedInAccount(ctx) ?: it.account) }
-        if (!supported(ctx)) return
-        if (!en || !isAutoStart(ctx) || !canStart(ctx)) return
-        if (com.music.spotui.data.DataSaver.active) return
-        AppLog.d("soloist: auto-starting on app launch (${SoloistNames.connectName(ctx)})")
-        start(ctx)
+        scope.launch {
+            loadLyricsOffset(ctx)
+            warmKnownDurationsFromCache(ctx)
+            val en = isEnabled(ctx)
+            _state.update { it.copy(enabled = en, account = signedInAccount(ctx) ?: it.account) }
+            if (!supported(ctx)) return@launch
+            if (!en || !isAutoStart(ctx) || !canStart(ctx)) return@launch
+            if (com.music.spotui.data.DataSaver.active) return@launch
+            AppLog.d("soloist: auto-starting on app launch (${SoloistNames.connectName(ctx)})")
+            start(ctx, warmCache = false)
+        }
     }
 
     /** Called when key or binary changes in setup UI. */
@@ -868,11 +870,9 @@ object SoloistEngine {
         }
     }
 
-    fun start(context: Context) {
+    fun start(context: Context, warmCache: Boolean = true) {
         val ctx = context.applicationContext
         app = ctx
-        loadLyricsOffset(ctx)
-        warmKnownDurationsFromCache(ctx)
         if (!supported(ctx)) {
             _state.update { it.copy(error = "Soloist requires a 64-bit ARM device (${SoloistRuntime.diagnostics(ctx)})") }
             return
@@ -890,7 +890,11 @@ object SoloistEngine {
             launching = true
             stopping = false
         }
-        Thread({ launch(ctx) }, "soloist-proc").apply {
+        Thread({
+            loadLyricsOffset(ctx)
+            if (warmCache) warmKnownDurationsFromCache(ctx)
+            launch(ctx)
+        }, "soloist-proc").apply {
             isDaemon = true
             start()
         }

@@ -44,6 +44,10 @@ object OfflineCollections {
     private const val SYNC_EVERY_MS = 6 * 3_600_000L
     private lateinit var file: File
     private val lock = Any()
+    private val loadLock = Any()
+    private val saveLock = Any()
+    @Volatile private var loaded = false
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     // A refresh that fails (no network, a page that cannot be read) is logged, never a crash of the app.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.w(TAG, "refresh failed: ${e.javaClass.simpleName}: ${e.message}") })
 
@@ -56,13 +60,49 @@ object OfflineCollections {
         file = File(context.filesDir, "offline/collections.json")
         // Songs downloaded before lists existed belong to nothing: they stay until a list
         // that held them is downloaded again and drops them (e.g. a renewed Blend).
-        runCatching { read(file.readText()) }
+        scope.launch { ensureLoaded() }
+    }
+
+    private fun ensureLoaded() {
+        if (loaded || !::file.isInitialized) return
+        synchronized(loadLock) {
+            if (loaded || !::file.isInitialized) return
+            val parsedLists = LinkedHashMap<String, OfflineCollection>()
+            val parsedSingles = HashSet<String>()
+            runCatching {
+                val o = JSONObject(file.readText())
+                val lists = o.optJSONArray("lists") ?: JSONArray()
+                for (i in 0 until lists.length()) {
+                    val c = lists.getJSONObject(i)
+                    val tracks = c.optJSONArray("tracks") ?: JSONArray()
+                    parsedLists[c.getString("uri")] = OfflineCollection(
+                        c.getString("uri"), c.optString("type"), c.optString("name"),
+                        (0 until tracks.length()).map { tracks.getString(it) }.toSet(), c.optLong("synced"), c.optString("quality"),
+                    )
+                }
+                val s = o.optJSONArray("singles") ?: JSONArray()
+                for (i in 0 until s.length()) parsedSingles += s.getString(i)
+            }
+            synchronized(lock) { singles.addAll(parsedSingles) }
+            val merge = {
+                for ((uri, entry) in parsedLists) {
+                    collections.putIfAbsent(uri, entry)
+                }
+            }
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                merge()
+            } else {
+                mainHandler.post(merge)
+            }
+            loaded = true
+        }
     }
 
     /** Reads the downloaded lists again (main thread): another account's downloads were put in place. */
     fun reopen() {
+        loaded = false
         synchronized(lock) { collections.clear(); singles.clear() }
-        runCatching { read(file.readText()) }
+        ensureLoaded()
     }
 
     fun isDownloaded(uri: String) = collections.containsKey(uri)
@@ -92,6 +132,7 @@ object OfflineCollections {
 
     /** Download a song on its own. */
     fun downloadSong(song: SongsModel, quality: com.music.spotui.data.preferences.DownloadQuality? = null) {
+        ensureLoaded()
         // Episodes have no track id and their own downloader (PodcastDownloader): sending one
         // here would only be dropped, or worse, hit the track download path.
         if (OfflineSongKey.of(song).isBlank() || episodeKeyOf(song) != null) return
@@ -107,6 +148,7 @@ object OfflineCollections {
      * holds it (the file stays).
      */
     fun removeSong(trackId: String): Boolean {
+        ensureLoaded()
         synchronized(lock) { singles -= trackId }
         save()
         if (isKept(trackId)) return false
@@ -116,6 +158,7 @@ object OfflineCollections {
 
     /** Download a list as a whole, and keep it in step from now on. */
     fun download(page: ContextPageModel, quality: com.music.spotui.data.preferences.DownloadQuality? = null) {
+        ensureLoaded()
         // An episode in a list is not a track: it stays out of the collection, and the
         // list download never enqueues it (its own menu row is the way to download an episode).
         val ids = page.tracks.map(OfflineSongKey::of).filter { it.isNotBlank() && !isEpisodeKey(it) }.toSet()
@@ -129,6 +172,7 @@ object OfflineCollections {
 
     /** Stop keeping a list: its songs go, unless another reason keeps them. */
     fun remove(uri: String) {
+        ensureLoaded()
         val c = collections.remove(uri) ?: return
         save()
         com.music.spotui.data.api.ScreenCache.dropOfflinePage(uri.substringAfterLast(':'))
@@ -136,6 +180,7 @@ object OfflineCollections {
     }
 
     fun removeAll() {
+        ensureLoaded()
         collections.clear()
         synchronized(lock) { singles.clear() }
         save()
@@ -146,6 +191,7 @@ object OfflineCollections {
      * that left it are deleted unless something else keeps them.
      */
     fun sync(page: ContextPageModel) {
+        ensureLoaded()
         val c = collections[page.uri] ?: return
         if (!page.complete) return
         // Episodes are never part of a downloaded list: they have their own queue and their
@@ -172,6 +218,7 @@ object OfflineCollections {
      * last synced, else (a list downloaded before pages were kept) its downloaded songs. Blocks.
      */
     fun offlinePage(uri: String): ContextPageModel? {
+        ensureLoaded()
         val c = collections[uri] ?: return null
         com.music.spotui.data.api.ScreenCache.offlinePage(uri.substringAfterLast(':')).read()?.let { return it }
         val songs = c.trackIds.mapNotNull { id -> OfflineStore.tracks[id]?.takeIf { OfflineStore.isDownloaded(id) }?.let(OfflineStore::toSong) }
@@ -230,6 +277,7 @@ object OfflineCollections {
 
     private fun save() {
         if (!::file.isInitialized) return
+        val target = file
         val text = synchronized(lock) {
             val lists = JSONArray()
             collections.values.forEach { c ->
@@ -238,8 +286,12 @@ object OfflineCollections {
             }
             JSONObject().put("version", 1).put("lists", lists).put("singles", JSONArray(singles.toList())).toString()
         }
-        runCatching { com.music.spotui.data.writeTextSafely(file, text) }
-            .onFailure { AppLog.d("offline: downloaded lists not saved: ${it.message}") }
+        scope.launch {
+            synchronized(saveLock) {
+                runCatching { com.music.spotui.data.writeTextSafely(target, text) }
+                    .onFailure { AppLog.d("offline: downloaded lists not saved: ${it.message}") }
+            }
+        }
     }
 
     private fun read(text: String) {

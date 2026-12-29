@@ -43,7 +43,6 @@ object Graph {
                 com.music.spotui.data.offline.PodcastDownloader.resumePending()
             }
         }
-        SongPlayer.startLibraryOutbox(application)
         com.music.spotui.data.local.LocalPlaylists.init(application)
         com.music.spotui.data.local.LibraryOrder.init(application)
         runCatching { com.music.spotui.data.DataSaverGlide.install(application) }
@@ -52,9 +51,10 @@ object Graph {
         // Live Radio: its own setting and favorites file (see com.music.spotui.radio).
         com.music.spotui.radio.RadioFeaturePref.init(application)
         com.music.spotui.data.preferences.LocalFilesPref.init(application)
-        // SponsorBlock for podcasts: idle until turned on in the settings.
-        com.music.spotui.podcast.SponsorSkip.init()
         android.os.Handler(android.os.Looper.getMainLooper()).post {
+            SongPlayer.startLibraryOutbox(application)
+            // SponsorBlock for podcasts: idle until turned on in the settings.
+            com.music.spotui.podcast.SponsorSkip.init()
             com.music.spotui.data.offline.OfflineCollections.refreshAll(application)
             // A watch linked before reaches this phone over the Wi-Fi too, while the app runs.
             com.music.spotui.wear.WatchLan.startIfLinked(application)
