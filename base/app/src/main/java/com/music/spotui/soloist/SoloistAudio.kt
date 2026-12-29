@@ -462,9 +462,7 @@ object SoloistAudio {
                     if (userPaused) {
                         pauseLock.withLock {
                             while (userPaused && !closing && openGen.get() == gen) {
-                                if (SoloistEngine.state.value.playing &&
-                                    SystemClock.elapsedRealtime() - userPausedAt > 1_500L
-                                ) {
+                                if (SoloistEngine.shouldAutoClearUserPause(userPausedAt, SystemClock.elapsedRealtime())) {
                                     userPaused = false
                                     break
                                 }
@@ -810,6 +808,43 @@ object SoloistAudio {
         discardUntil = SystemClock.elapsedRealtime() + 3_000L
         userPaused = false
         signalPauseLock()
+    }
+
+    /**
+     * Drops already-buffered PCM immediately when seeking during active playback so stale audio
+     * does not bleed through before Soloist's `'F'` flush packet arrives.
+     */
+    fun discardUntilSeekFlush() {
+        discardUntil = SystemClock.elapsedRealtime() + 2_000L
+        synchronized(gate) {
+            if (stopped || userPaused) return
+            val t = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED } ?: return
+            fadeGen++
+            writtenFrames.set(0L)
+            headWrapHigh.set(0L)
+            lastRawHead.set(0L)
+            runCatching {
+                if (t.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    t.setVolume(0f)
+                    t.pause()
+                }
+                t.flush()
+                armPrefillLocked(t, configuredRate)
+            }
+        }
+    }
+
+    /** Re-applies output gain and playback params after an audio route change (e.g. Bluetooth). */
+    fun onRouteChanged() {
+        synchronized(gate) {
+            val t = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED } ?: return
+            if (!stopped && !userPaused) {
+                runCatching { t.setVolume((currentGain * duckFactor).coerceIn(0f, 1f)) }
+                val spd = com.music.spotui.data.preferences.EqualizerPref.speed
+                val pit = com.music.spotui.data.preferences.EqualizerPref.pitch
+                applyPlaybackParamsIfChangedLocked(t, spd, pit)
+            }
+        }
     }
 
     /** The user's resume: the sound restarts at once, without waiting for the engine's resume byte. */

@@ -6,6 +6,8 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 
 /**
@@ -20,8 +22,12 @@ internal object ZeroConf {
     private const val TAG = "SoloistZeroConf"
     private const val TYPE = "_spotify-connect._tcp"
     private const val MAX_LABEL_BYTES = 63
+    private const val MAX_RETRIES = 3
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var listener: NsdManager.RegistrationListener? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var pendingRetry: Runnable? = null
+    private var announceGen: Int = 0
 
     private fun clampServiceName(name: String): String {
         val bytes = name.toByteArray(Charsets.UTF_8)
@@ -39,12 +45,17 @@ internal object ZeroConf {
 
     @Synchronized
     fun announce(context: Context, port: Int, path: String, onLog: ((String) -> Unit)? = null) {
-        val appCtx = context.applicationContext
+        announceInternal(context.applicationContext, port, path, onLog, attempt = 0)
+    }
+
+    @Synchronized
+    private fun announceInternal(appCtx: Context, port: Int, path: String, onLog: ((String) -> Unit)?, attempt: Int) {
+        val gen = ++announceGen
         val nsd = appCtx.getSystemService(NsdManager::class.java) ?: run {
             onLog?.invoke("ZeroConf: NsdManager unavailable")
             return
         }
-        withdraw(appCtx)
+        withdrawInternal(appCtx, bumpGen = false)
 
         runCatching {
             val wifi = appCtx.getSystemService(WifiManager::class.java)
@@ -65,6 +76,24 @@ internal object ZeroConf {
             setAttribute("VERSION", "1.0")
             setAttribute("Stack", "SP")
         }
+        fun scheduleRetry() {
+            if (attempt >= MAX_RETRIES) return
+            val delayMs = when (attempt) {
+                0 -> 2_000L
+                1 -> 5_000L
+                else -> 10_000L
+            }
+            val task = Runnable {
+                synchronized(this@ZeroConf) {
+                    if (announceGen != gen) return@synchronized
+                    pendingRetry = null
+                    announceInternal(appCtx, port, path, onLog, attempt + 1)
+                }
+            }
+            pendingRetry?.let { mainHandler.removeCallbacks(it) }
+            pendingRetry = task
+            mainHandler.postDelayed(task, delayMs)
+        }
         val registration = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
                 val msg = "ZeroConf announced \"${info.serviceName}\" on port $port ($cleanPath)"
@@ -73,9 +102,12 @@ internal object ZeroConf {
             }
 
             override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) {
-                val msg = "ZeroConf registration failed (code=$code)"
+                val msg = "ZeroConf registration failed (code=$code, attempt=${attempt + 1})"
                 Log.w(TAG, msg)
                 onLog?.invoke(msg)
+                synchronized(this@ZeroConf) {
+                    if (announceGen == gen) scheduleRetry()
+                }
             }
 
             override fun onServiceUnregistered(info: NsdServiceInfo) = Unit
@@ -87,15 +119,23 @@ internal object ZeroConf {
                 val msg = "ZeroConf registerService failed: ${it.message}"
                 Log.w(TAG, msg)
                 onLog?.invoke(msg)
+                scheduleRetry()
             }
     }
 
     @Synchronized
     fun withdraw(context: Context) {
+        withdrawInternal(context.applicationContext, bumpGen = true)
+    }
+
+    private fun withdrawInternal(appCtx: Context, bumpGen: Boolean) {
+        if (bumpGen) announceGen++
+        pendingRetry?.let { mainHandler.removeCallbacks(it) }
+        pendingRetry = null
         val registration = listener
         listener = null
         if (registration != null) {
-            val nsd = context.applicationContext.getSystemService(NsdManager::class.java)
+            val nsd = appCtx.getSystemService(NsdManager::class.java)
             runCatching { nsd?.unregisterService(registration) }
         }
         val lock = multicastLock
