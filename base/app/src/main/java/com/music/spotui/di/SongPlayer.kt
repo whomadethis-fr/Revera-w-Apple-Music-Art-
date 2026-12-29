@@ -2375,6 +2375,10 @@ object SongPlayer {
             if (uri == lastDriftRejectedUri && nowWall < lastDriftRejectedUntilMs && pendingItemUri != uri) {
                 return
             }
+            val stillOnOldTrack = uri == _nowPlaying.value.uri && pendingItemUri != null && pendingItemUri != uri
+            if (stillOnOldTrack && nowWall <= pendingUntil) {
+                return
+            }
             if (SoloistPlaybackRules.shouldClearPendingSkip(
                     incomingTrackId = id,
                     incomingUri = uri,

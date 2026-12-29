@@ -1330,7 +1330,7 @@ object SoloistEngine {
         val preferDirectWs = socket != null &&
             cleanedTrack != null &&
             _state.value.active &&
-            (windowOrder != null || !isNativeContext)
+            !isNativeContext
         if (preferDirectWs && cleanedTrack != null) {
             val wsSeqBefore = wsEventSeq.get()
             if (_state.value.shuffle) {
@@ -1459,8 +1459,9 @@ object SoloistEngine {
 
             if (code in 200..299) {
                 com.music.spotui.di.NativeAudio.leaveForRemoteDevice(SoloistNames.connectName(ctx))
+                val wasWsShuffle = _state.value.shuffle
                 _state.update { it.copy(active = true, shuffle = commandShuffle) }
-                if (windowOrder != null && _state.value.shuffle) {
+                if (!commandShuffle && (wasWsShuffle || shuffle == false)) {
                     sendCommand("set_shuffle", "enabled" to false)
                 } else if (shuffle != null && shuffle != commandShuffle) {
                     setShuffle(shuffle)
