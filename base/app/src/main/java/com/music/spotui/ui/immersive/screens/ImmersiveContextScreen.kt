@@ -1395,7 +1395,7 @@ private fun MoreByArtistShelf(
     val leadName = artistName.substringBefore(",").trim()
     if (!artistUri.startsWith("spotify:artist:") || leadName.isBlank()) return
     val response by produceState<com.music.spotui.data.api.Response<List<app.myspoti.api.Album>>>(
-        initialValue = com.music.spotui.data.api.Response.Loading,
+        initialValue = com.music.spotui.data.api.Response.Loading(),
         artistUri,
         currentAlbumUri,
     ) {
@@ -1446,22 +1446,26 @@ private fun FeaturedOnShelf(
     val leadName = artistName.substringBefore(",").trim()
     if (leadName.isBlank()) return
     val response by produceState<com.music.spotui.data.api.Response<FeaturedOnResult>>(
-        initialValue = com.music.spotui.data.api.Response.Loading,
+        initialValue = com.music.spotui.data.api.Response.Loading(),
         artistUri,
         leadName,
     ) {
         val result = kotlinx.coroutines.coroutineScope {
-            val playlistsDef = kotlinx.coroutines.async {
-                runCatching { MyspotiRuntime.api.search.playlists(leadName, limit = 10).items }
-                    .getOrDefault(emptyList())
-                    .distinctBy { it.uri }
+            val playlistsDef = with(this) {
+                kotlinx.coroutines.async {
+                    runCatching { MyspotiRuntime.api.search.playlists(leadName, limit = 10).items }
+                        .getOrDefault(emptyList())
+                        .distinctBy { it.uri }
+                }
             }
-            val appearsOnDef = kotlinx.coroutines.async {
-                if (!artistUri.startsWith("spotify:artist:")) emptyList()
-                else runCatching { MyspotiRuntime.api.catalog.appearsOn(artistUri) }
-                    .getOrDefault(emptyList())
-                    .distinctBy { it.uri }
-                    .take(10)
+            val appearsOnDef = with(this) {
+                kotlinx.coroutines.async {
+                    if (!artistUri.startsWith("spotify:artist:")) emptyList()
+                    else runCatching { MyspotiRuntime.api.catalog.appearsOn(artistUri) }
+                        .getOrDefault(emptyList())
+                        .distinctBy { it.uri }
+                        .take(10)
+                }
             }
             FeaturedOnResult(playlists = playlistsDef.await(), appearsOn = appearsOnDef.await())
         }
@@ -1523,7 +1527,7 @@ private fun FeaturedOnShelf(
 private fun SimilarAlbums(navController: NavController, firstTrackId: String, albumUri: String) {
     if (firstTrackId.isBlank()) return
     val response by produceState<com.music.spotui.data.api.Response<List<app.myspoti.api.Album>>>(
-        initialValue = com.music.spotui.data.api.Response.Loading,
+        initialValue = com.music.spotui.data.api.Response.Loading(),
         firstTrackId,
         albumUri,
     ) {
