@@ -4,6 +4,8 @@
  */
 package com.music.spotui.ui.immersive.screens
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.drop
 import com.music.spotui.ui.immersive.shell.immersiveGlassSurface
 import com.music.spotui.ui.immersive.sheets.ImmersiveAlertDialog
@@ -1450,22 +1452,18 @@ private fun FeaturedOnShelf(
         artistUri,
         leadName,
     ) {
-        val result = kotlinx.coroutines.coroutineScope {
-            val playlistsDef = with(this) {
-                kotlinx.coroutines.async {
-                    runCatching { MyspotiRuntime.api.search.playlists(leadName, limit = 10).items }
-                        .getOrDefault(emptyList())
-                        .distinctBy { it.uri }
-                }
+        val result = coroutineScope {
+            val playlistsDef = async {
+                runCatching { MyspotiRuntime.api.search.playlists(leadName, limit = 10).items }
+                    .getOrDefault(emptyList())
+                    .distinctBy { it.uri }
             }
-            val appearsOnDef = with(this) {
-                kotlinx.coroutines.async {
-                    if (!artistUri.startsWith("spotify:artist:")) emptyList()
-                    else runCatching { MyspotiRuntime.api.catalog.appearsOn(artistUri) }
-                        .getOrDefault(emptyList())
-                        .distinctBy { it.uri }
-                        .take(10)
-                }
+            val appearsOnDef = async {
+                if (!artistUri.startsWith("spotify:artist:")) emptyList()
+                else runCatching { MyspotiRuntime.api.catalog.appearsOn(artistUri) }
+                    .getOrDefault(emptyList())
+                    .distinctBy { it.uri }
+                    .take(10)
             }
             FeaturedOnResult(playlists = playlistsDef.await(), appearsOn = appearsOnDef.await())
         }
