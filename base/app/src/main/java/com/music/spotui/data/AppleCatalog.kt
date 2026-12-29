@@ -191,36 +191,67 @@ object AppleCatalog {
         val key = "${artist.lowercase()}/${album.lowercase()}"
         metadataCache[key]?.let { return it }
         return try {
-            val credited = artist.split(",", "&", "feat.").map { it.trim() }.filter { it.isNotEmpty() }
-            val lead = credited.firstOrNull() ?: artist
-            val local = storefront()
-            val match = listOf(local, "us").distinct().firstNotNullOfOrNull { front ->
-                search(context, "$lead $album", "albums", front)
-                    .filter { plain(it.text("name")) == plain(album) }
-                    .filter { row ->
-                        val filed = row.text("artistName")
-                        filed.isNotBlank() && credited.any {
-                            filed.contains(it, ignoreCase = true) || it.contains(filed, ignoreCase = true)
+            withContext(Dispatchers.IO) {
+                val credited = artist.split(",", "&", "feat.").map { it.trim() }.filter { it.isNotEmpty() }
+                val lead = credited.firstOrNull() ?: artist
+                val local = storefront()
+                val bearer = token(context)
+                var matchedFront: String? = null
+                var matchedId: String? = null
+                val match = listOf(local, "us").distinct().firstNotNullOfOrNull { front ->
+                    val url = "$API/$front/search?term=${java.net.URLEncoder.encode("$lead $album", "UTF-8")}" +
+                        "&types=albums&limit=25&extend=audioTraits"
+                    val body = get(context, url, bearer)
+                    val results = Json.parseToJsonElement(body).jsonObject["results"] as? JsonObject
+                    val data = (results?.get("albums") as? JsonObject)?.get("data")?.jsonArray ?: return@firstNotNullOfOrNull null
+                    val picked = data.map { it.jsonObject }
+                        .filter { row ->
+                            val attrs = row["attributes"] as? JsonObject ?: return@filter false
+                            if (plain(attrs.text("name")) != plain(album)) return@filter false
+                            val filed = attrs.text("artistName")
+                            filed.isNotBlank() && credited.any {
+                                filed.contains(it, ignoreCase = true) || it.contains(filed, ignoreCase = true)
+                            }
+                        }
+                        .sortedByDescending { (it["attributes"] as? JsonObject)?.text("name").equals(album, ignoreCase = true) }
+                        .firstOrNull()
+                    if (picked != null) {
+                        matchedFront = front
+                        matchedId = picked.text("id").ifBlank { null }
+                        picked["attributes"] as? JsonObject
+                    } else null
+                } ?: return@withContext null
+
+                var resolvedAttrs = match
+                var traits = (resolvedAttrs["audioTraits"] as? kotlinx.serialization.json.JsonArray)
+                    ?.map { it.jsonPrimitive.content.lowercase() }
+                    .orEmpty()
+                if (traits.isEmpty() && matchedFront != null && matchedId != null) {
+                    runCatching {
+                        val detail = get(context, "$API/$matchedFront/albums/$matchedId?extend=audioTraits", bearer)
+                        val detailAttrs = Json.parseToJsonElement(detail).jsonObject["data"]?.jsonArray
+                            ?.firstOrNull()?.jsonObject?.get("attributes") as? JsonObject
+                        if (detailAttrs != null) {
+                            resolvedAttrs = detailAttrs
+                            traits = (detailAttrs["audioTraits"] as? kotlinx.serialization.json.JsonArray)
+                                ?.map { it.jsonPrimitive.content.lowercase() }
+                                .orEmpty()
                         }
                     }
-                    .sortedByDescending { it.text("name").equals(album, ignoreCase = true) }
-                    .firstOrNull()
-            } ?: return null
-            val genres = (match["genreNames"] as? kotlinx.serialization.json.JsonArray)
-                ?.mapNotNull { it.jsonPrimitive.content.takeIf { g -> g.isNotBlank() && !g.equals("Music", ignoreCase = true) } }
-                .orEmpty()
-            val traits = (match["audioTraits"] as? kotlinx.serialization.json.JsonArray)
-                ?.map { it.jsonPrimitive.content.lowercase() }
-                .orEmpty()
-            val year = match.text("releaseDate").take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }
-            val meta = AlbumMetadata(
-                genre = genres.firstOrNull(),
-                year = year,
-                lossless = traits.any { it.contains("lossless") },
-                hiResLossless = traits.any { it.contains("hi-res-lossless") },
-            )
-            metadataCache[key] = meta
-            meta
+                }
+                val genres = (resolvedAttrs["genreNames"] as? kotlinx.serialization.json.JsonArray)
+                    ?.mapNotNull { it.jsonPrimitive.content.takeIf { g -> g.isNotBlank() && !g.equals("Music", ignoreCase = true) } }
+                    .orEmpty()
+                val year = resolvedAttrs.text("releaseDate").take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }
+                val meta = AlbumMetadata(
+                    genre = genres.firstOrNull(),
+                    year = year,
+                    lossless = traits.any { it.contains("lossless") },
+                    hiResLossless = traits.any { it.contains("hi-res-lossless") },
+                )
+                metadataCache[key] = meta
+                meta
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {

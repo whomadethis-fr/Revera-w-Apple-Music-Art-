@@ -111,9 +111,14 @@ object SoloistEngine {
         val playing: Boolean get() = status == "playing"
         val bitrateKbps: Int? get() = bitrateBps?.takeIf { it > 0 }?.let { it / 1000 }
         val isLossless: Boolean
-            get() = codec?.contains("flac", ignoreCase = true) == true ||
-                (bitrateBps ?: 0) > 450_000 ||
-                (codec == null && (bitrateBps ?: 0) == 0 && requestedLossless)
+            get() {
+                val c = codec?.lowercase().orEmpty()
+                if ("flac" in c) return true
+                if ((bitrateBps ?: 0) > 450_000) return true
+                val explicitlyLossyCodec = "vorbis" in c || "ogg" in c || "mp3" in c || "aac" in c || "mp4a" in c || "opus" in c
+                val explicitlyLossyBitrate = (bitrateBps ?: 0) in 1..400_000
+                return requestedLossless && !explicitlyLossyCodec && !explicitlyLossyBitrate
+            }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

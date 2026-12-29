@@ -773,7 +773,7 @@ private fun PlaybackQualityBadge(
     val soloistActive = !soloistState.bypassed &&
         SongPlayer.isUsingSoloistNow() &&
         soloistState.running && soloistState.loggedIn &&
-        (soloistState.active || soloistState.playing || com.music.spotui.soloist.SoloistAudio.isOutputPlaying)
+        (soloistState.active || soloistState.playing || com.music.spotui.soloist.SoloistAudio.isOutputPlaying || SongPlayer.isPlaying())
     if (soloistActive) {
         val label = stringResource(
             if (soloistState.isLossless) R.string.player_badge_lossless else R.string.player_badge_high_quality,
