@@ -759,7 +759,20 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                 }
             }
             if (p.type == "album" && find.isBlank()) item(key = "album-editions") {
-                AlbumEditionsShelf(navController, p.uri, p.name, p.ownerName)
+                AlbumEditionsShelf(
+                    navController = navController,
+                    albumUri = p.uri,
+                    albumName = p.name,
+                    artistName = p.ownerName,
+                    artistUri = p.ownerUri,
+                    currentExplicit = p.tracks.any { it.explicit },
+                )
+            }
+            if (p.type == "album" && find.isBlank()) item(key = "more-by-artist") {
+                MoreByArtistShelf(navController, p.ownerUri, p.ownerName, p.uri)
+            }
+            if (p.type == "album" && find.isBlank()) item(key = "featured-on") {
+                FeaturedOnShelf(navController, p.ownerUri, p.ownerName)
             }
             if (p.type == "album") item(key = "similar") {
                 SimilarAlbums(navController, p.tracks.firstOrNull()?.spotifyTrackId.orEmpty(), p.uri)
@@ -1090,26 +1103,71 @@ private fun ContextHeader(
                 )
             }
         }
-        if (p.metaLine.isNotBlank() || p.explicit) {
+        val albumMetaInfo by produceState<com.music.spotui.data.AppleCatalog.AlbumMetadata?>(
+            initialValue = null,
+            key1 = p.name,
+            key2 = p.ownerName,
+            key3 = isAlbum,
+        ) {
+            if (isAlbum) {
+                value = com.music.spotui.data.AppleCatalog.albumMetadata(context, p.name, p.ownerName)
+            }
+        }
+        if (p.metaLine.isNotBlank() || p.explicit || albumMetaInfo != null) {
             Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = HeaderGutter)) {
-                val albumMeta = if (isAlbum && p.complete && p.tracks.isNotEmpty()) {
-                    val year = Regex("(19|20)\\d{2}").find(p.metaLine)?.value
-                    val minutes = (p.tracks.sumOf { it.durationMs.toLong() } / 60_000L).toInt()
-                    listOfNotNull(
-                        stringResource(R.string.album_meta_album),
-                        year,
-                        stringResource(R.string.album_meta_tracks, p.tracks.size),
-                        minutes.takeIf { it > 0 }?.let { stringResource(R.string.album_meta_min, it) },
-                    ).joinToString(" · ")
-                } else null
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(horizontal = HeaderGutter),
+            ) {
+                val year = Regex("(19|20)\\d{2}").find(p.metaLine)?.value ?: albumMetaInfo?.year
+                val genre = albumMetaInfo?.genre?.takeIf { it.isNotBlank() }
+                val hasLossless = isAlbum && albumMetaInfo?.lossless == true
+                val subtext = if (isAlbum) {
+                    val parts = listOfNotNull(genre, year)
+                    if (parts.isNotEmpty()) parts.joinToString(" · ")
+                    else if (p.complete && p.tracks.isNotEmpty()) {
+                        val minutes = (p.tracks.sumOf { it.durationMs.toLong() } / 60_000L).toInt()
+                        listOfNotNull(
+                            stringResource(R.string.album_meta_album),
+                            year,
+                            stringResource(R.string.album_meta_tracks, p.tracks.size),
+                            minutes.takeIf { it > 0 }?.let { stringResource(R.string.album_meta_min, it) },
+                        ).joinToString(" · ")
+                    } else p.metaLine
+                } else {
+                    p.metaLine
+                }
                 Text(
-                    text = albumMeta ?: p.metaLine,
+                    text = subtext,
                     style = Immersive.Caption.copy(fontWeight = FontWeight.Medium, color = pal.secondary),
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (hasLossless) {
+                    if (subtext.isNotBlank()) {
+                        Text(
+                            text = " · ",
+                            style = Immersive.Caption.copy(fontWeight = FontWeight.Medium, color = pal.secondary),
+                        )
+                    }
+                    Icon(
+                        painter = androidx.compose.ui.res.painterResource(R.drawable.ic_bc_lossless),
+                        contentDescription = null,
+                        tint = pal.secondary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(
+                            if (albumMetaInfo?.hiResLossless == true) R.string.player_badge_hi_res_lossless
+                            else R.string.player_badge_lossless,
+                        ),
+                        style = Immersive.Caption.copy(fontWeight = FontWeight.Medium, color = pal.secondary),
+                        maxLines = 1,
+                    )
+                }
             }
         }
         if (p.tracks.isNotEmpty()) {
@@ -1278,19 +1336,32 @@ private fun TrackSortSheet(options: List<TrackSort>, sort: TrackOrder, coverUrl:
     }
 }
 
-/** Other available editions of the same album (Deluxe, Explicit, Clean, Remastered, etc.). */
+/** Other available versions of the same album (Clean, Explicit, Deluxe, Remastered, etc.). */
 @Composable
 private fun AlbumEditionsShelf(
     navController: NavController,
     albumUri: String,
     albumName: String,
     artistName: String,
+    artistUri: String? = null,
+    currentExplicit: Boolean? = null,
 ) {
-    val editions by produceState(emptyList<com.music.spotui.data.api.AlbumEdition>(), albumUri, albumName, artistName) {
-        value = com.music.spotui.data.api.AlbumEditions.findFor(albumUri, albumName, artistName)
+    val editions by produceState(
+        initialValue = emptyList<com.music.spotui.data.api.AlbumEdition>(),
+        key1 = albumUri,
+        key2 = albumName,
+        key3 = currentExplicit,
+    ) {
+        value = com.music.spotui.data.api.AlbumEditions.findFor(
+            albumUri = albumUri,
+            albumName = albumName,
+            artistName = artistName,
+            artistUri = artistUri,
+            currentExplicit = currentExplicit,
+        )
     }
     if (editions.isEmpty()) return
-    ImmersiveShelf(title = "Other Editions", modifier = Modifier.padding(top = 20.dp)) {
+    ImmersiveShelf(title = "Other Versions", modifier = Modifier.padding(top = 20.dp)) {
         items(editions.size, key = { editions[it].uri }) { i ->
             val ed = editions[i]
             val meta = listOf(ed.badge, ed.year).filter { it.isNotBlank() }.joinToString(" · ")
@@ -1303,6 +1374,93 @@ private fun AlbumEditionsShelf(
                     navController.navigate(albumRoute(ed.name, ed.artists, ed.id))
                 },
             )
+        }
+    }
+}
+
+/** Other albums and singles by the primary artist. */
+@Composable
+private fun MoreByArtistShelf(
+    navController: NavController,
+    artistUri: String,
+    artistName: String,
+    currentAlbumUri: String,
+) {
+    val leadName = artistName.substringBefore(",").trim()
+    if (!artistUri.startsWith("spotify:artist:") || leadName.isBlank()) return
+    val albums by produceState(emptyList<app.myspoti.api.Album>(), artistUri, currentAlbumUri) {
+        value = runCatching { MyspotiRuntime.api.catalog.discography(artistUri, limit = 16).items }
+            .getOrDefault(emptyList())
+            .filter { it.uri != currentAlbumUri }
+            .distinctBy { it.uri }
+            .take(12)
+    }
+    if (albums.isEmpty()) return
+    ImmersiveShelf(title = "More By $leadName", modifier = Modifier.padding(top = 24.dp)) {
+        items(albums.size, key = { albums[it].uri }) { i ->
+            val a = albums[i]
+            val artists = a.artists.joinToString(", ") { it.name }.ifBlank { leadName }
+            ImmersiveShelfCard(
+                title = a.name,
+                subtitle = artists,
+                imageUrl = a.images.maxByOrNull { it.width ?: 0 }?.url,
+                onClick = { navController.navigate(albumRoute(a.name, artists, a.uri.substringAfterLast(':'))) },
+            )
+        }
+    }
+}
+
+/** Playlists & compilations featuring this artist. */
+@Composable
+private fun FeaturedOnShelf(
+    navController: NavController,
+    artistUri: String,
+    artistName: String,
+) {
+    val leadName = artistName.substringBefore(",").trim()
+    if (leadName.isBlank()) return
+    val playlists by produceState(emptyList<app.myspoti.api.Playlist>(), leadName) {
+        value = runCatching { MyspotiRuntime.api.search.playlists(leadName, limit = 10).items }
+            .getOrDefault(emptyList())
+            .distinctBy { it.uri }
+    }
+    val appearsOn by produceState(emptyList<app.myspoti.api.Album>(), artistUri) {
+        if (!artistUri.startsWith("spotify:artist:")) return@produceState
+        value = runCatching { MyspotiRuntime.api.catalog.appearsOn(artistUri) }
+            .getOrDefault(emptyList())
+            .distinctBy { it.uri }
+            .take(10)
+    }
+    if (playlists.isEmpty() && appearsOn.isEmpty()) return
+    ImmersiveShelf(title = "Featured On", modifier = Modifier.padding(top = 24.dp)) {
+        if (playlists.isNotEmpty()) {
+            items(playlists.size, key = { playlists[it].uri }) { i ->
+                val pl = playlists[i]
+                ImmersiveShelfCard(
+                    title = pl.name,
+                    subtitle = pl.owner.orEmpty(),
+                    imageUrl = pl.images.maxByOrNull { it.width ?: 0 }?.url,
+                    onClick = {
+                        navController.navigate(
+                            com.music.spotui.ui.navigation.playlistRoute(
+                                pl.uri.substringAfterLast(':'),
+                                pl.name,
+                            )
+                        )
+                    },
+                )
+            }
+        } else {
+            items(appearsOn.size, key = { appearsOn[it].uri }) { i ->
+                val a = appearsOn[i]
+                val artists = a.artists.joinToString(", ") { it.name }
+                ImmersiveShelfCard(
+                    title = a.name,
+                    subtitle = artists,
+                    imageUrl = a.images.maxByOrNull { it.width ?: 0 }?.url,
+                    onClick = { navController.navigate(albumRoute(a.name, artists, a.uri.substringAfterLast(':'))) },
+                )
+            }
         }
     }
 }

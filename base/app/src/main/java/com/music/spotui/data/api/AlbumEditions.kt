@@ -4,6 +4,7 @@ package com.music.spotui.data.api
 import app.myspoti.api.Album
 import app.myspoti.host.android.MyspotiRuntime
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 
 /** Another available release edition of the same album (Deluxe, Explicit, Clean, Remastered, etc.). */
@@ -42,12 +43,14 @@ object AlbumEditions {
         albumUri: String,
         albumName: String,
         artistName: String,
+        artistUri: String? = null,
+        currentExplicit: Boolean? = null,
     ): List<AlbumEdition> {
         val cleanName = albumName.trim()
         val primaryArtist = primaryArtistOf(artistName)
         if (cleanName.isBlank() || primaryArtist.isBlank()) return emptyList()
 
-        val cacheKey = "${albumUri.trim()}|${normalize(cleanName)}|${normalize(primaryArtist)}"
+        val cacheKey = "${albumUri.trim()}|${normalize(cleanName)}|${normalize(primaryArtist)}|${currentExplicit ?: "u"}"
         synchronized(cache) { cache[cacheKey] }?.let { return it }
 
         val targetBase = baseTitle(cleanName)
@@ -56,40 +59,80 @@ object AlbumEditions {
 
         val found = withContext(Dispatchers.IO) {
             val query = "$targetBase $primaryArtist".trim()
-            val candidates = runCatching {
-                MyspotiRuntime.api.search.albums(query, limit = 18).items
-            }.getOrDefault(emptyList())
+            val searchDeferred = async {
+                runCatching { MyspotiRuntime.api.search.albums(query, limit = 24).items }
+                    .getOrDefault(emptyList())
+            }
+            val discoDeferred = async {
+                val aUri = artistUri?.trim().orEmpty()
+                if (aUri.startsWith("spotify:artist:")) {
+                    runCatching { MyspotiRuntime.api.catalog.discography(aUri, limit = 50).items }
+                        .getOrDefault(emptyList())
+                } else emptyList()
+            }
+            val candidates = searchDeferred.await() + discoDeferred.await()
 
             val seenUris = HashSet<String>().apply { add(albumUri.trim()) }
-            val seenSignatures = HashSet<String>()
-            val currentBadge = editionBadge(cleanName)
-            val editions = ArrayList<AlbumEdition>()
-
+            val matched = ArrayList<Album>()
             for (candidate in candidates) {
                 val uri = candidate.uri.trim()
                 if (uri.isBlank() || !seenUris.add(uri)) continue
                 val candName = candidate.name.trim()
                 if (candName.isBlank()) continue
-
-                // Strict base-title match so unrelated albums by the same artist are excluded.
-                val candBase = baseTitle(candName)
-                if (candBase != targetBase) continue
-
-                // Strict primary-artist overlap so covers/tributes by other artists are excluded.
+                if (baseTitle(candName) != targetBase) continue
                 if (!artistMatches(candidate, targetArtistNorm)) continue
+                matched += candidate
+            }
 
-                val badge = editionBadge(candName)
+            val currentBadge = editionBadge(cleanName)
+            // Any candidate with the exact same name+badge as current (or another candidate) may be a Clean/Explicit twin.
+            val nameBadgeCounts = HashMap<String, Int>()
+            for (c in matched) {
+                val k = "${normalize(c.name)}|${normalize(editionBadge(c.name))}"
+                nameBadgeCounts[k] = (nameBadgeCounts[k] ?: 0) + 1
+            }
+            val currentKey = "${normalize(cleanName)}|${normalize(currentBadge)}"
+            val twinExplicitByUri = HashMap<String, Boolean?>()
+            val twinCandidates = matched.filter { c ->
+                val b = editionBadge(c.name)
+                val k = "${normalize(c.name)}|${normalize(b)}"
+                (!b.contains("Clean") && !b.contains("Explicit")) &&
+                    (k == currentKey || (nameBadgeCounts[k] ?: 0) > 1)
+            }.take(6)
+
+            if (twinCandidates.isNotEmpty()) {
+                val checks = twinCandidates.map { c ->
+                    c.uri to async {
+                        runCatching {
+                            MyspotiRuntime.api.catalog.albumTracks(c.uri, offset = 0, limit = 20).items.any { it.explicit }
+                        }.getOrNull()
+                    }
+                }
+                for ((u, def) in checks) {
+                    twinExplicitByUri[u] = def.await()
+                }
+            }
+
+            val seenSignatures = HashSet<String>()
+            val editions = ArrayList<AlbumEdition>()
+
+            for (candidate in matched) {
+                val uri = candidate.uri.trim()
+                val candName = candidate.name.trim()
+                var badge = editionBadge(candName)
                 val year = candidate.releaseDate?.take(4).orEmpty()
                 val artists = candidate.artists.joinToString(", ") { it.name }.ifBlank { artistName }
+
+                val candExplicit = twinExplicitByUri[uri]
+                if (candExplicit != null && !badge.contains("Clean") && !badge.contains("Explicit")) {
+                    val tag = if (candExplicit) "Explicit" else "Clean"
+                    badge = if (badge == "Standard") tag else "$badge · $tag"
+                } else if (normalize(candName) == normalize(cleanName) && badge == currentBadge) {
+                    badge = if (currentExplicit == true) "Clean / Alternate" else "Alternate Version"
+                }
+
                 val sig = "${normalize(candName)}|${normalize(badge)}|$year"
                 if (!seenSignatures.add(sig)) continue
-
-                // Avoid showing an identical duplicate with the exact same name & badge as current.
-                if (normalize(candName) == normalize(cleanName) && badge == currentBadge && seenUris.size > 2) {
-                    // Keep at most one explicit/clean twin if Spotify distinguishes by separate URI.
-                    val twinKey = "twin:$badge:$year"
-                    if (!seenSignatures.add(twinKey)) continue
-                }
 
                 val coverUrl = candidate.images.maxByOrNull { it.width ?: 0 }?.url.orEmpty()
                 editions += AlbumEdition(
@@ -99,17 +142,13 @@ object AlbumEditions {
                     artists = artists,
                     coverUrl = coverUrl,
                     year = year,
-                    badge = if (badge == currentBadge && normalize(candName) == normalize(cleanName)) {
-                        "Alternate Version"
-                    } else {
-                        badge
-                    },
+                    badge = badge,
                 )
             }
 
             editions
                 .sortedWith(compareBy<AlbumEdition> { badgePriority(it.badge) }.thenByDescending { it.year })
-                .take(8)
+                .take(10)
         }
 
         synchronized(cache) { cache[cacheKey] = found }

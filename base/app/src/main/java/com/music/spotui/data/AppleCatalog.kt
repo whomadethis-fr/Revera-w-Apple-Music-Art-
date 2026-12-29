@@ -175,6 +175,58 @@ object AppleCatalog {
             .firstNotNullOfOrNull { (videos[it] as? JsonObject)?.text("video")?.ifBlank { null } }
     }
 
+    data class AlbumMetadata(
+        val genre: String?,
+        val year: String?,
+        val lossless: Boolean,
+        val hiResLossless: Boolean,
+    )
+
+    private val metadataCache = java.util.concurrent.ConcurrentHashMap<String, AlbumMetadata>()
+
+    /** Apple Music album metadata: primary genre, release year, and lossless availability. */
+    suspend fun albumMetadata(context: Context, album: String, artist: String): AlbumMetadata? {
+        if (album.isBlank() || artist.isBlank()) return null
+        val key = "${artist.lowercase()}/${album.lowercase()}"
+        metadataCache[key]?.let { return it }
+        return try {
+            val credited = artist.split(",", "&", "feat.").map { it.trim() }.filter { it.isNotEmpty() }
+            val lead = credited.firstOrNull() ?: artist
+            val local = storefront()
+            val match = listOf(local, "us").distinct().firstNotNullOfOrNull { front ->
+                search(context, "$lead $album", "albums", front)
+                    .filter { plain(it.text("name")) == plain(album) }
+                    .filter { row ->
+                        val filed = row.text("artistName")
+                        filed.isNotBlank() && credited.any {
+                            filed.contains(it, ignoreCase = true) || it.contains(filed, ignoreCase = true)
+                        }
+                    }
+                    .sortedByDescending { it.text("name").equals(album, ignoreCase = true) }
+                    .firstOrNull()
+            } ?: return null
+            val genres = (match["genreNames"] as? kotlinx.serialization.json.JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.content.takeIf { g -> g.isNotBlank() && !g.equals("Music", ignoreCase = true) } }
+                .orEmpty()
+            val traits = (match["audioTraits"] as? kotlinx.serialization.json.JsonArray)
+                ?.map { it.jsonPrimitive.content.lowercase() }
+                .orEmpty()
+            val year = match.text("releaseDate").take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }
+            val meta = AlbumMetadata(
+                genre = genres.firstOrNull(),
+                year = year,
+                lossless = traits.any { it.contains("lossless") },
+                hiResLossless = traits.any { it.contains("hi-res-lossless") },
+            )
+            metadataCache[key] = meta
+            meta
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     /** Apple Music's editorial bio / album notes (plain text), or null. */
     suspend fun albumBio(context: Context, album: String, artist: String): String? {
         if (album.isBlank() || artist.isBlank()) return null
