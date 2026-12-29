@@ -185,7 +185,7 @@ private fun ImmersiveShell(navController: androidx.navigation.NavHostController)
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                 modifier = Modifier
                     .clip(androidx.compose.foundation.shape.CircleShape)
-                    .background(com.music.spotui.ui.immersive.Immersive.Surface.copy(alpha = 0.92f))
+                    .background(com.music.spotui.ui.immersive.Immersive.Card.copy(alpha = 0.92f))
                     .clickable {
                         navController.navigate(com.music.spotui.ui.navigation.Routes.Downloads.route) {
                             launchSingleTop = true

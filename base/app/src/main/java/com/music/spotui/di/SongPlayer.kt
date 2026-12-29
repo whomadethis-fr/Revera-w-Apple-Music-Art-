@@ -28,6 +28,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
@@ -457,7 +458,6 @@ object SongPlayer {
         scope.launch {
             com.music.spotui.data.offline.OfflineStore.online
                 .drop(1)
-                .distinctUntilChanged()
                 .collect { online ->
                     onConnectivityChanged(online)
                 }

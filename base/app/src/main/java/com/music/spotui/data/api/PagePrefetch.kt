@@ -76,7 +76,7 @@ object PagePrefetch {
         val homeAlbumIds = Api.HomeCache.home?.sections.orEmpty()
             .flatMap { it.items }
             .filterIsInstance<AlbumsModel>()
-            .map { it.id }
+            .map { it.spotifyId }
             .filter { it.isNotBlank() }
             .take(ALBUM_COUNT).toList()
         val allAlbums = (albumIds + homeAlbumIds).distinct().take(ALBUM_COUNT)
