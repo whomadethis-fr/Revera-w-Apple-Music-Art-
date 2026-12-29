@@ -94,3 +94,12 @@
 # fields by name over JNI (OnnxTensor, TensorInfo, OnnxJavaType, OrtException...). Renamed by R8,
 # the first analysis aborted the process (native crash, dev 3135, the first minified build with it).
 -keep class ai.onnxruntime.** { *; }
+
+# Strip debug/verbose/info logging in release builds for smaller DEX and zero log allocations on main thread.
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
+
