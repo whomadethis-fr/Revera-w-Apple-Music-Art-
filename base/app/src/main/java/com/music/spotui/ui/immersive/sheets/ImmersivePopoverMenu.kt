@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -55,6 +56,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -62,11 +64,17 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -103,12 +111,42 @@ val LocalImmersivePopoverLight = staticCompositionLocalOf { false }
  */
 val LocalPopoverDismiss = compositionLocalOf<((() -> Unit) -> Unit)> { { after -> after() } }
 
+private data class OriginGeometry(
+    val x: Float,
+    val y: Float,
+    val pivotX: Float,
+    val pivotY: Float,
+    val openBelow: Boolean,
+)
+
+/**
+ * Records the window bounds of the most recently tapped menu trigger so [ImmersivePopoverMenu]
+ * can automatically bloom from and collapse back into the exact button that opened it.
+ */
+object PopoverOriginTracker {
+    private var lastBounds: Rect? = null
+    private var lastRecordedMs: Long = 0L
+
+    fun record(bounds: Rect?) {
+        if (bounds == null || bounds.isEmpty) return
+        lastBounds = bounds
+        lastRecordedMs = android.os.SystemClock.uptimeMillis()
+    }
+
+    fun consumeIfRecent(maxAgeMs: Long = 650L): Rect? {
+        val b = lastBounds ?: return null
+        val age = android.os.SystemClock.uptimeMillis() - lastRecordedMs
+        lastBounds = null
+        return if (age in 0..maxAgeMs) b else null
+    }
+}
+
 /**
  * BitChord / Apple Music floating frosted-glass three-dot menu popover.
  *
- * Floats right-aligned over the player or page (leaving the cover & controls visible on the left),
- * grows out of its corner on a critically damped spring, and smoothly collapses & fades back into
- * its exact origin on dismissal, back press, or item selection.
+ * Floats anchored to the trigger button when [anchorBounds] (or a recent [PopoverOriginTracker]
+ * tap) is known — otherwise right-aligned at top or bottom — grows out of its exact origin on a
+ * spring, and smoothly collapses & fades back into that origin on dismissal or selection.
  */
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
@@ -116,8 +154,10 @@ fun ImmersivePopoverMenu(
     onDismiss: () -> Unit,
     coverUrl: String? = null,
     anchorTop: Boolean = false,
+    anchorBounds: Rect? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val resolvedAnchor = remember { anchorBounds ?: PopoverOriginTracker.consumeIfRecent() }
     val tint = rememberImmersiveSheetTint(coverUrl)
     val reduceMotion = rememberReduceMotion()
     val canBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -126,6 +166,9 @@ fun ImmersivePopoverMenu(
     val progress = remember { Animatable(if (reduceMotion) 1f else 0f) }
     val scope = rememberCoroutineScope()
     var dismissing by remember { mutableStateOf(false) }
+    var containerBounds by remember { mutableStateOf<Rect?>(null) }
+    var menuSize by remember { mutableStateOf(IntSize.Zero) }
+    val density = LocalDensity.current
 
     fun dismissWith(after: () -> Unit) {
         if (dismissing) return
@@ -177,6 +220,37 @@ fun ImmersivePopoverMenu(
             LocalPopoverDismiss provides ::dismissWith,
             LocalImmersivePopoverLight provides lightSurface,
         ) {
+            val anchoredLayout = resolvedAnchor != null &&
+                containerBounds != null &&
+                menuSize.width > 0 &&
+                menuSize.height > 0
+            val c = containerBounds
+            val (menuX, menuY, pivotX, pivotY, openBelow) = if (anchoredLayout && c != null && resolvedAnchor != null) {
+                val cw = c.width
+                val ch = c.height
+                val mw = menuSize.width.toFloat()
+                val mh = menuSize.height.toFloat()
+                val aLeft = resolvedAnchor.left - c.left
+                val aTop = resolvedAnchor.top - c.top
+                val aRight = resolvedAnchor.right - c.left
+                val aBottom = resolvedAnchor.bottom - c.top
+                val aCenterX = (aLeft + aRight) * 0.5f
+                val aCenterY = (aTop + aBottom) * 0.5f
+                val rawX = if (aCenterX >= cw * 0.5f) aRight - mw else aLeft
+                val x = rawX.coerceIn(0f, (cw - mw).coerceAtLeast(0f))
+                val spaceBelow = ch - aBottom
+                val spaceAbove = aTop
+                val below = spaceBelow >= mh || (anchorTop && spaceBelow >= spaceAbove) || spaceBelow > spaceAbove
+                val gapPx = with(density) { 6.dp.toPx() }
+                val rawY = if (below) aBottom + gapPx else aTop - gapPx - mh
+                val y = rawY.coerceIn(0f, (ch - mh).coerceAtLeast(0f))
+                val px = ((aCenterX - x) / mw).coerceIn(0.06f, 0.94f)
+                val py = ((aCenterY - y) / mh).coerceIn(0.04f, 0.96f)
+                OriginGeometry(x, y, px, py, below)
+            } else {
+                OriginGeometry(0f, 0f, 0.92f, if (anchorTop) 0.04f else 0.92f, anchorTop)
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -192,8 +266,13 @@ fun ImmersivePopoverMenu(
                     )
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(end = 14.dp, top = 12.dp, bottom = 14.dp),
-                contentAlignment = if (anchorTop) Alignment.TopEnd else Alignment.BottomEnd,
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .onGloballyPositioned {
+                        containerBounds = it.boundsInWindow()
+                    },
+                contentAlignment = if (resolvedAnchor != null) Alignment.TopStart
+                else if (anchorTop) Alignment.TopEnd
+                else Alignment.BottomEnd,
             ) {
                 val liquidActive = !overPlayer &&
                     (LocalImmersiveBackdrop.current != null || LocalImmersiveHaze.current != null)
@@ -216,18 +295,30 @@ fun ImmersivePopoverMenu(
                 }
                 Box(
                     modifier = Modifier
+                        .then(
+                            if (anchoredLayout) {
+                                Modifier.offset {
+                                    IntOffset(
+                                        kotlin.math.round(menuX).toInt(),
+                                        kotlin.math.round(menuY).toInt(),
+                                    )
+                                }
+                            } else Modifier
+                        )
                         .width(PopoverWidth)
                         .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.78f).dp)
+                        .onSizeChanged { menuSize = it }
                         .graphicsLayer {
-                            val p = progress.value.coerceIn(0f, 1f)
+                            val ready = resolvedAnchor == null || anchoredLayout
+                            val p = if (ready) progress.value.coerceIn(0f, 1f) else 0f
                             val smooth = p * p * (3f - 2f * p)
                             alpha = smooth
                             if (!reduceMotion) {
-                                transformOrigin = TransformOrigin(0.92f, if (anchorTop) 0.04f else 0.92f)
-                                val scale = 0.84f + 0.16f * p
+                                transformOrigin = TransformOrigin(pivotX, pivotY)
+                                val scale = 0.80f + 0.20f * p
                                 scaleX = scale
                                 scaleY = scale
-                                translationY = (if (anchorTop) -8.dp else 8.dp).toPx() * (1f - p)
+                                translationY = (if (openBelow) -8.dp else 8.dp).toPx() * (1f - p)
                             }
                             // Not an offscreen layer: that cut the shadow off in a hard rectangle.
                             compositingStrategy = CompositingStrategy.ModulateAlpha

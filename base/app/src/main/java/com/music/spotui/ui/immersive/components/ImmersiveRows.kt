@@ -27,14 +27,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import com.music.spotui.ui.immersive.sheets.PopoverOriginTracker
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -301,12 +306,17 @@ fun ImmersiveMoreButton(
     tint: Color = LocalImmersiveRowColors.current?.secondary ?: Immersive.TextSecondary,
     iconSize: Dp = 20.dp,
 ) {
+    val bounds = remember { mutableStateOf<Rect?>(null) }
     Box(
         modifier = modifier
             .hangIntoGutter(RowMoreOutset)
             .size(com.music.spotui.ui.components.MinTouch)
+            .onGloballyPositioned { bounds.value = it.boundsInWindow() }
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(role = Role.Button) {
+                PopoverOriginTracker.record(bounds.value)
+                onClick()
+            },
         contentAlignment = Alignment.Center,
     ) {
         Icon(

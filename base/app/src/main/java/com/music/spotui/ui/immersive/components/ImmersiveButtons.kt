@@ -33,6 +33,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -102,11 +104,16 @@ fun ImmersiveCircleButton(
     // A toggle (save, follow, download) changes glyph and colour in a short spring and fade
     // instead of in one frame; nothing runs on first display.
     val shownTint by animateColorAsState(tint, stateFade(rememberReduceMotion()), label = "circleTint")
+    val bounds = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     Box(
         modifier = modifier
             .toggleSquash(icon to tint, squashX = 1.08f, squashY = 0.88f)
-            .immersiveClickable(onClick = onClick)
+            .immersiveClickable(onClick = {
+                com.music.spotui.ui.immersive.sheets.PopoverOriginTracker.record(bounds.value)
+                onClick()
+            })
             .size(size)
+            .onGloballyPositioned { bounds.value = it.boundsInWindow() }
             .clip(CircleShape)
             .background(Immersive.Raised),
         contentAlignment = Alignment.Center,

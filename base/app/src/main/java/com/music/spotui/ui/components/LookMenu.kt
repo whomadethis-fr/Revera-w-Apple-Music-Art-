@@ -29,10 +29,11 @@ fun LookMenu(
     containerColor: Color,
     coverUrl: String? = null,
     anchorTop: Boolean = false,
+    anchorBounds: androidx.compose.ui.geometry.Rect? = null,
     sheetState: SheetState = rememberModalBottomSheetState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    if (isImmersive()) ImmersivePopoverMenu(onDismiss = onDismissRequest, coverUrl = coverUrl, anchorTop = anchorTop, content = content)
+    if (isImmersive()) ImmersivePopoverMenu(onDismiss = onDismissRequest, coverUrl = coverUrl, anchorTop = anchorTop, anchorBounds = anchorBounds, content = content)
     else LookSheet(onDismissRequest = onDismissRequest, sheetState = sheetState, containerColor = containerColor, content = content)
 }
 
