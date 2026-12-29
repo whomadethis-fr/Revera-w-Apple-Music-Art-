@@ -366,7 +366,7 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
             bottom = bottomPad,
         ),
     ) {
-        item(key = "header") {
+        item(key = "header", contentType = "header") {
             val ctx = SongPlayer.nowPlaying.value.contextUri
             val smartOn = com.music.spotui.ui.screens.SmartShuffle.matchesContext(ctx)
             QueueHeader(
@@ -415,13 +415,13 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
             )
         }
         if (hasCurrent) {
-            item(key = "heading-now") {
+            item(key = "heading-now", contentType = "heading") {
                 QueueHeading(
                     title = stringResource(R.string.immersive_queue_now_playing),
                     modifier = Modifier.padding(top = 16.dp, bottom = 6.dp).then(queueMotion()),
                 )
             }
-            item(key = "now-playing") {
+            item(key = "now-playing", contentType = "now_playing") {
                 QueueRow(
                     title = song.title.value.ifBlank { current?.title.orEmpty() },
                     artist = song.singer.value.ifBlank { current?.singer.orEmpty() },
@@ -435,7 +435,7 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
         }
         // Not a place a row can go: the queued rows are under it.
         if (queuedKeys.isNotEmpty()) {
-            item(key = "heading-queued") {
+            item(key = "heading-queued", contentType = "heading") {
                 QueueHeading(
                     title = stringResource(R.string.next_in_queue),
                     modifier = Modifier.padding(top = 16.dp, bottom = 6.dp).then(queueMotion()),
@@ -482,21 +482,25 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
                     handle = Modifier.draggableHandle(onDragStarted = { onDragStarted(k) }, onDragStopped = { onDragStopped(k) }))
             }
         }
-        items(if (autoAt < 0) order else order.subList(0, autoAt), key = { it }) { k -> rowItem(k) }
+        items(
+            if (autoAt < 0) order else order.subList(0, autoAt),
+            key = { it },
+            contentType = { k -> if (k == HEADING_NEXT) "heading" else "queue_row" },
+        ) { k -> rowItem(k) }
         if (autoAt >= 0) {
-            item(key = "heading-autoplay") {
+            item(key = "heading-autoplay", contentType = "heading") {
                 QueueHeading(
                     title = stringResource(R.string.queue_autoplay_heading),
                     modifier = Modifier.padding(top = 16.dp, bottom = 6.dp).then(queueMotion()),
                 )
             }
-            items(order.subList(autoAt, order.size), key = { it }) { k -> rowItem(k) }
+            items(order.subList(autoAt, order.size), key = { it }, contentType = { "queue_row" }) { k -> rowItem(k) }
         }
-        if (queue.loadingMore || queue.recommendationsFailed) item(key = "ytm-radio-status") {
+        if (queue.loadingMore || queue.recommendationsFailed) item(key = "ytm-radio-status", contentType = "status") {
             com.music.spotui.ui.components.YtmRadioQueueStatus(queue.loadingMore, Modifier.padding(vertical = 12.dp))
         }
         if (!hasCurrent && order.isEmpty() && !queue.loadingMore && !queue.recommendationsFailed) {
-            item(key = "empty") {
+            item(key = "empty", contentType = "message") {
                 Text(
                     text = stringResource(R.string.immersive_queue_empty),
                     style = Immersive.Body,

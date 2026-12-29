@@ -5,6 +5,7 @@ package com.music.spotui.data.entity
  * popular tracks with play counts, discography and related artists. Backed by
  * Spotify's queryArtistOverview GQL endpoint.
  */
+@androidx.compose.runtime.Immutable
 data class ArtistOverviewModel(
     val id: String = "",
     val name: String = "",
@@ -19,6 +20,7 @@ data class ArtistOverviewModel(
     val relatedArtists: List<ArtistsModel> = emptyList(),
 )
 
+@androidx.compose.runtime.Immutable
 data class ArtistTrackUi(
     val song: SongsModel,
     val playcount: Long? = null,

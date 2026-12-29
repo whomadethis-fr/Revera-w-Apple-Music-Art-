@@ -1,6 +1,7 @@
 package com.music.spotui.data.entity
 
 /** One word (or syllable) of word-synced lyrics; [endMs] 0 = until the next word. */
+@androidx.compose.runtime.Immutable
 data class LyricWord(
     val startMs: Long,
     val endMs: Long,
@@ -16,6 +17,7 @@ data class LyricWord(
  * 1 the first singer, 2 the second..., 0 several together) and [background] (the backing vocals
  * sung over the line, without their brackets; [backgroundWords] when they are timed).
  */
+@androidx.compose.runtime.Immutable
 data class LyricLine(
     val timeMs: Long,
     val text: String,
@@ -28,6 +30,7 @@ data class LyricLine(
 )
 
 /** Spotify's per-track lyrics colours (color-lyrics `colors`), ARGB ints. */
+@androidx.compose.runtime.Immutable
 data class LyricsColors(
     val background: Int,
     val text: Int,
@@ -39,6 +42,7 @@ data class LyricsColors(
  * UI highlights/scrolls in time with playback; otherwise [lines] are just the
  * plain lyric lines (timeMs = 0) shown statically.
  */
+@androidx.compose.runtime.Immutable
 data class Lyrics(
     val lines: List<LyricLine>,
     val synced: Boolean,

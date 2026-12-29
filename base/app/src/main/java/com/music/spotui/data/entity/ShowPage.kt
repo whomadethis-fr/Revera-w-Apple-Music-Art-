@@ -7,6 +7,7 @@ package com.music.spotui.data.entity
  * ([audiobook] = true). Both arrive as [SongsModel] rows so they play through the same
  * queue as an episode (url = "episode:<raw id>").
  */
+@androidx.compose.runtime.Immutable
 data class ShowPage(
     val show: PodcastModel,
     val items: List<SongsModel> = emptyList(),

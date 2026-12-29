@@ -598,15 +598,15 @@ internal fun LibraryList(
             // the grid layout keeps the whole width.
             modifier = Modifier.fillMaxSize().cappedPageWidth().immersiveHazeSource().immersiveChromeScroll(),
         ) {
-            item(key = "library:header") { header() }
+            item(key = "library:header", contentType = "header") { header() }
             if (loading) {
                 immersiveLibrarySkeleton()
                 return@LazyColumn
             }
             if (entries.isEmpty() && artists.isEmpty() && !loadFailed && emptyText == null) {
-                item(key = "library:empty") { ImmersiveMessageState(stringResource(R.string.library_empty)) }
+                item(key = "library:empty", contentType = "message") { ImmersiveMessageState(stringResource(R.string.library_empty)) }
             }
-            itemsIndexed(rows, key = { _, e -> LibraryOrder.key(e) }) { index, entry ->
+            itemsIndexed(rows, key = { _, e -> LibraryOrder.key(e) }, contentType = { _, e -> if (e.isFolder) "folder" else "entry" }) { index, entry ->
                 val key = LibraryOrder.key(entry)
                 val dragged = dragKey == key
                 val movable = reorderLevel != null && index >= pinned
@@ -652,8 +652,8 @@ internal fun LibraryList(
             }
             // Artists followed on the account.
             if (artists.isNotEmpty()) {
-                item(key = "library:artists-header") { SectionHeader(stringResource(R.string.song_dna_search_chip_followed_artists)) }
-                itemsIndexed(artists, key = { _, a -> "artist:${a.id.ifBlank { a.name }}" }) { _, artist ->
+                item(key = "library:artists-header", contentType = "section_header") { SectionHeader(stringResource(R.string.song_dna_search_chip_followed_artists)) }
+                itemsIndexed(artists, key = { _, a -> "artist:${a.id.ifBlank { a.name }}" }, contentType = { _, _ -> "artist" }) { _, artist ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -675,9 +675,9 @@ internal fun LibraryList(
                 }
             }
             // A chip with nothing of its own (no show followed) says so under the rows it keeps.
-            if (emptyText != null && !loadFailed) item(key = "library:chip-empty") { ImmersiveMessageState(emptyText) }
+            if (emptyText != null && !loadFailed) item(key = "library:chip-empty", contentType = "message") { ImmersiveMessageState(emptyText) }
             if (loadFailed) {
-                item(key = "library:error") {
+                item(key = "library:error", contentType = "message") {
                     ImmersiveMessageState(
                         message = errorText ?: stringResource(R.string.library_error),
                         actionLabel = stringResource(R.string.home_retry),
@@ -819,15 +819,15 @@ private fun LibraryGrid(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        item(key = "library:header", span = { GridItemSpan(maxLineSpan) }) {
+        item(key = "library:header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
             Box(Modifier.immersiveBleed(Immersive.Gutter)) { header() }
         }
         if (entries.isEmpty() && artists.isEmpty() && !loadFailed && emptyText == null) {
-            item(key = "library:empty", span = { GridItemSpan(maxLineSpan) }) {
+            item(key = "library:empty", span = { GridItemSpan(maxLineSpan) }, contentType = "message") {
                 ImmersiveMessageState(stringResource(R.string.library_empty))
             }
         }
-        itemsIndexed(rows, key = { _, e -> LibraryOrder.key(e) }) { index, entry ->
+        itemsIndexed(rows, key = { _, e -> LibraryOrder.key(e) }, contentType = { _, e -> if (e.isFolder) "folder" else "entry" }) { index, entry ->
             val key = LibraryOrder.key(entry)
             val dragged = dragKey == key
             val movable = reorderLevel != null && index >= pinned
@@ -897,10 +897,10 @@ private fun LibraryGrid(
             }
         }
         if (artists.isNotEmpty()) {
-            item(key = "library:artists-header", span = { GridItemSpan(maxLineSpan) }) {
+            item(key = "library:artists-header", span = { GridItemSpan(maxLineSpan) }, contentType = "section_header") {
                 Box(Modifier.immersiveBleed(Immersive.Gutter)) { SectionHeader(stringResource(R.string.song_dna_search_chip_followed_artists)) }
             }
-            itemsIndexed(artists, key = { _, a -> "artist:${a.id.ifBlank { a.name }}" }) { _, artist ->
+            itemsIndexed(artists, key = { _, a -> "artist:${a.id.ifBlank { a.name }}" }, contentType = { _, _ -> "artist" }) { _, artist ->
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.immersiveClickable(onClick = { navController.navigate(artistRoute(artist.name, artist.id)) }),
@@ -919,10 +919,10 @@ private fun LibraryGrid(
             }
         }
         if (emptyText != null && !loadFailed) {
-            item(key = "library:chip-empty", span = { GridItemSpan(maxLineSpan) }) { ImmersiveMessageState(emptyText) }
+            item(key = "library:chip-empty", span = { GridItemSpan(maxLineSpan) }, contentType = "message") { ImmersiveMessageState(emptyText) }
         }
         if (loadFailed) {
-            item(key = "library:error", span = { GridItemSpan(maxLineSpan) }) {
+            item(key = "library:error", span = { GridItemSpan(maxLineSpan) }, contentType = "message") {
                 ImmersiveMessageState(
                     message = errorText ?: stringResource(R.string.library_error),
                     actionLabel = stringResource(R.string.home_retry),

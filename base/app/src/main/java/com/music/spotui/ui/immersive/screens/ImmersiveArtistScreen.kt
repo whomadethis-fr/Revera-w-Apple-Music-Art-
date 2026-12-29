@@ -346,7 +346,7 @@ private fun ArtistOverviewContent(
             contentPadding = PaddingValues(bottom = Immersive.BottomChrome),
             modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),
         ) {
-            item(key = "header") {
+            item(key = "header", contentType = "header") {
                 ArtistNameHeader(name = displayName, artHeight = artHeight) {
                     if (overview.verified) Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Verified, contentDescription = null, tint = Immersive.Accent, modifier = Modifier.size(18.dp))
@@ -367,10 +367,10 @@ private fun ArtistOverviewContent(
             }
 
             // "Your #3 artist of the past 4 weeks", from the account's Spotify top artists.
-            if (onSpotify) item(key = "top-badge") { com.music.spotui.ui.screens.ArtistTopBadge(overview.id) }
+            if (onSpotify) item(key = "top-badge", contentType = "badge") { com.music.spotui.ui.screens.ArtistTopBadge(overview.id) }
 
             // Shuffle, Play, Follow: a large Play flanked by two smaller circles.
-            item(key = "actions") {
+            item(key = "actions", contentType = "actions") {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = Immersive.Gutter + 8.dp).padding(top = 14.dp, bottom = 22.dp),
                     horizontalArrangement = Arrangement.spacedBy(ActionGap, Alignment.CenterHorizontally),
@@ -436,7 +436,7 @@ private fun ArtistOverviewContent(
             }
 
             // Liked songs by this artist.
-            if (likedByArtist.isNotEmpty()) item(key = "liked-by-artist") {
+            if (likedByArtist.isNotEmpty()) item(key = "liked-by-artist", contentType = "liked_row") {
                 ArtistLikedRow(
                     title = stringResource(R.string.artist_liked_songs),
                     subtitle = pluralStringResource(R.plurals.artist_liked_songs_count, likedByArtist.size, likedByArtist.size, displayName),
@@ -446,7 +446,7 @@ private fun ArtistOverviewContent(
 
             // The latest release, pulled out as a card of its own.
             overview.popularReleases.maxByOrNull { it.time }?.let { latest ->
-                item(key = "latest-release") {
+                item(key = "latest-release", contentType = "latest_release") {
                     ArtistTopReleaseCard(
                         album = latest,
                         label = stringResource(R.string.latest_release_title),
@@ -457,7 +457,7 @@ private fun ArtistOverviewContent(
             }
 
             // Popular tracks: they page sideways four at a time rather than bury the shelves.
-            if (tracks.isNotEmpty()) item(key = "top-songs") {
+            if (tracks.isNotEmpty()) item(key = "top-songs", contentType = "top_songs") {
                 SectionHeader(stringResource(R.string.artist_popular_tracks))
                 BoxWithConstraints {
                     val columnWidth = minOf(maxWidth * TRACK_COLUMN_FRACTION, TrackColumnMaxWidth)
@@ -471,6 +471,7 @@ private fun ArtistOverviewContent(
                         items(
                             items = tracks.take(MAX_ARTIST_SONGS).withIndex().chunked(SONGS_PER_COLUMN),
                             key = { col -> col.first().value.song.url.ifBlank { col.first().index.toString() } },
+                            contentType = { "track_column" },
                         ) { column ->
                             Column(Modifier.width(columnWidth)) {
                                 column.forEach { (index, item) ->
@@ -504,7 +505,7 @@ private fun ArtistOverviewContent(
             releaseShelf(R.string.artist_releases_singles, singles, "singles", ::openAlbum, openReleases)
             releaseShelf(R.string.popular_releases_section_title, untyped, "untyped", ::openAlbum, openReleases)
 
-            if (overview.appearsOn.isNotEmpty()) item(key = "appears-on") {
+            if (overview.appearsOn.isNotEmpty()) item(key = "appears-on", contentType = "shelf") {
                 ImmersiveShelf(
                     title = stringResource(R.string.appears_on_section_title),
                     onSeeAll = if (overview.appearsOn.size > ARTIST_ROW_MAX_ITEMS) openReleases else null,
@@ -512,6 +513,7 @@ private fun ArtistOverviewContent(
                     items(
                         items = overview.appearsOn.take(ARTIST_ROW_MAX_ITEMS),
                         key = { album -> album.spotifyId.ifBlank { "${album.name}:${album.artists}" } },
+                        contentType = { "shelf_card" },
                     ) { album ->
                         ImmersiveShelfCard(
                             title = album.name,
@@ -523,11 +525,12 @@ private fun ArtistOverviewContent(
                 }
             }
 
-            if (overview.relatedArtists.isNotEmpty()) item(key = "related") {
+            if (overview.relatedArtists.isNotEmpty()) item(key = "related", contentType = "shelf") {
                 ImmersiveShelf(title = stringResource(R.string.fans_also_like_section_title)) {
                     items(
                         items = overview.relatedArtists,
                         key = { artist -> artist.id.ifBlank { artist.name } },
+                        contentType = { "artist_card" },
                     ) { artist ->
                         ImmersiveShelfCard(
                             title = artist.name,
@@ -541,7 +544,7 @@ private fun ArtistOverviewContent(
             }
 
             // About closes the page, after the shelves.
-            if (!overview.biography.isNullOrBlank()) item(key = "about") {
+            if (!overview.biography.isNullOrBlank()) item(key = "about", contentType = "about") {
                 SectionHeader(stringResource(R.string.creator_biography_section_title))
                 Column(Modifier.padding(horizontal = Immersive.Gutter)) {
                     if (overview.avatarImage.isNotBlank()) {
@@ -581,7 +584,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.releaseShelf(
     onSeeAll: () -> Unit,
 ) {
     if (releases.isEmpty()) return
-    item(key = "releases:$key") {
+    item(key = "releases:$key", contentType = "shelf") {
         ImmersiveShelf(
             title = stringResource(titleRes),
             onSeeAll = if (releases.size > 1) onSeeAll else null,
@@ -589,6 +592,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.releaseShelf(
             items(
                 items = releases.take(ARTIST_ROW_MAX_ITEMS),
                 key = { album -> album.spotifyId.ifBlank { "${album.name}:${album.year}" } },
+                contentType = { "shelf_card" },
             ) { album ->
                 ImmersiveShelfCard(
                     title = album.name,

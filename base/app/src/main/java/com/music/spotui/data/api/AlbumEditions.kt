@@ -8,6 +8,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 
 /** Another available release edition of the same album (Deluxe, Explicit, Clean, Remastered, etc.). */
+@androidx.compose.runtime.Immutable
 data class AlbumEdition(
     val uri: String,
     val id: String,

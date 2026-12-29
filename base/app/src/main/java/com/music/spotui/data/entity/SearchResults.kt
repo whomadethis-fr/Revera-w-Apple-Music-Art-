@@ -1,6 +1,7 @@
 package com.music.spotui.data.entity
 
 /** Combined Spotify search results: tracks, albums, artists, podcasts + episodes. */
+@androidx.compose.runtime.Immutable
 data class SearchResults(
     val songs: List<SongsModel> = emptyList(),
     val albums: List<AlbumsModel> = emptyList(),

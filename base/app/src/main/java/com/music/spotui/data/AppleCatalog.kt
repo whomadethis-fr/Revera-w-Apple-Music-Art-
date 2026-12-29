@@ -175,6 +175,7 @@ object AppleCatalog {
             .firstNotNullOfOrNull { (videos[it] as? JsonObject)?.text("video")?.ifBlank { null } }
     }
 
+    @androidx.compose.runtime.Immutable
     data class AlbumMetadata(
         val genre: String?,
         val year: String?,

@@ -6,6 +6,7 @@ package com.music.spotui.data.entity
  * as [SongsModel] with url = "episode:<rawId>" so they flow through the existing
  * queue/player (SongPlayer routes that prefix to the web player's episode page).
  */
+@androidx.compose.runtime.Immutable
 data class PodcastModel(
     val id: String,
     val name: String,

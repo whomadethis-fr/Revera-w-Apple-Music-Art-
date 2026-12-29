@@ -230,7 +230,7 @@ internal fun ContextLoading(navController: NavController, sleeve: Dp) {
             contentPadding = PaddingValues(top = immersiveTopContentPadding(), bottom = Immersive.BottomChrome),
             modifier = Modifier.fillMaxSize().immersiveHazeSource(),
         ) {
-            item(key = "skeleton:context:header") {
+            item(key = "skeleton:context:header", contentType = "skeleton_header") {
                 Column(Modifier.fillMaxWidth().padding(bottom = 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     ImmersiveShimmerBox(Modifier.size(sleeve), SleeveShape)
                     Spacer(Modifier.height(20.dp))
@@ -604,7 +604,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
             // The colour is painted inside the recorded layer too, so the glass over the list sees it.
             modifier = Modifier.fillMaxSize().immersiveHazeSource().background(pageColor).immersiveChromeScroll(),
         ) {
-            item(key = "header") {
+            item(key = "header", contentType = "header") {
                 ContextHeader(
                     navController = navController,
                     p = p,
@@ -628,7 +628,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                 )
             }
             // Right under the header ([FIND_ITEM_INDEX]), above "About".
-            if (finding && findable) item(key = "find") {
+            if (finding && findable) item(key = "find", contentType = "find") {
                 ImmersiveSearchField(
                     query = find,
                     onQueryChange = { find = it },
@@ -649,7 +649,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                 "playlist" -> p.description
                 else -> null
             }
-            if (!about.isNullOrBlank()) item(key = "about") {
+            if (!about.isNullOrBlank()) item(key = "about", contentType = "about") {
                 AboutSection(
                     title = stringResource(if (p.type == "album") R.string.about_album else R.string.about_playlist),
                     text = about,
@@ -657,7 +657,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                 )
             }
             // Someone else's collaborative playlist this account was never invited to.
-            if (vm.collabLocked.value && !vm.editableContext.value) item(key = "collab-locked") {
+            if (vm.collabLocked.value && !vm.editableContext.value) item(key = "collab-locked", contentType = "banner") {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = Immersive.Gutter, vertical = 6.dp).fillMaxWidth()
@@ -671,10 +671,10 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                     )
                 }
             }
-            if (rows.isEmpty() && find.isNotBlank()) item(key = "find-empty") {
+            if (rows.isEmpty() && find.isNotBlank()) item(key = "find-empty", contentType = "message") {
                 ImmersiveMessageState(stringResource(R.string.assisted_curation_search_empty_view_no_result_title, find.trim()))
             }
-            if (reordering) item(key = "reorder-hint") {
+            if (reordering) item(key = "reorder-hint", contentType = "banner") {
                 Text(
                     stringResource(R.string.playlist_reorder_hint),
                     style = Immersive.Caption.copy(color = Immersive.TextSecondary),
@@ -683,7 +683,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
             }
             // While a song is moved: the rows in the order under the finger.
             val (listed, keys) = drag.order?.takeIf { reordering }?.let { o -> o to o.map(PlaylistReorder::key) } ?: shown
-            itemsIndexed(listed, key = { i, _ -> keys[i] }) { index, song ->
+            itemsIndexed(listed, key = { i, _ -> keys[i] }, contentType = { _, _ -> "track" }) { index, song ->
                 val adder = if (adders.isEmpty()) null else adders["row:" + song.rowUid] ?: adders["song:" + song.spotifyTrackId]
                 Column(if (reordering) movableRow(drag, song, Immersive.Raised) else Modifier) {
                     ImmersiveSwipeToQueue(song, background = swipeBg) {
@@ -721,8 +721,8 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                 val playlistId = p.uri.substringAfterLast(":")
                 val additions = LocalPlaylists.additions[playlistId].orEmpty()
                 if (additions.isNotEmpty()) {
-                    item(key = "local-header") { SectionHeader(stringResource(R.string.local_added_section), modifier = Modifier.padding(top = 14.dp)) }
-                    itemsIndexed(additions, key = { _, item -> "local:${item.key}" }) { index, item ->
+                    item(key = "local-header", contentType = "section_header") { SectionHeader(stringResource(R.string.local_added_section), modifier = Modifier.padding(top = 14.dp)) }
+                    itemsIndexed(additions, key = { _, item -> "local:${item.key}" }, contentType = { _, _ -> "local_track" }) { index, item ->
                         val track = item.toTrack()
                         ImmersiveListRow(
                             title = item.title,
@@ -751,14 +751,14 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
             if (p.type == "playlist" && vm.editableContext.value && find.isBlank() && !p.isBlend) immersiveRecommended(vm, p, context, currentSongId)
             // An album: "More like this", albums close to its first song.
             // Under an album's songs: its release date, label and copyright lines.
-            if (p.type == "album" && p.footer.isNotEmpty() && find.isBlank()) item(key = "album-footer") {
+            if (p.type == "album" && p.footer.isNotEmpty() && find.isBlank()) item(key = "album-footer", contentType = "album_footer") {
                 Column(Modifier.padding(horizontal = Immersive.Gutter, vertical = 14.dp)) {
                     p.footer.forEachIndexed { i, line ->
                         Text(line, style = Immersive.Caption.copy(color = if (i == 0) Immersive.TextSecondary else Immersive.TextTertiary), modifier = Modifier.padding(vertical = 1.dp))
                     }
                 }
             }
-            if (p.type == "album" && find.isBlank()) item(key = "album-editions") {
+            if (p.type == "album" && find.isBlank()) item(key = "album-editions", contentType = "shelf") {
                 AlbumEditionsShelf(
                     navController = navController,
                     albumUri = p.uri,
@@ -768,13 +768,13 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                     currentExplicit = p.tracks.any { it.explicit },
                 )
             }
-            if (p.type == "album" && find.isBlank()) item(key = "more-by-artist") {
+            if (p.type == "album" && find.isBlank()) item(key = "more-by-artist", contentType = "shelf") {
                 MoreByArtistShelf(navController, p.ownerUri, p.ownerName, p.uri)
             }
-            if (p.type == "album" && find.isBlank()) item(key = "featured-on") {
+            if (p.type == "album" && find.isBlank()) item(key = "featured-on", contentType = "shelf") {
                 FeaturedOnShelf(navController, p.ownerUri, p.ownerName)
             }
-            if (p.type == "album") item(key = "similar") {
+            if (p.type == "album") item(key = "similar", contentType = "shelf") {
                 SimilarAlbums(navController, p.tracks.firstOrNull()?.spotifyTrackId.orEmpty(), p.uri)
             }
         }
@@ -1363,7 +1363,7 @@ private fun AlbumEditionsShelf(
     }
     if (editions.isEmpty()) return
     ImmersiveShelf(title = "Other Versions", modifier = Modifier.padding(top = 20.dp)) {
-        items(editions.size, key = { editions[it].uri }) { i ->
+        items(editions.size, key = { editions[it].uri }, contentType = { "shelf_card" }) { i ->
             val ed = editions[i]
             val meta = listOf(ed.badge, ed.year).filter { it.isNotBlank() }.joinToString(" · ")
             ImmersiveShelfCard(
@@ -1398,7 +1398,7 @@ private fun MoreByArtistShelf(
     }
     if (albums.isEmpty()) return
     ImmersiveShelf(title = "More By $leadName", modifier = Modifier.padding(top = 24.dp)) {
-        items(albums.size, key = { albums[it].uri }) { i ->
+        items(albums.size, key = { albums[it].uri }, contentType = { "shelf_card" }) { i ->
             val a = albums[i]
             val artists = a.artists.joinToString(", ") { it.name }.ifBlank { leadName }
             ImmersiveShelfCard(
@@ -1435,7 +1435,7 @@ private fun FeaturedOnShelf(
     if (playlists.isEmpty() && appearsOn.isEmpty()) return
     ImmersiveShelf(title = "Featured On", modifier = Modifier.padding(top = 24.dp)) {
         if (playlists.isNotEmpty()) {
-            items(playlists.size, key = { playlists[it].uri }) { i ->
+            items(playlists.size, key = { playlists[it].uri }, contentType = { "shelf_card" }) { i ->
                 val pl = playlists[i]
                 ImmersiveShelfCard(
                     title = pl.name,
@@ -1452,7 +1452,7 @@ private fun FeaturedOnShelf(
                 )
             }
         } else {
-            items(appearsOn.size, key = { appearsOn[it].uri }) { i ->
+            items(appearsOn.size, key = { appearsOn[it].uri }, contentType = { "shelf_card" }) { i ->
                 val a = appearsOn[i]
                 val artists = a.artists.joinToString(", ") { it.name }
                 ImmersiveShelfCard(
@@ -1476,7 +1476,7 @@ private fun SimilarAlbums(navController: NavController, firstTrackId: String, al
     }
     if (albums.isEmpty()) return
     ImmersiveShelf(title = stringResource(R.string.more_like_this), modifier = Modifier.padding(top = 24.dp)) {
-        items(albums.size, key = { albums[it].uri }) { i ->
+        items(albums.size, key = { albums[it].uri }, contentType = { "shelf_card" }) { i ->
             val a = albums[i]
             val artists = a.artists.joinToString(", ") { it.name }
             ImmersiveShelfCard(
@@ -1495,7 +1495,7 @@ private const val RECS_COUNT_SHOWN = 10
 private fun androidx.compose.foundation.lazy.LazyListScope.immersiveRecommended(
     vm: ContextViewModel, p: ContextPageModel, context: android.content.Context, currentSongId: Int,
 ) {
-    item(key = "recs-title") {
+    item(key = "recs-title", contentType = "section_header") {
         LaunchedEffect(p.uri) { vm.loadRecs(p) }
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1514,12 +1514,12 @@ private fun androidx.compose.foundation.lazy.LazyListScope.immersiveRecommended(
         }
     }
     val recs = vm.recs.value
-    if (recs == null) item(key = "recs-loading") {
+    if (recs == null) item(key = "recs-loading", contentType = "loading") {
         Column(Modifier.padding(horizontal = Immersive.Gutter)) {
             repeat(3) { ImmersiveShimmerBox(Modifier.fillMaxWidth().height(52.dp).padding(vertical = 4.dp), RoundedCornerShape(8.dp)) }
         }
     }
-    else items(recs.take(RECS_COUNT_SHOWN), key = { "rec-" + it.spotifyTrackId }) { song ->
+    else items(recs.take(RECS_COUNT_SHOWN), key = { "rec-" + it.spotifyTrackId }, contentType = { "rec_track" }) { song ->
         ImmersiveSongRow(
             song = song,
             playing = false,

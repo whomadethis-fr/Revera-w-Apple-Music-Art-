@@ -181,7 +181,7 @@ fun ImmersiveHomeScreen(navController: NavController) {
             contentPadding = PaddingValues(top = immersiveHeaderContentPadding(), bottom = Immersive.BottomChrome),
             modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),
         ) {
-            item(key = "home:facets") {
+            item(key = "home:facets", contentType = "facets") {
                 if (feed?.provider == "ytmusic") ImmersiveYtmFacets(feed.facets, facet, homeViewModel::selectFacet)
                 else ImmersiveHomeFacets(
                     facet,
@@ -199,12 +199,12 @@ fun ImmersiveHomeScreen(navController: NavController) {
             when {
                 feed != null && feed.sections.isNotEmpty() -> {
                     speedDial?.let { section ->
-                        item(key = "home:ytm-shortcuts") {
+                        item(key = "home:ytm-shortcuts", contentType = "ytm_shortcuts") {
                             Box(arrivingRow()) { ImmersiveYtmShortcuts(navController, section, playingContext, onMenu, seeAll(section)) }
                         }
                     }
                     shortcuts?.let { tiles ->
-                        item(key = "home:shortcuts") {
+                        item(key = "home:shortcuts", contentType = "shortcuts") {
                             // The feed fades in over its placeholder (see immersiveFeedSkeleton).
                             Box(arrivingRow()) {
                                 ShortcutGrid(navController, tiles, playingContext, onMenu = onMenu)
@@ -224,22 +224,22 @@ fun ImmersiveHomeScreen(navController: NavController) {
                             }
                         }
                     }
-                    if (loadingMore) item(key = "home:more-loading") {
+                    if (loadingMore) item(key = "home:more-loading", contentType = "loading") {
                         Box(Modifier.fillMaxWidth().padding(22.dp), contentAlignment = Alignment.Center) {
                             androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp), color = Immersive.Accent)
                         }
                     }
-                    if (moreError) item(key = "home:more-error") {
+                    if (moreError) item(key = "home:more-error", contentType = "message") {
                         ImmersiveMessageState(message = stringResource(R.string.ytm_load_more_error),
                             actionLabel = stringResource(R.string.home_retry), onAction = { homeViewModel.loadMore(retry = true) })
                     }
                     // Sections from extensions (home.sections), after the account's own.
-                    item(key = "home:extensions") {
+                    item(key = "home:extensions", contentType = "extensions") {
                         com.music.spotui.extensions.ExtensionBlocks(app.myspoti.extensions.Hook.HOME, app.myspoti.extensions.Surface.HOME, "{}")
                     }
                 }
                 home is Response.Loading -> immersiveFeedSkeleton(firstIsHero = true)
-                else -> item(key = "home:message") {
+                else -> item(key = "home:message", contentType = "message") {
                     ImmersiveMessageState(
                         message = stringResource(if (home is Response.Error) R.string.home_error else R.string.home_empty),
                         actionLabel = if (home is Response.Error) stringResource(R.string.home_retry) else null,

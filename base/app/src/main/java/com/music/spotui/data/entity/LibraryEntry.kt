@@ -5,6 +5,7 @@ package com.music.spotui.data.entity
  * playlist. [spotifyId] is the Spotify string id used to open the detail screen
  * (playlistRoute for playlists, name-based albumRoute for albums).
  */
+@androidx.compose.runtime.Immutable
 @kotlinx.serialization.Serializable
 data class LibraryEntry(
     val spotifyId: String,

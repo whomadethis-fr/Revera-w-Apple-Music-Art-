@@ -1,5 +1,6 @@
 package com.music.spotui.data.entity
 
+@androidx.compose.runtime.Immutable
 @kotlinx.serialization.Serializable
 data class SongsModel(
     val id : Int,

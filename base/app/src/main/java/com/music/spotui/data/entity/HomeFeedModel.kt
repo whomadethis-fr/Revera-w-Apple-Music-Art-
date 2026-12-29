@@ -5,6 +5,7 @@ package com.music.spotui.data.entity
  * ordered list of titled sections ("Your top mixes", "Jump back in", "Your
  * favorite artists", …), each holding albums / artists / playlists.
  */
+@androidx.compose.runtime.Immutable
 @kotlinx.serialization.Serializable
 data class HomeFeedModel(
     val greeting: String = "",
@@ -34,6 +35,7 @@ object HomeSubChips {
     }
 }
 
+@androidx.compose.runtime.Immutable
 @kotlinx.serialization.Serializable
 data class HomeSection(
     val title: String,
@@ -122,8 +124,10 @@ fun List<HomeItem>.withLikedFirst(likedName: String): List<HomeItem> {
 
 private const val DJ_PLAYLIST_ID = "37i9dQZF1EYkqdzj48dyYq"
 
+@androidx.compose.runtime.Immutable
 @kotlinx.serialization.Serializable
 sealed class HomeItem {
+    @androidx.compose.runtime.Immutable
     @kotlinx.serialization.Serializable
     data class Song(val song: SongsModel) : HomeItem() {
         override val name: String get() = song.title
@@ -133,6 +137,7 @@ sealed class HomeItem {
     abstract val name: String
     abstract val imageUrl: String
 
+    @androidx.compose.runtime.Immutable
     @kotlinx.serialization.Serializable
     data class Album(
         val id: String = "",
@@ -142,6 +147,7 @@ sealed class HomeItem {
         val artists: String = "",
     ) : HomeItem()
 
+    @androidx.compose.runtime.Immutable
     @kotlinx.serialization.Serializable
     data class Artist(
         override val name: String,
@@ -150,6 +156,7 @@ sealed class HomeItem {
     ) : HomeItem()
 
     /** Podcast show / audiobook, or a single episode ([isEpisode]). */
+    @androidx.compose.runtime.Immutable
     @kotlinx.serialization.Serializable
     data class Show(
         val id: String,
@@ -160,6 +167,7 @@ sealed class HomeItem {
         val uri: String = "",
     ) : HomeItem()
 
+    @androidx.compose.runtime.Immutable
     @kotlinx.serialization.Serializable
     data class Playlist(
         override val name: String,
@@ -178,6 +186,7 @@ fun HomeItem.providerUri(): String = when (this) {
     is HomeItem.Show -> uri.ifBlank { "spotify:show:$id" }
 }
 
+@androidx.compose.runtime.Immutable
 @kotlinx.serialization.Serializable
 data class HomeFacet(val id: String, val label: String, val selected: Boolean = false)
 

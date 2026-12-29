@@ -1,6 +1,7 @@
 package com.music.spotui.data.entity
 
 /** Everything the album / playlist page shows, loaded by Spotify id. */
+@androidx.compose.runtime.Immutable
 @kotlinx.serialization.Serializable
 data class ContextPageModel(
     val uri: String,
