@@ -22,6 +22,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import kotlinx.coroutines.launch
 
 /**
  * Tap and long-press for cards, buttons and rows of the Immersive look: no ripple, the element
@@ -123,10 +124,10 @@ fun Modifier.toggleSquash(
         scaleXAnim.snapTo(squashX)
         scaleYAnim.snapTo(squashY)
         kotlinx.coroutines.coroutineScope {
-            kotlinx.coroutines.launch {
+            this.launch {
                 scaleXAnim.animateTo(1f, com.music.spotui.ui.immersive.motion.ImmersiveMotion.bouncySpring())
             }
-            kotlinx.coroutines.launch {
+            this.launch {
                 scaleYAnim.animateTo(1f, com.music.spotui.ui.immersive.motion.ImmersiveMotion.bouncySpring())
             }
         }
