@@ -18,8 +18,8 @@ import kotlinx.coroutines.launch
  */
 object PagePrefetch {
     private const val COUNT = 4
-    /** Pages kept on storage: the prefetched ones plus a few the user opened since. */
-    const val KEEP = 8
+    /** Pages kept on storage: the prefetched ones plus the most recent playlists the user opened. */
+    const val KEEP = 12
     private const val IDLE_MS = 20_000L
     private const val FRESH_MS = 30 * 60_000L
     private const val MIN_GAP_MS = 10 * 60_000L
@@ -69,9 +69,10 @@ object PagePrefetch {
         }
     }
 
-    /** A page just read whole from the network: its copy on storage, when it has one, follows. */
+    /** A page just read whole from the network: cache on storage so reopening it is instant. */
     fun refreshed(id: String, page: com.music.spotui.data.entity.ContextPageModel) {
-        if (!page.complete || page.tracks.size > MAX_TRACKS || ScreenCache.pageSavedAt(id) == null) return
+        if (!page.complete || page.tracks.isEmpty() || page.tracks.size > MAX_TRACKS) return
         ScreenCache.page(id).write(page)
+        ScreenCache.prunePages(KEEP)
     }
 }

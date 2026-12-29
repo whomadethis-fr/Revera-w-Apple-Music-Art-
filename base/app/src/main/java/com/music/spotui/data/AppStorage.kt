@@ -140,19 +140,20 @@ object AppStorage {
                 .sumOf { size(it) }
         }.getOrDefault(0L)
         val extCacheBytes = appCtx.externalCacheDir?.let { size(it) } ?: 0L
-        val screenCacheDir = File(appCtx.filesDir, "screen_cache")
-        val screenCacheBytes = size(screenCacheDir)
+        val screenCacheDir = File(appCtx.filesDir, "screen_cache1")
+        val legacyScreenCacheDir = File(appCtx.filesDir, "screen_cache")
+        val screenCacheBytes = size(screenCacheDir) + size(legacyScreenCacheDir)
 
         val clearableOther = imagesBytes + otherCacheDirBytes + extCacheBytes + screenCacheBytes
 
         // Offline downloads are counted separately and never wiped by cache actions.
         val downloadsBytes = runCatching { com.music.spotui.data.offline.OfflineStore.totalBytes() }.getOrDefault(0L)
 
-        // Remaining app files inside filesDir (excluding automix4, offline, and screen_cache already counted,
+        // Remaining app files inside filesDir (excluding automix4, offline, and screen_cache1 already counted,
         // and excluding soloist/cache which is already attributed to cachedAudioTotal).
         val otherFilesBytes = (runCatching {
             appCtx.filesDir.listFiles().orEmpty()
-                .filter { it.name != "automix4" && it.name != "offline" && it.name != "screen_cache" }
+                .filter { it.name != "automix4" && it.name != "offline" && it.name != "screen_cache1" && it.name != "screen_cache" }
                 .sumOf { size(it) }
         }.getOrDefault(0L) - soloistAudioCacheBytes).coerceAtLeast(0L)
 
@@ -209,6 +210,7 @@ object AppStorage {
             runCatching { com.bumptech.glide.Glide.get(appCtx).clearDiskCache() }
             runCatching { File(appCtx.cacheDir, "shared").deleteRecursively() }
             runCatching { File(appCtx.cacheDir, "updates").deleteRecursively() }
+            runCatching { File(appCtx.filesDir, "screen_cache1").deleteRecursively() }
             runCatching { File(appCtx.filesDir, "screen_cache").deleteRecursively() }
             val glideName = com.bumptech.glide.load.engine.cache.DiskCache.Factory.DEFAULT_DISK_CACHE_DIR
             runCatching {
