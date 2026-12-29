@@ -152,19 +152,25 @@ fun ImmersiveArtistScreen(navController: NavController, artistName: String, arti
         // screen there); portrait phones keep their 60 %.
         val window = com.music.spotui.ui.components.windowSize()
         val artHeight = (maxWidth / ARTIST_PHOTO_RATIO).coerceAtMost(maxHeight * if (window.large || window.shortAndWide) 0.45f else 0.6f)
-        when (val state = overview) {
-            is Response.Loading -> ArtistLoading(navController, artistName, artHeight)
-            is Response.Error -> Box(Modifier.fillMaxSize()) {
-                ImmersiveMessageState(
-                    message = stringResource(R.string.page_load_failed),
-                    actionLabel = stringResource(R.string.retry_button),
-                    onAction = { artistViewModel.loadArtistOverview(artistName, artistId) },
-                    modifier = Modifier.padding(top = immersiveTopBarHeight()),
-                )
-                ImmersiveTopBar(title = "", collapse = { 0f }, onBack = { navController.navigateUp() })
-            }
-            is Response.Success -> ArtistOverviewContent(navController, artistViewModel, state.data, artistName, artHeight)
-        }
+        com.music.spotui.ui.immersive.components.ImmersiveResponseHandoff(
+            response = overview,
+            label = "artistOverviewHandoff",
+            loading = { ArtistLoading(navController, artistName, artHeight) },
+            error = {
+                Box(Modifier.fillMaxSize()) {
+                    ImmersiveMessageState(
+                        message = stringResource(R.string.page_load_failed),
+                        actionLabel = stringResource(R.string.retry_button),
+                        onAction = { artistViewModel.loadArtistOverview(artistName, artistId) },
+                        modifier = Modifier.padding(top = immersiveTopBarHeight()),
+                    )
+                    ImmersiveTopBar(title = "", collapse = { 0f }, onBack = { navController.navigateUp() })
+                }
+            },
+            success = { data ->
+                ArtistOverviewContent(navController, artistViewModel, data, artistName, artHeight)
+            },
+        )
     }
 }
 

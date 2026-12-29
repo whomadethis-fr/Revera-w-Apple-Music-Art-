@@ -189,21 +189,25 @@ fun ImmersiveContextScreen(navController: NavController, type: String, id: Strin
     val resp by vm.page.collectAsStateWithLifecycle()
     BoxWithConstraints(Modifier.fillMaxSize().background(Immersive.PageFill)) {
         val sleeve = albumSleeve(maxWidth, maxHeight, com.music.spotui.ui.components.windowSize().large)
-        when (val r = resp) {
-            is Response.Loading -> ContextLoading(navController, sleeve)
-            is Response.Error -> {
+        com.music.spotui.ui.immersive.components.ImmersiveResponseHandoff(
+            response = resp,
+            label = "contextPageHandoff",
+            loading = { ContextLoading(navController, sleeve) },
+            error = { err ->
                 Box(Modifier.fillMaxSize()) {
                     ImmersiveMessageState(
-                        message = r.error,
+                        message = err,
                         actionLabel = stringResource(R.string.retry_button),
                         onAction = { vm.reload() },
                         modifier = Modifier.padding(top = immersiveTopContentPadding()),
                     )
                     ImmersiveTopBar(title = "", collapse = { 0f }, onBack = { navController.navigateUp() })
                 }
-            }
-            is Response.Success -> ImmersiveContextContent(navController, vm, r.data, sleeve)
-        }
+            },
+            success = { data ->
+                ImmersiveContextContent(navController, vm, data, sleeve)
+            },
+        )
     }
 }
 

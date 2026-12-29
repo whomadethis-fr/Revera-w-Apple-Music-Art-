@@ -266,3 +266,47 @@ fun LazyListScope.immersiveDetailSkeleton(isArtist: Boolean) {
         immersiveSongListSkeleton(count = 8, keyPrefix = "skeleton:detail:song", alpha = 0.4f)
     }
 }
+
+private enum class HandoffPhase { Loading, Error, Success }
+
+/**
+ * Smoothly crossfades between skeleton [loading], [error], and [success] states using
+ * [com.music.spotui.ui.immersive.motion.ImmersiveMotion.fadeSpring] (or snaps under Reduce Motion),
+ * keyed by phase so in-place updates within [Response.Success] never re-trigger the handoff.
+ */
+@Composable
+fun <T> ImmersiveResponseHandoff(
+    response: com.music.spotui.data.api.Response<T>,
+    modifier: Modifier = Modifier,
+    label: String = "skeletonHandoff",
+    loading: @Composable () -> Unit,
+    error: @Composable (String) -> Unit,
+    success: @Composable (T) -> Unit,
+) {
+    val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
+    val lastSuccess = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<T?>(null) }
+    val lastError = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+    if (response is com.music.spotui.data.api.Response.Success) {
+        lastSuccess.value = response.data
+    } else if (response is com.music.spotui.data.api.Response.Error) {
+        lastError.value = response.error
+    }
+    val phase = when (response) {
+        is com.music.spotui.data.api.Response.Loading -> HandoffPhase.Loading
+        is com.music.spotui.data.api.Response.Error -> HandoffPhase.Error
+        is com.music.spotui.data.api.Response.Success -> HandoffPhase.Success
+    }
+    androidx.compose.animation.Crossfade(
+        targetState = phase,
+        modifier = modifier,
+        animationSpec = com.music.spotui.ui.immersive.motion.ImmersiveMotion.fadeSpring(reduceMotion),
+        label = label,
+    ) { current ->
+        when (current) {
+            HandoffPhase.Loading -> loading()
+            HandoffPhase.Error -> error(lastError.value)
+            HandoffPhase.Success -> lastSuccess.value?.let { success(it) }
+        }
+    }
+}
+
