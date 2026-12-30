@@ -263,6 +263,11 @@ fun DevicesSheet(onDismiss: () -> Unit) {
     LaunchedEffect(Unit, spotifyReady) { refreshedDevices = SongPlayer.devices() }
     val devices = remember(liveDevices, refreshedDevices, connectRev) {
         when {
+            refreshedDevices != null -> refreshedDevices!!.map { d ->
+                if (d.isSelf) d else d.copy(
+                    name = com.music.spotui.connect.ConnectDeviceCache.resolveName(context, d.id, d.name, d.type),
+                )
+            }
             liveDevices.isNotEmpty() -> liveDevices.map {
                 val own = it.local || com.music.spotui.soloist.SoloistEngine.isOwnDevice(it.id, it.name)
                 val resolvedName = if (own) {
@@ -279,30 +284,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                 }
                 SongPlayer.ConnectDevice(it.id, resolvedName, it.type, own, it.active)
             }.sortedWith(compareByDescending<SongPlayer.ConnectDevice> { it.isSelf }.thenBy { it.name })
-            refreshedDevices != null -> refreshedDevices!!.map { d ->
-                if (d.isSelf) d else d.copy(
-                    name = com.music.spotui.connect.ConnectDeviceCache.resolveName(context, d.id, d.name, d.type),
-                )
-            }
             else -> emptyList()
-        }
-    }
-    val cachedRemoteDevices = remember(devices, connectRev) {
-        val liveIds = devices.mapTo(HashSet()) { it.id }
-        com.music.spotui.connect.ConnectDeviceCache.recentConnectedRemote(
-            context = context,
-            excludingIds = liveIds,
-            limit = 5,
-        ).filterNot { saved ->
-            com.music.spotui.soloist.SoloistEngine.isOwnDevice(saved.id, saved.displayName())
-        }.map { saved ->
-            SongPlayer.ConnectDevice(
-                id = saved.id,
-                name = saved.displayName(),
-                type = saved.type,
-                isSelf = false,
-                isActive = false,
-            )
         }
     }
     val remote = SongPlayer.activeDevice.value
@@ -445,28 +427,6 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                     )
                 }
 
-                // Recently connected Connect devices preserved with friendly names
-                cachedRemoteDevices.forEach { saved ->
-                    BitChordOutputCard(
-                        icon = deviceIcon(saved.type),
-                        title = saved.name,
-                        subtitle = stringResource(R.string.audio_output_saved_device),
-                        active = false,
-                        ink = ink,
-                        onEdit = {
-                            renameTarget = OutputRenameTarget.ConnectDevice(
-                                deviceId = saved.id,
-                                type = saved.type,
-                                detectedLabel = com.music.spotui.connect.ConnectDeviceCache.detectedName(context, saved.id, saved.name),
-                            )
-                        },
-                        onClick = {
-                            SongPlayer.transferTo(saved)
-                            onDismiss()
-                        },
-                    )
-                }
-
                 // LAN Connect + Chromecast devices (styled as matching BitChord glass cards)
                 com.music.spotui.connect.LanDeviceRows()
                 com.music.spotui.cast.CastDeviceRows(onDismiss)
@@ -580,21 +540,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                     },
                 ) { SongPlayer.transferTo(d); onDismiss() }
             }
-            cachedRemoteDevices.forEach { saved ->
-                DeviceRow(
-                    icon = deviceIcon(saved.type),
-                    name = saved.name,
-                    detail = stringResource(R.string.audio_output_saved_device),
-                    onEdit = {
-                        renameTarget = OutputRenameTarget.ConnectDevice(
-                            deviceId = saved.id,
-                            type = saved.type,
-                            detectedLabel = com.music.spotui.connect.ConnectDeviceCache.detectedName(context, saved.id, saved.name),
-                        )
-                    },
-                ) { SongPlayer.transferTo(saved); onDismiss() }
-            }
-            if (list.none { !it.isSelf } && cachedRemoteDevices.isEmpty() && !headphones && remote == null && com.music.spotui.cast.CastDiscovery.devices.isEmpty() &&
+            if (list.none { !it.isSelf } && !headphones && remote == null && com.music.spotui.cast.CastDiscovery.devices.isEmpty() &&
                 com.music.spotui.connect.LanDiscovery.devices.isEmpty() && casting == null)
                 Text(stringResource(R.string.no_devices), color = AppText.copy(alpha = 0.7f), modifier = Modifier.padding(20.dp))
             com.music.spotui.connect.LanDeviceRows()
