@@ -101,17 +101,7 @@ object Haptics {
     }
 
     /** Subtle crisp feedback when opening contextual 3-dot menus and sheets. */
-    fun menuOpen() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            composePrimitives(
-                fallbackConstant = HapticFeedbackConstants.CONTEXT_CLICK,
-                fallbackAlt = HapticFeedbackConstants.CLOCK_TICK,
-                Triple(VibrationEffect.Composition.PRIMITIVE_TICK, 0.42f, 0),
-            )
-        } else {
-            perform(HapticFeedbackConstants.CONTEXT_CLICK)
-        }
-    }
+    fun menuOpen() = light()
 
     /** Crisp, intentional play/pause feedback: slightly firmer on play, softer release on pause. */
     fun playPause(willPlay: Boolean) {
@@ -194,31 +184,8 @@ object Haptics {
     /** A held queue row taking another place: a faint tick. */
     fun tick() = detent()
 
-    /** Toggles: shuffle, repeat, switches (distinct crisp rise on ON, soft release on OFF). */
-    fun toggle(on: Boolean) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (on) {
-                composePrimitives(
-                    fallbackConstant = if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.TOGGLE_ON else HapticFeedbackConstants.CONTEXT_CLICK,
-                    fallbackAlt = HapticFeedbackConstants.CLOCK_TICK,
-                    Triple(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.56f, 0),
-                )
-            } else {
-                val prim = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    VibrationEffect.Composition.PRIMITIVE_LOW_TICK
-                } else {
-                    VibrationEffect.Composition.PRIMITIVE_TICK
-                }
-                composePrimitives(
-                    fallbackConstant = if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.TOGGLE_OFF else HapticFeedbackConstants.CLOCK_TICK,
-                    fallbackAlt = HapticFeedbackConstants.CLOCK_TICK,
-                    Triple(prim, 0.34f, 0),
-                )
-            }
-        } else {
-            perform(HapticFeedbackConstants.CLOCK_TICK)
-        }
-    }
+    /** Toggles: shuffle, repeat, switches — same crisp light haptic as sliders and menus. */
+    fun toggle(@Suppress("UNUSED_PARAMETER") on: Boolean) = light()
 
     /**
      * Apple Music signature double-pulse Star / Favorite haptic:

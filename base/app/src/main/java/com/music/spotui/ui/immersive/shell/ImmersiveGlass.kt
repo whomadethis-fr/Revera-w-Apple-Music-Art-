@@ -218,7 +218,8 @@ internal fun Modifier.immersiveLiquidGlass(
     val resolvedTintBase = resolveGlassTintBase(tintMode, tint, isLight)
 
     val effects = remember(bend, press, blurAmt, refStrength, refStyle, highlightInt, scale, isLight) {
-        val block: com.music.spotui.ui.immersive.shell.backdrop.BackdropEffectScope.() -> Unit = {
+        val block: com.music.spotui.ui.immersive.shell.backdrop.BackdropEffectScope.() -> Unit = effects@{
+            if (size.width <= 1f || size.height <= 1f) return@effects
             val k = scale
             val minDp = size.minDimension / k / density
             val depth = ((minDp - THIN_DP) / (LARGE_DP - THIN_DP)).coerceIn(0f, 1f)
