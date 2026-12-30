@@ -133,7 +133,7 @@ fun ImmersiveFolderScreen(navController: NavController, uri: String, initialName
         LibraryOrder.arrange(list, LibraryOrder.sort, LibraryOrder.custom(uri), 0)
     }.orEmpty()
     ImmersivePageFrame {
-        PullToRefreshBox(
+        com.music.spotui.ui.immersive.components.HoldPullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = { refreshing = true; generation++ },
             modifier = Modifier.fillMaxSize(),

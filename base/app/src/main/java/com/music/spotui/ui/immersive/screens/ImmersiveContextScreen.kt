@@ -601,7 +601,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
     } else null
     Box(Modifier.fillMaxSize().background(pageColor)) {
       // Pull down to read the page again, as in the Classic look.
-      androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+      com.music.spotui.ui.immersive.components.HoldPullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = { vm.refresh() },
         modifier = Modifier.fillMaxSize(),

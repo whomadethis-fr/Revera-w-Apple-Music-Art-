@@ -257,7 +257,7 @@ fun ImmersiveLibraryScreen(navController: NavController) {
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     Box(Modifier.fillMaxSize().background(Immersive.PageFill)) {
       // Pull down to read the library again, as in the Classic look.
-      androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+      com.music.spotui.ui.immersive.components.HoldPullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = { vm.refresh() },
         modifier = Modifier.fillMaxSize(),

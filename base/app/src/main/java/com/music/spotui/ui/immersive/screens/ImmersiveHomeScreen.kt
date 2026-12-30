@@ -172,7 +172,7 @@ fun ImmersiveHomeScreen(navController: NavController) {
             .collect { (last, count) -> if (last != null && count > 0 && last >= count - 3) homeViewModel.loadMore() }
     }
     Box(Modifier.fillMaxSize().background(Immersive.PageFill)) {
-        androidx.compose.material3.pulltorefresh.PullToRefreshBox(isRefreshing = refreshing, onRefresh = homeViewModel::refresh) {
+        com.music.spotui.ui.immersive.components.HoldPullToRefreshBox(isRefreshing = refreshing, onRefresh = homeViewModel::refresh) {
         LazyColumn(
             state = listState,
             flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
