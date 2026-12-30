@@ -154,7 +154,7 @@ private class IosOverscrollEffect : OverscrollEffect {
             targetValue = 0f,
             initialVelocity = velocity,
             animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
+                dampingRatio = 0.76f,
                 stiffness = if (abs(velocity) > highVelocityThreshold) {
                     fastBounceStiffness
                 } else {

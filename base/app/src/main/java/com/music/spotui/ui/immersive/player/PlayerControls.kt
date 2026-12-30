@@ -965,20 +965,21 @@ private fun ShimmerText(
     text: String,
     style: TextStyle,
     modifier: Modifier = Modifier,
-    baseAlpha: Float = 0.55f,
+    baseAlpha: Float = 0.68f,
 ) {
     val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
     val progress = if (reduceMotion) null else rememberInfiniteTransition(label = "losslessShimmer").animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3_000, easing = LinearEasing),
+            animation = tween(durationMillis = 6_500, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "losslessShimmerProgress",
     )
     val tint = LocalPlayerTint.current
     val baseColor = tint.copy(alpha = baseAlpha)
+    val peakColor = tint.copy(alpha = (baseAlpha + 0.20f).coerceAtMost(0.92f))
     Text(
         text = text,
         style = style,
@@ -991,7 +992,7 @@ private fun ShimmerText(
                 val width = size.width
                 val band = (width * 0.6f).coerceAtLeast(1f)
                 val shimmerBrush = Brush.linearGradient(
-                    colorStops = arrayOf(0f to baseColor, 0.5f to tint, 1f to baseColor),
+                    colorStops = arrayOf(0f to baseColor, 0.5f to peakColor, 1f to baseColor),
                     start = Offset(0f, 0f),
                     end = Offset(band * 2f, 0f),
                 )

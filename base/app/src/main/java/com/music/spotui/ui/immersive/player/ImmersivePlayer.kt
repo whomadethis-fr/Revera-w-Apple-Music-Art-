@@ -315,16 +315,20 @@ private fun CoverArtworkImage(
         }
         displayedUrl = cleanUrl
     }
-    if (crossfade) {
-        Crossfade(
-            targetState = displayedUrl,
-            animationSpec = if (reduceMotion) snap() else tween(durationMillis = 240, easing = FastOutSlowInEasing),
-            label = "coverArtworkCrossfade",
-        ) { url ->
-            CoverArtworkSlot(coverUrl = url, modifier = modifier)
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.foundation.LocalOverscrollFactory provides null,
+    ) {
+        if (crossfade) {
+            Crossfade(
+                targetState = displayedUrl,
+                animationSpec = if (reduceMotion) snap() else tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                label = "coverArtworkCrossfade",
+            ) { url ->
+                CoverArtworkSlot(coverUrl = url, modifier = modifier)
+            }
+        } else {
+            CoverArtworkSlot(coverUrl = cleanUrl, modifier = modifier)
         }
-    } else {
-        CoverArtworkSlot(coverUrl = cleanUrl, modifier = modifier)
     }
 }
 
