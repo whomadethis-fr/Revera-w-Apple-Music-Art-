@@ -981,9 +981,11 @@ object SoloistEngine {
             stopping = false
         }
         registerNetworkCallback(ctx)
-        Thread({
+        scope.launch(Dispatchers.IO) {
             loadLyricsOffset(ctx)
             if (warmCache) warmKnownDurationsFromCache(ctx)
+        }
+        Thread({
             launch(ctx)
         }, "soloist-proc").apply {
             isDaemon = true
