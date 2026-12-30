@@ -305,30 +305,32 @@ class SearchViewModel constructor(
         localPreviewJob?.cancel()
         lastSubmittedNorm = norm
 
-        // Instant 0 ms local library & offline downloads preview while Spotify catalog loads.
+        // Instant 0 ms cached prefix + local library & offline downloads preview while Spotify catalog loads.
         localPreviewJob = viewModelScope.launch(Dispatchers.Default) {
-            val local = runCatching { SearchRanker.searchLocalLibrary(trimmed) }.getOrNull() ?: return@launch
-            val hasLocal = local.songs.isNotEmpty() || local.albums.isNotEmpty() ||
-                local.artists.isNotEmpty() || local.playlists.isNotEmpty()
-            if (!hasLocal) return@launch
-            val rankedLocal = SearchRanker.rank(trimmed, local)
+            val cachedPrefix = RecentSearches.bestPrefixFallback(trimmed)
+            val local = runCatching { SearchRanker.searchLocalLibrary(trimmed) }.getOrNull()
+            val merged = mergeInstantPreview(cachedPrefix, local) ?: return@launch
+            val hasAny = merged.songs.isNotEmpty() || merged.albums.isNotEmpty() ||
+                merged.artists.isNotEmpty() || merged.playlists.isNotEmpty()
+            if (!hasAny) return@launch
+            val rankedLocal = SearchRanker.rank(trimmed, merged)
             if (this@SearchViewModel.query.trim().lowercase() == norm &&
                 (_rankedState.value.query.trim().lowercase() != norm || _rankedState.value.hasInstantPreview)
             ) {
                 _rankedState.value = RankedSearchSnapshot(
                     query = this@SearchViewModel.query,
-                    rawCatalog = local,
-                    effective = local,
+                    rawCatalog = merged,
+                    effective = merged,
                     ranked = rankedLocal,
                     hasInstantPreview = true,
                 )
-                _results.value = Response.Success(local)
-                _songs.value = Response.Success(local.songs)
+                _results.value = Response.Success(merged)
+                _songs.value = Response.Success(merged.songs)
             }
         }
 
         searchJob = viewModelScope.launch(Dispatchers.IO) {
-            if (!immediate) delay(85) // Crisp debounce: instant feel without firing on every keystroke
+            if (!immediate) delay(65) // Crisp debounce: instant feel without firing on every keystroke
             var lastCatalog: SearchResults? = null
             var lastRanked: RankedSearchResults? = null
             repository.searchEverything(trimmed).collect { result ->
@@ -381,6 +383,19 @@ class SearchViewModel constructor(
         }
     }
 
+    private fun mergeInstantPreview(cached: SearchResults?, local: SearchResults?): SearchResults? {
+        if (cached == null) return local
+        if (local == null) return cached
+        return SearchResults(
+            songs = (local.songs + cached.songs).distinctBy { it.spotifyTrackId.ifBlank { "${it.title}|${it.singer}" } },
+            albums = (local.albums + cached.albums).distinctBy { it.spotifyId.ifBlank { "${it.name}|${it.artists}" } },
+            artists = (local.artists + cached.artists).distinctBy { it.id.ifBlank { it.name } },
+            playlists = (local.playlists + cached.playlists).distinctBy { it.spotifyId.ifBlank { it.name } },
+            videos = cached.videos,
+            lyricMatches = (local.lyricMatches + cached.lyricMatches),
+        )
+    }
+
     private data class CachedSearchBundle(
         val atMs: Long,
         val catalog: SearchResults,
@@ -397,6 +412,30 @@ class SearchViewModel constructor(
 
         @Synchronized fun get(query: String): CachedSearchBundle? =
             map[key(query)]?.takeIf { System.currentTimeMillis() - it.atMs < FRESH_MS }
+
+        @Synchronized fun bestPrefixFallback(query: String): SearchResults? {
+            val q = key(query)
+            if (q.length < 2) return null
+            val now = System.currentTimeMillis()
+            val best = map.entries
+                .asSequence()
+                .filter { now - it.value.atMs < FRESH_MS && q.startsWith(it.key) && it.key.length >= 2 }
+                .maxByOrNull { it.key.length }
+                ?.value?.catalog ?: return null
+            val tokens = q.split(' ').filter { it.isNotBlank() }
+            fun matches(vararg fields: String): Boolean {
+                val hay = fields.joinToString(" ").lowercase()
+                return tokens.all { hay.contains(it) }
+            }
+            return SearchResults(
+                songs = best.songs.filter { matches(it.title, it.singer, it.album) },
+                albums = best.albums.filter { matches(it.name, it.artists) },
+                artists = best.artists.filter { matches(it.name) },
+                playlists = best.playlists.filter { matches(it.name, it.subtitle) },
+                videos = best.videos.filter { matches(it.title, it.subtitle) },
+                lyricMatches = best.lyricMatches.filter { matches(it.song.title, it.song.singer, it.matchedLine) },
+            )
+        }
 
         @Synchronized fun put(query: String, results: SearchResults, ranked: RankedSearchResults) {
             if (results != SearchResults()) map[key(query)] = CachedSearchBundle(System.currentTimeMillis(), results, ranked)
