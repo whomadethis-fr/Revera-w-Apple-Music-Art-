@@ -438,7 +438,12 @@ internal fun Modifier.dragToClose(): Modifier {
 
 /** The grab handle over the full player with the playing album or playlist context directly beneath it. */
 @Composable
-internal fun PlayerDismissStrip(tint: Color, contextName: String = "", onClose: () -> Unit) {
+internal fun PlayerDismissStrip(
+    tint: Color,
+    contextName: String = "",
+    onOpenContext: (() -> Unit)? = null,
+    onClose: () -> Unit,
+) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -466,14 +471,25 @@ internal fun PlayerDismissStrip(tint: Color, contextName: String = "", onClose: 
             label = "nowPlayingContextLabel",
         ) { label ->
             if (label.isNotEmpty()) {
+                val displayText = if (label.startsWith("Playing from ", ignoreCase = true)) label else "Playing from $label"
                 Text(
-                    text = label,
-                    color = tint.copy(alpha = 0.62f),
+                    text = displayText,
+                    color = tint.copy(alpha = if (onOpenContext != null) 0.72f else 0.56f),
                     fontSize = 12.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 5.dp, start = 28.dp, end = 28.dp),
+                    modifier = Modifier
+                        .padding(top = 5.dp, start = 28.dp, end = 28.dp)
+                        .then(
+                            if (onOpenContext != null) {
+                                Modifier.clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onOpenContext,
+                                )
+                            } else Modifier,
+                        ),
                 )
             } else {
                 Spacer(Modifier.height(2.dp))
@@ -1387,6 +1403,7 @@ private fun ImmersivePortraitPlayer(
                 PlayerDismissStrip(
                     tint = tint,
                     contextName = if (state.adPlaying) "" else state.contextName.ifBlank { state.album },
+                    onOpenContext = if (state.adPlaying) null else actions.openContext,
                 ) { actions.close() }
             }
 

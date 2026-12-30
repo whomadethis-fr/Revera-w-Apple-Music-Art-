@@ -257,7 +257,14 @@ fun SumUpSearchScreen(
                             when (item.type) {
                                 "song" -> item.toSong()?.let { song ->
                                     searchViewModel.startRadioFromSong(song)
-                                    SongPlayer.playSong(song.url, context, songs = listOf(song), alone = true)
+                                    SongPlayer.playSong(
+                                        song.url,
+                                        context,
+                                        songs = listOf(song),
+                                        contextUri = "spotify:internal:search",
+                                        contextName = "Search",
+                                        alone = true,
+                                    )
                                 }
                                 "artist" -> navController.navigate(artistRoute(item.name, item.key.takeIf { it != item.name }.orEmpty()))
                                 "album" -> navController.navigate(albumRoute(item.name, item.singer, item.key.takeIf { it != item.name }.orEmpty()))

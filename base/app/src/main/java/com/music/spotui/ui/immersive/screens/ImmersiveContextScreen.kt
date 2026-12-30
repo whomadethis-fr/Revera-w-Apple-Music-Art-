@@ -561,6 +561,24 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
     }
     // The page has the new order (or had it put back): its own rows are shown again.
     LaunchedEffect(p, reordering) { drag.settle() }
+    var highlightedScrollTrackId by remember(p.uri) { mutableStateOf<String?>(null) }
+    val pendingTargetTrackId = com.music.spotui.ui.navigation.ContextScrollTarget.pendingTrackId
+    LaunchedEffect(p.uri, rows.size, pendingTargetTrackId) {
+        if (pendingTargetTrackId != null && com.music.spotui.ui.navigation.ContextScrollTarget.matches(p.uri, p.type)) {
+            val idx = rows.indexOfFirst {
+                it.spotifyTrackId == pendingTargetTrackId || it.id == pendingTargetTrackId
+            }
+            if (idx >= 0) {
+                com.music.spotui.ui.navigation.ContextScrollTarget.consume()
+                val headerCount = listState.layoutInfo.totalItemsCount - rows.size
+                val targetIndex = (idx + headerCount.coerceAtLeast(1)).coerceAtLeast(0)
+                runCatching { listState.animateScrollToItem(targetIndex, -120) }
+                highlightedScrollTrackId = rows[idx].id
+                kotlinx.coroutines.delay(2_400L)
+                highlightedScrollTrackId = null
+            }
+        }
+    }
     val findFocus = remember { FocusRequester() }
     val findStop = with(LocalDensity.current) { immersiveTopContentPadding().roundToPx() }
     // Opening the search carries the page up to it, so the field lands just clear of the bar with
@@ -689,10 +707,11 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                 val adder = if (adders.isEmpty()) null else adders["row:" + song.rowUid] ?: adders["song:" + song.spotifyTrackId]
                 Column(if (reordering) movableRow(drag, song, Immersive.Raised) else Modifier) {
                     ImmersiveSwipeToQueue(song, background = swipeBg) {
+                        val isHighlighted = song.id == currentSongId || song.id == highlightedScrollTrackId
                         ImmersiveSongRow(
                             song = song,
                             playing = song.id == currentSongId && playing,
-                            current = song.id == currentSongId,
+                            current = isHighlighted,
                             onClick = {
                                 dismissKeyboard()
                                 tapper.tap(song) { if (SmartShuffle.on.value == p.uri) vm.playSmart(p, song) else vm.play(p, song, sort) }

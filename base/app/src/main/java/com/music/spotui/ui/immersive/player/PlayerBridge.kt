@@ -76,6 +76,8 @@ data class ImmersivePlayerState(
     val adPlaying: Boolean = false,
     /** The list the music plays from (playlist, album, Liked Songs…), or blank. */
     val contextName: String = "",
+    /** Spotify URI of the playing context, used to navigate when tapping the header. */
+    val contextUri: String = "",
     /** The other device the sound goes to, or null for this phone. */
     val deviceName: String? = null,
     /** The track as the options sheet wants it; null while nothing is known. */
@@ -107,6 +109,8 @@ class ImmersivePlayerActions(
     val openArtist: () -> Unit = {},
     /** Opens one artist of the credit line directly. */
     val openArtistRef: (app.myspoti.api.ArtistRef) -> Unit = {},
+    /** Opens the playing context (playlist/album/artist/liked), or null when non-tappable (e.g. Search). */
+    val openContext: (() -> Unit)? = null,
     /** Closes the player (PlayerSheet.close()). */
     val close: () -> Unit = {},
 )
@@ -188,7 +192,11 @@ fun rememberImmersivePlayer(navController: NavController): ImmersivePlayerBridge
         // The queue knows the current track's flag when the now-playing record does not (as in the queue rows).
         explicit = np.explicit || SongPlayer.engineQueue.value.current?.explicit == true,
         adPlaying = adPlaying,
-        contextName = np.contextName.ifBlank { SongPlayer.knownContextName(np.contextUri) }.ifBlank { album },
+        contextName = when {
+            np.contextUri == "spotify:internal:search" || np.contextUri.startsWith("spotify:search:") -> "Search"
+            else -> np.contextName.ifBlank { SongPlayer.knownContextName(np.contextUri) }.ifBlank { album }
+        },
+        contextUri = np.contextUri,
         deviceName = device,
         song = if (title.isBlank()) null else nowPlayingSong(vm),
         blend = blend,
@@ -196,8 +204,16 @@ fun rememberImmersivePlayer(navController: NavController): ImmersivePlayerBridge
         mixPulse = mixPulse,
     )
 
+    val canOpenCtx = np.contextUri.isNotBlank() &&
+        np.contextUri != "spotify:internal:search" &&
+        !np.contextUri.startsWith("spotify:search:") &&
+        (np.contextUri.startsWith("spotify:playlist:") ||
+            np.contextUri.startsWith("spotify:album:") ||
+            np.contextUri.startsWith("spotify:artist:") ||
+            np.contextUri.contains(":collection"))
+
     // Read at the moment of the tap, not captured: the lambdas below live as long as the screen.
-    val actions = remember(vm, navController) {
+    val actions = remember(vm, navController, canOpenCtx, np.contextUri, np.contextName) {
         ImmersivePlayerActions(
             playPause = {
                 if (com.music.spotui.video.ReveraMusicVideoController.active.value) {
@@ -235,6 +251,30 @@ fun rememberImmersivePlayer(navController: NavController): ImmersivePlayerBridge
                 vm.goToArtist(SongPlayer.currentTrackId, vm.currentSongSinger.value) { route -> navController.navigate(route) }
             },
             openArtistRef = { a -> navController.navigate(com.music.spotui.ui.components.ArtistChooser.routeOf(a)) },
+            openContext = if (!canOpenCtx) null else ({
+                val ctxUri = SongPlayer.nowPlaying.value.contextUri.ifBlank { np.contextUri }
+                val tid = SongPlayer.currentTrackId
+                com.music.spotui.ui.navigation.ContextScrollTarget.request(ctxUri, tid)
+                PlayerSheet.close()
+                when {
+                    ctxUri.contains(":collection") -> navController.navigate(com.music.spotui.ui.navigation.Routes.Liked.route)
+                    ctxUri.startsWith("spotify:playlist:") -> {
+                        val pid = ctxUri.substringAfterLast(':')
+                        val encodedName = android.net.Uri.encode(np.contextName)
+                        navController.navigate("${com.music.spotui.ui.navigation.Routes.Playlist.route}/$pid?name=$encodedName")
+                    }
+                    ctxUri.startsWith("spotify:album:") -> {
+                        val aid = ctxUri.substringAfterLast(':')
+                        val encodedName = android.net.Uri.encode(np.contextName.ifBlank { "_" })
+                        navController.navigate("${com.music.spotui.ui.navigation.Routes.Album.route}/$encodedName?id=$aid")
+                    }
+                    ctxUri.startsWith("spotify:artist:") -> {
+                        val aid = ctxUri.substringAfterLast(':')
+                        val encodedName = android.net.Uri.encode(np.contextName.ifBlank { "_" })
+                        navController.navigate("${com.music.spotui.ui.navigation.Routes.Artist.route}/$encodedName?id=$aid")
+                    }
+                }
+            }),
             close = { PlayerSheet.close() },
         )
     }
