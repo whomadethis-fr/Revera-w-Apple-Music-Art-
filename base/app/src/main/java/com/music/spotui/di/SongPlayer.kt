@@ -637,9 +637,16 @@ object SongPlayer {
         if (rest.isNotEmpty()) {
             restoredQueuePending = true
             cacheSongsMeta(rest + listOfNotNull(prevSong))
+            val queuedCount = p.getInt("queuedCount", 0).coerceIn(0, (rest.size - 1).coerceAtLeast(0))
+            val tailItems = rest.drop(1).map {
+                QueueItem(it, if (uri.startsWith("ytmusic:")) it.url.removePrefix("catalog:") else SPOTIFY_TRACK_PREFIX + it.spotifyTrackId, "", "")
+            }
+            val restoredQueued = tailItems.take(queuedCount)
+            val restoredNextUp = tailItems.drop(queuedCount)
             _queue.value = EngineQueue(
                 current = rest.first(),
-                nextUp = rest.drop(1).map { QueueItem(it, if (uri.startsWith("ytmusic:")) it.url.removePrefix("catalog:") else SPOTIFY_TRACK_PREFIX + it.spotifyTrackId, "", "") },
+                queued = restoredQueued,
+                nextUp = restoredNextUp,
             )
             if (uri.startsWith("spotify:")) {
                 val restoredUris = rest.mapNotNull { s ->
@@ -653,6 +660,9 @@ object SongPlayer {
                         restoredUris,
                         shuffle = state.shuffle.value == true,
                     )
+                    restoredQueued.forEach { qItem ->
+                        qItem.uri.takeIf { it.startsWith("spotify:") }?.let { soloistQueue.enqueue(it) }
+                    }
                 }
             }
         }
@@ -715,6 +725,7 @@ object SongPlayer {
         val shuffleSnapshot = boundState?.shuffle?.value == true
         val likedSnapshot = boundState?.likeState?.value ?: false
         val qVal = _queue.value
+        val queuedCount = qVal.queued.size
         val queueCopy = (listOfNotNull(qVal.current) + (qVal.queued + qVal.nextUp).map { it.song })
             .distinctBy { it.spotifyTrackId.ifBlank { it.url } }
             .takeIf { it.isNotEmpty() }
@@ -732,6 +743,7 @@ object SongPlayer {
                     .putLong("savedAt", nowAt)
                     .putBoolean("shuffle", shuffleSnapshot)
                     .putBoolean("liked", likedSnapshot)
+                    .putInt("queuedCount", queuedCount)
                     .apply {
                         if (queueCopy != null) putString("queue", com.music.spotui.data.preferences.LastSession.encodeQueue(queueCopy))
                     }
