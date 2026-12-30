@@ -1254,7 +1254,8 @@ object SoloistEngine {
         pausedAtMs = -1L
         pausedTrack = null
         lastSetQueueSignature = ""
-        val flushNow = targetAlbumInOrder || com.music.spotui.di.SongPlayer.effectiveCrossfadeSeconds() == 0
+        val flushNow = com.music.spotui.di.SongPlayer.effectiveCrossfadeSeconds() == 0 ||
+            (contextUri?.startsWith("spotify:album:") == true && shuffle != true)
         SoloistAudio.prepareForTrackStart(flushStaleBuffer = flushNow)
         val seekMs = (positionMs ?: 0L).coerceAtLeast(0L)
         val cleanedTrack = trackUri?.substringBefore('|')?.trim()?.takeIf { it.isNotEmpty() }
