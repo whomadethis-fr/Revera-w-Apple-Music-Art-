@@ -218,7 +218,7 @@ fun ImmersivePlayerOverlay(navController: NavController) {
             private var dismissArmed = false
 
             override fun drag(delta: Float) {
-                if (!PlayerSheet.open.value) return
+                if (!shown) return
                 val span = travelSpan()
                 if (held.isNaN()) {
                     held = offset.value
@@ -250,10 +250,22 @@ fun ImmersivePlayerOverlay(navController: NavController) {
                         com.music.spotui.di.Haptics.light()
                         // The finger's own speed goes into the spring: the artwork carries smoothly into the mini-player.
                         closeVelocity = velocity
-                        PlayerSheet.close()
+                        if (PlayerSheet.open.value) {
+                            PlayerSheet.close()
+                        } else {
+                            offset.animateTo(span, flightSpec(reduce), initialVelocity = velocity.coerceAtLeast(0f))
+                            PlayerSheet.dismissProgress = 1f
+                            shown = false
+                            primed = false
+                        }
                     } else {
-                        offset.animateTo(0f, flightSpec(reduce), initialVelocity = velocity)
-                        PlayerSheet.dismissProgress = 0f
+                        if (!PlayerSheet.open.value) {
+                            openVelocity = velocity.coerceAtMost(0f)
+                            PlayerSheet.show()
+                        } else {
+                            offset.animateTo(0f, flightSpec(reduce), initialVelocity = velocity)
+                            PlayerSheet.dismissProgress = 0f
+                        }
                     }
                 }
             }

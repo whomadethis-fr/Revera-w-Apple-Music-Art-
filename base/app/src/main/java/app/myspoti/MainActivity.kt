@@ -117,6 +117,35 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
+    private var composeHostView: ComposeView? = null
+
+    /**
+     * Requests the display's highest smooth refresh rate (targeting 120Hz) without forcing a
+     * display mode or resolution, matching BitChord v1.12's MainActivity.applyPerformanceMode.
+     */
+    private fun applyHighRefreshRate(targetView: android.view.View? = composeHostView) {
+        val display = targetView?.display ?: if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) display else null
+        val modes = display?.supportedModes
+            ?.asSequence()
+            ?.map { kotlin.math.round(it.refreshRate).toInt() }
+            ?.filter { it in 50..240 }
+            ?.distinct()
+            ?.sorted()
+            ?.toList()
+            ?.takeIf { it.isNotEmpty() }
+            ?: listOf(display?.refreshRate?.let { kotlin.math.round(it).toInt().coerceAtLeast(60) } ?: 60)
+        val targetHz = modes.minBy { kotlin.math.abs(it - 120) }.toFloat()
+        window.attributes = window.attributes.apply {
+            preferredRefreshRate = targetHz
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            runCatching { window.setFrameRatePowerSavingsBalanced(false) }
+            if (targetView != null) {
+                runCatching { targetView.requestedFrameRate = targetHz }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Edge to edge on every Android version (15+ enforces it, 14 and older do not): the pages draw
@@ -132,6 +161,13 @@ class MainActivity : AppCompatActivity() {
         if (tv) setupNeeded = false
         root = FrameLayout(this)
         val compose = ComposeView(this).apply {
+            composeHostView = this
+            addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: android.view.View) {
+                    applyHighRefreshRate(v)
+                }
+                override fun onViewDetachedFromWindow(v: android.view.View) = Unit
+            })
             setContent {
                 SpotuiTheme { com.music.spotui.ui.look.ProvideLook { com.music.spotui.ui.components.ProvideWindowSize {
                     val orientation = com.music.spotui.data.preferences.OrientationPref.mode
@@ -617,6 +653,7 @@ class MainActivity : AppCompatActivity() {
      */
     override fun onResume() {
         super.onResume()
+        applyHighRefreshRate()
         if (!showingLogin) return
         lifecycleScope.launch {
             if (MyspotiRuntime.awaitSignedIn(1_500)) {

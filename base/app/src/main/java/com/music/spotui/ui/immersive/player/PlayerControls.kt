@@ -428,12 +428,20 @@ internal fun CurrentLyricLine(
             )
         }
     }
+    val statusLabel = remember(lyricsState, synced) {
+        when (lyricsState) {
+            is LyricsViewModel.State.Loading -> "Loading lyrics…"
+            is LyricsViewModel.State.Loaded -> if (synced) "♪ Instrumental" else "Lyrics"
+            else -> null
+        }
+    }
+    val canTapLyrics = activeLine != null || statusLabel != null
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(lyricPreviewHeight())
             .then(
-                if (activeLine != null) {
+                if (canTapLyrics) {
                     Modifier.clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -451,15 +459,15 @@ internal fun CurrentLyricLine(
         val lyricStyle = TextStyle(fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
         AnimatedContent(
             modifier = Modifier.clipToBounds(),
-            targetState = activeLine,
-            contentKey = { it?.let { line -> "${line.index}:${line.text}" } },
+            targetState = activeLine to statusLabel,
+            contentKey = { (line, status) -> line?.let { "${it.index}:${it.text}" } ?: "status:${status.orEmpty()}" },
             transitionSpec = {
-                val from = initialState
-                val to = targetState
+                val from = initialState.first
+                val to = targetState.first
                 when {
-                    to == null -> fadeIn(tween(140)).togetherWith(fadeOut(tween(340, easing = FastOutSlowInEasing)))
-                    from == null -> (fadeIn(tween(220, easing = FastOutSlowInEasing)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { (it * 0.65f).toInt() })
-                        .togetherWith(fadeOut(tween(100)))
+                    to == null -> fadeIn(tween(220, easing = FastOutSlowInEasing)).togetherWith(fadeOut(tween(300, easing = FastOutSlowInEasing)))
+                    from == null -> (fadeIn(tween(220, easing = FastOutSlowInEasing)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { (it * 0.55f).toInt() })
+                        .togetherWith(fadeOut(tween(140)))
                     previewMaxLines >= 2 -> {
                         val direction = to.index - from.index
                         if (kotlin.math.abs(direction) == 1) {
@@ -475,7 +483,7 @@ internal fun CurrentLyricLine(
                 }
             },
             label = "currentLyricStrip",
-        ) { item ->
+        ) { (item, fallbackStatus) ->
             if (item != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -553,6 +561,26 @@ internal fun CurrentLyricLine(
                         imageVector = Icons.Rounded.ChevronRight,
                         contentDescription = null,
                         tint = LocalPlayerTint.current.copy(alpha = 0.55f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            } else if (fallbackStatus != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = fallbackStatus,
+                        color = LocalPlayerTint.current.copy(alpha = 0.62f),
+                        style = lyricStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = LocalPlayerTint.current.copy(alpha = 0.45f),
                         modifier = Modifier.size(16.dp),
                     )
                 }

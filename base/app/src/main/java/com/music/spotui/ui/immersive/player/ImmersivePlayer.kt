@@ -2106,19 +2106,19 @@ private val TopHeroScrim = Brush.verticalGradient(
 )
 
 private val PortraitBackdropShade = Brush.verticalGradient(
-    0.00f to Color.Black.copy(alpha = 0.06f),
+    0.00f to Color.Black.copy(alpha = 0.04f),
     0.26f to Color.Transparent,
-    0.52f to Color.Black.copy(alpha = 0.14f),
-    0.76f to Color.Black.copy(alpha = 0.28f),
-    1.00f to Color.Black.copy(alpha = 0.34f),
+    0.52f to Color.Black.copy(alpha = 0.10f),
+    0.76f to Color.Black.copy(alpha = 0.22f),
+    1.00f to Color.Black.copy(alpha = 0.28f),
 )
 
 private val AlbumBlurBackdropShade = Brush.verticalGradient(
-    0.00f to Color.Black.copy(alpha = 0.30f),
-    0.24f to Color.Black.copy(alpha = 0.16f),
-    0.52f to Color.Black.copy(alpha = 0.26f),
-    0.76f to Color.Black.copy(alpha = 0.46f),
-    1.00f to Color.Black.copy(alpha = 0.60f),
+    0.00f to Color.Black.copy(alpha = 0.20f),
+    0.24f to Color.Black.copy(alpha = 0.10f),
+    0.52f to Color.Black.copy(alpha = 0.18f),
+    0.76f to Color.Black.copy(alpha = 0.34f),
+    1.00f to Color.Black.copy(alpha = 0.46f),
 )
 
 /**
@@ -2204,8 +2204,9 @@ private fun PlayerBackdrop(
     MeshGradientBackground(
         palette = if (blend == null) palette else lerp(outgoing, palette, blend.progress()),
         trackKey = trackKey,
+        continuous = active && !albumBlurBackdrop,
         animated = active && !albumBlurBackdrop,
-        colorFadeMillis = if (blend == null) 1400 else 250,
+        colorFadeMillis = if (blend == null) 1100 else 250,
     )
     if (coverUrl.isNotBlank() && (albumBlurBackdrop || portrait)) {
         // Crossfade smoothly between blurred playing album artwork so transitions feel seamless at 120Hz.

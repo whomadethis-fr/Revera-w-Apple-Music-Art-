@@ -178,12 +178,11 @@ fun MeshGradientBackground(
             .graphicsLayer {
                 scaleX = 1.24f
                 scaleY = 1.24f
-            }
-            .blur(blurRadius),
+            },
     ) {
         drawRect(color = baseColorState.value)
         val drift = phase.value
-        val radius = size.maxDimension * 0.68f
+        val radius = size.maxDimension * 0.78f
         for (index in 0 until 4) {
             val col = when (index) {
                 0 -> c0State.value
@@ -191,9 +190,6 @@ fun MeshGradientBackground(
                 2 -> c2State.value
                 else -> c3State.value
             }
-            val stops = stopBuffers[index]
-            stops[0] = col.copy(alpha = 0.94f)
-            stops[1] = col.copy(alpha = 0f)
             val anchor = MeshAnchors[index]
             val center = Offset(
                 x = (anchor.x + 0.16f * cos(drift * MeshSpeeds[index] + index * 1.7f)) * size.width,
@@ -201,7 +197,11 @@ fun MeshGradientBackground(
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = stops,
+                    colorStops = arrayOf(
+                        0.0f to col.copy(alpha = 0.90f),
+                        0.52f to col.copy(alpha = 0.44f),
+                        1.0f to Color.Transparent,
+                    ),
                     center = center,
                     radius = radius,
                 ),
@@ -435,16 +435,16 @@ private fun Color.hsl(): FloatArray =
 private fun Color.tuned(): Color {
     val hsl = FloatArray(3)
     ColorUtils.colorToHSL(toArgb(), hsl)
-    val minSat = if (hsl[1] >= 0.06f) 0.42f else hsl[1]
-    hsl[1] = (hsl[1] * 1.65f).coerceIn(minSat, 1f)
-    hsl[2] = hsl[2].coerceIn(0.32f, 0.58f)
+    val minSat = if (hsl[1] >= 0.05f) 0.54f else hsl[1]
+    hsl[1] = (hsl[1] * 1.85f).coerceIn(minSat, 1f)
+    hsl[2] = hsl[2].coerceIn(0.36f, 0.62f)
     return Color(ColorUtils.HSLToColor(hsl))
 }
 
 private fun Color.dimmed(): Color {
     val hsl = FloatArray(3)
     ColorUtils.colorToHSL(toArgb(), hsl)
-    hsl[1] = (hsl[1] * 1.45f).coerceAtMost(0.92f)
-    hsl[2] = 0.22f
+    hsl[1] = (hsl[1] * 1.55f).coerceAtMost(0.95f)
+    hsl[2] = 0.24f
     return Color(ColorUtils.HSLToColor(hsl))
 }

@@ -132,7 +132,9 @@ fun App() {
     val frostPage = !liquidGlass && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
     // The floating chrome's fold (iOS 26): pages scroll it through immersiveChromeScroll().
     val chrome = com.music.spotui.ui.immersive.shell.rememberImmersiveChromeState()
+    val overscrollFactory = com.music.spotui.ui.immersive.components.rememberImmersiveOverscrollFactory()
     androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.foundation.LocalOverscrollFactory provides overscrollFactory,
         com.music.spotui.ui.look.LocalReduceMotion provides com.music.spotui.ui.look.rememberReduceMotion(),
         com.music.spotui.ui.immersive.shell.LocalImmersiveHaze provides haze,
         com.music.spotui.ui.immersive.shell.LocalImmersiveBackdrop provides if (liquidGlass) glassPage else null,
