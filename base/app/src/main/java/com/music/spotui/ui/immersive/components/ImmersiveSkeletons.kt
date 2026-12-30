@@ -78,16 +78,23 @@ fun ImmersiveShimmerBox(modifier: Modifier = Modifier, shape: Shape = BlockShape
         modifier
             .clip(shape)
             .drawWithCache {
-                // The band travels from fully off one edge to fully off the other, which leaves a
-                // beat of flat grey between passes rather than a highlight parked on the block.
                 val band = size.width * 0.5f
-                val startX = -band + (sweep?.value ?: 0f) * (size.width + band * 2)
                 val brush = Brush.horizontalGradient(
                     colors = listOf(base, highlight, base),
-                    startX = startX,
-                    endX = startX + band,
+                    startX = 0f,
+                    endX = band,
                 )
-                onDrawBehind { drawRect(brush) }
+                onDrawBehind {
+                    drawRect(base)
+                    val s = sweep?.value
+                    if (s != null && size.width > 0f) {
+                        val startX = -band + s * (size.width + band * 2f)
+                        drawContext.canvas.save()
+                        drawContext.canvas.translate(startX, 0f)
+                        drawRect(brush, size = androidx.compose.ui.geometry.Size(band, size.height))
+                        drawContext.canvas.restore()
+                    }
+                }
             },
     )
 }

@@ -776,11 +776,29 @@ object SoloistAudio {
      * Releases any prior user-pause gate before starting a newly picked or skipped track so new
      * PCM packets start immediately instead of blocking for 1.5 s behind [userPaused].
      */
-    fun prepareForTrackStart() {
+    fun prepareForTrackStart(flushStaleBuffer: Boolean = false) {
         userPaused = false
         discardUntil = 0L
         cancelPendingPause()
         signalPauseLock()
+        if (flushStaleBuffer) {
+            synchronized(gate) {
+                if (stopped) return
+                val t = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED } ?: return
+                fadeGen++
+                writtenFrames.set(0L)
+                headWrapHigh.set(0L)
+                lastRawHead.set(0L)
+                runCatching {
+                    if (t.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        t.setVolume(0f)
+                        t.pause()
+                    }
+                    t.flush()
+                    armPrefillLocked(t, configuredRate)
+                }
+            }
+        }
     }
 
     /**

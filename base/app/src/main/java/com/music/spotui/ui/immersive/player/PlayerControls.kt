@@ -82,6 +82,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -938,8 +939,8 @@ private fun ShimmerText(
     modifier: Modifier = Modifier,
     baseAlpha: Float = 0.55f,
 ) {
-    val transition = rememberInfiniteTransition(label = "losslessShimmer")
-    val progress = transition.animateFloat(
+    val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
+    val progress = if (reduceMotion) null else rememberInfiniteTransition(label = "losslessShimmer").animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -953,24 +954,33 @@ private fun ShimmerText(
     Text(
         text = text,
         style = style,
-        color = tint,
+        color = if (reduceMotion) tint.copy(alpha = 0.85f) else tint,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = modifier
+        modifier = if (reduceMotion) modifier else modifier
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
+            .drawWithCache {
                 val width = size.width
-                val band = width * 0.6f
-                val center = -band + progress.value * (width + 2f * band)
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colorStops = arrayOf(0f to baseColor, 0.5f to tint, 1f to baseColor),
-                        start = Offset(center - band, 0f),
-                        end = Offset(center + band, 0f),
-                    ),
-                    blendMode = BlendMode.SrcIn,
+                val band = (width * 0.6f).coerceAtLeast(1f)
+                val shimmerBrush = Brush.linearGradient(
+                    colorStops = arrayOf(0f to baseColor, 0.5f to tint, 1f to baseColor),
+                    start = Offset(0f, 0f),
+                    end = Offset(band * 2f, 0f),
                 )
+                onDrawWithContent {
+                    drawContent()
+                    val p = progress?.value ?: 0f
+                    val left = -band * 2f + p * (width + band * 2f)
+                    drawRect(color = baseColor, blendMode = BlendMode.SrcIn)
+                    drawContext.canvas.save()
+                    drawContext.canvas.translate(left, 0f)
+                    drawRect(
+                        brush = shimmerBrush,
+                        size = androidx.compose.ui.geometry.Size(band * 2f, size.height),
+                        blendMode = BlendMode.SrcIn,
+                    )
+                    drawContext.canvas.restore()
+                }
             },
     )
 }

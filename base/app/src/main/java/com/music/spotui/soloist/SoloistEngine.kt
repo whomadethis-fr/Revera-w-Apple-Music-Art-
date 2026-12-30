@@ -588,11 +588,18 @@ object SoloistEngine {
             // Snappy manual-skip dissolve (320 ms when crossfade is active, instant 1 ms when off).
             if (dissolveMs > 0) minOf(320, dissolveMs) else 1
         }
-        runCatching { File(ctx.cacheDir, "soloist-skip").writeText(flagValue.toString()) }
+        val skipFile = File(ctx.cacheDir, "soloist-skip")
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { skipFile.writeText(flagValue.toString()) }
+            }
+        } else {
+            runCatching { skipFile.writeText(flagValue.toString()) }
+        }
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             delay(750L)
             if (skipFlagSeq.get() == seq) {
-                runCatching { File(ctx.cacheDir, "soloist-skip").delete() }
+                runCatching { skipFile.delete() }
             }
         }
     }
@@ -1074,7 +1081,7 @@ object SoloistEngine {
     private suspend fun ensureConnectDeviceId(forceRefresh: Boolean = false): String? {
         if (!MyspotiRuntime.isStarted) return null
         val cur = _state.value.deviceId?.takeIf { it.isNotBlank() && it !in staleDeviceIds }
-        if (!forceRefresh && cur != null && (verifiedConnectDeviceId == cur || cur == stdoutDeviceId)) {
+        if (!forceRefresh && cur != null && (_state.value.active || verifiedConnectDeviceId == cur || cur == stdoutDeviceId)) {
             return cur
         }
         repeat(6) { attempt ->
@@ -1247,7 +1254,8 @@ object SoloistEngine {
         pausedAtMs = -1L
         pausedTrack = null
         lastSetQueueSignature = ""
-        SoloistAudio.prepareForTrackStart()
+        val flushNow = targetAlbumInOrder || com.music.spotui.di.SongPlayer.effectiveCrossfadeSeconds() == 0
+        SoloistAudio.prepareForTrackStart(flushStaleBuffer = flushNow)
         val seekMs = (positionMs ?: 0L).coerceAtLeast(0L)
         val cleanedTrack = trackUri?.substringBefore('|')?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -1329,6 +1337,21 @@ object SoloistEngine {
             else -> emptyList()
         }
 
+        // Fast same-context jump: if Soloist already has this exact context loaded and the tapped
+        // track is already in its upcoming queue, Connect skip_next jumps directly without reloading
+        // the entire context from Spotify's servers.
+        if (_state.value.active &&
+            cleanedTrack != null &&
+            !resolvedCtxUri.isNullOrBlank() &&
+            _state.value.contextUri == resolvedCtxUri &&
+            seekMs == 0L &&
+            _state.value.nextUris.any { it.substringBefore('|').trim() == cleanedTrack }
+        ) {
+            if (skipToTrack(cleanedTrack)) {
+                return true
+            }
+        }
+
         // Fast direct localhost WebSocket execution when Soloist is already active and Revera owns
         // explicit queue order (or standalone track), bypassing cloud Connect round-trip latency/drops.
         // Native albums with order == null continue using Connect context play so album gapless preload stays intact.
@@ -1345,7 +1368,7 @@ object SoloistEngine {
             diag("cmd_built mode=ws_direct trackUri=$cleanedTrack ctxUri=$resolvedCtxUri windowSize=${windowOrder?.size ?: 1} active=$_activeOrTrue")
             val wsSent = sendCommand("play", "uri" to cleanedTrack)
             diag("cmd_result attempt=ws_primary wsSent=$wsSent")
-            if (wsSent && awaitWsTrackConfirmation(cleanedTrack, generation, wsSeqBefore, timeoutMs = 2_200L)) {
+            if (wsSent && awaitWsTrackConfirmation(cleanedTrack, generation, wsSeqBefore, timeoutMs = 1_400L)) {
                 lastPlayUsedSingleTrackFallback = true
                 com.music.spotui.di.NativeAudio.leaveForRemoteDevice(SoloistNames.connectName(ctx))
                 _state.update { it.copy(contextUri = resolvedCtxUri ?: cleanedTrack, nextUris = emptyList()) }
@@ -1442,7 +1465,7 @@ object SoloistEngine {
         var target = buildTarget(usingTrackFallback) ?: return false
         var activeTargetId = soloistId ?: ensureConnectDeviceId(forceRefresh = true) ?: return false
         var fromId = resolveFromDeviceId(activeTargetId)
-        val delays = longArrayOf(0L, 250L, 600L)
+        val delays = longArrayOf(0L, 150L, 350L)
         var didDeviceRefreshRetry = false
 
         for (attempt in delays.indices) {
@@ -1479,7 +1502,7 @@ object SoloistEngine {
                 }
                 Log.i(TAG, "Connect play accepted ($code): ${cleanedTrack ?: resolvedCtxUri} (fallback=$usingTrackFallback)")
 
-                if (awaitWsTrackConfirmation(cleanedTrack, generation, seqBefore, timeoutMs = 2_600L)) {
+                if (awaitWsTrackConfirmation(cleanedTrack, generation, seqBefore, timeoutMs = 1_800L)) {
                     lastPlayUsedSingleTrackFallback = usingTrackFallback
                     if (usingTrackFallback && cleanedTrack != null) {
                         scope.launch { queueAfter(cleanedTrack, remainingQueueUris, generation) }
@@ -1958,11 +1981,12 @@ object SoloistEngine {
         pendingSkipTargetUri = cleanedTarget
         pendingSkipUntilMs = if (cleanedTarget != null) android.os.SystemClock.elapsedRealtime() + 2_200L else 0L
         clearPausedSeekState()
-        SoloistAudio.prepareForTrackStart()
+        val flushNow = com.music.spotui.di.SongPlayer.effectiveCrossfadeSeconds() == 0
+        SoloistAudio.prepareForTrackStart(flushStaleBuffer = flushNow)
         app?.let { armSkipFlag(it) }
         resetClockAnchor()
         val sent = sendCommand("skip_next")
-        if (sent) scope.launch { delay(140L); requestStateSync() }
+        if (sent) scope.launch { delay(90L); requestStateSync() }
         return sent
     }
     fun previous(forcePreviousTrack: Boolean = false, expectedTargetUri: String? = null): Boolean {
@@ -1977,7 +2001,8 @@ object SoloistEngine {
         val trackBefore = _state.value.confirmedTrackUri ?: _state.value.trackUri
         val decoderPosBefore = _state.value.positionMs
         val genBefore = playGeneration.get()
-        SoloistAudio.prepareForTrackStart()
+        val flushNow = com.music.spotui.di.SongPlayer.effectiveCrossfadeSeconds() == 0
+        SoloistAudio.prepareForTrackStart(flushStaleBuffer = flushNow)
         app?.let { armSkipFlag(it) }
         resetClockAnchor()
         val sent = sendCommand("skip_prev")

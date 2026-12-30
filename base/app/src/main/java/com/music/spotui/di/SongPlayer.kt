@@ -4665,11 +4665,15 @@ object SongPlayer {
                 }
             }
             val remoteCtxNow = com.music.spotui.soloist.SoloistEngine.state.value.contextUri
-            val nativeContextMatches = !com.music.spotui.soloist.SoloistEngine.lastPlayUsedSingleTrackFallback &&
+            val soloistNextHead = com.music.spotui.soloist.SoloistEngine.state.value.nextUris
+                .firstOrNull()?.substringBefore('|')?.trim()
+            val expectedQueueNext = snap.userQueuedUris.firstOrNull() ?: snap.upcomingUris.firstOrNull()
+            val nativeContextMatches = (!com.music.spotui.soloist.SoloistEngine.lastPlayUsedSingleTrackFallback &&
                 !remoteCtxNow.isNullOrBlank() &&
                 remoteCtxNow == (snap.contextUri ?: currentContextUri.ifBlank { userSelectedContextUri }) &&
                 snap.userQueuedUris.isEmpty() &&
-                !AppShuffle.isActiveFor(remoteCtxNow)
+                !AppShuffle.isActiveFor(remoteCtxNow)) ||
+                (expectedQueueNext != null && soloistNextHead == expectedQueueNext)
             if (!nativeContextMatches && (snap.userQueuedUris.isNotEmpty() || snap.orderedUris.isNotEmpty())) {
                 val nextUri = soloistQueue.skipForward(_repeatMode.value, naturalEnd = false)
                 if (nextUri != null) {

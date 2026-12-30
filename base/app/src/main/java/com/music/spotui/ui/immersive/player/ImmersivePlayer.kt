@@ -620,32 +620,33 @@ private class CoverSwipeController(private val scope: CoroutineScope) {
         settleJob?.cancel()
         val effectiveSpan = currentSpanPx.coerceAtLeast(1f)
         spanPx = effectiveSpan
-        val targetCover = neighborCover?.takeIf { it.isNotBlank() && it != currentCover }
+        val targetCover = neighborCover?.takeIf { it.isNotBlank() }
         outgoingCoverUrl = currentCover
         incomingCoverUrl = targetCover
         overrideCoverUrl = null
         suppressNextCrossfade = true
         val targetX = direction * effectiveSpan
-        val slideMs = if (fromButton) 220 else 190
+        val slideMs = if (fromButton) 180 else 145
+        val snapEasing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
         trigger()
         settleJob = scope.launch {
             if (fromButton) {
                 offsetX.snapTo(0f)
             }
             launch {
-                creditsAlpha.animateTo(0.18f, tween(durationMillis = slideMs / 2, easing = FastOutSlowInEasing))
+                creditsAlpha.animateTo(0.20f, tween(durationMillis = slideMs / 2, easing = snapEasing))
             }
             launch {
-                creditsOffsetX.animateTo(direction * effectiveSpan * 0.08f, tween(durationMillis = slideMs / 2, easing = FastOutSlowInEasing))
+                creditsOffsetX.animateTo(direction * effectiveSpan * 0.08f, tween(durationMillis = slideMs / 2, easing = snapEasing))
                 creditsOffsetX.snapTo(-direction * effectiveSpan * 0.07f)
                 launch {
-                    creditsAlpha.animateTo(1f, tween(durationMillis = 190, easing = FastOutSlowInEasing))
+                    creditsAlpha.animateTo(1f, tween(durationMillis = 150, easing = snapEasing))
                 }
-                creditsOffsetX.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 480f))
+                creditsOffsetX.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 560f))
             }
             offsetX.animateTo(
                 targetX,
-                tween(durationMillis = slideMs, easing = FastOutSlowInEasing),
+                tween(durationMillis = slideMs, easing = snapEasing),
             )
             val landedCover = incomingCoverUrl
                 ?: latestActualCoverUrl.takeIf { it.isNotBlank() && it != currentCover }
@@ -660,7 +661,7 @@ private class CoverSwipeController(private val scope: CoroutineScope) {
             offsetX.snapTo(0f)
             if (overrideCoverUrl != null) {
                 val held = overrideCoverUrl
-                delay(1_100)
+                delay(750)
                 if (overrideCoverUrl == held) {
                     overrideCoverUrl = null
                 }
@@ -731,7 +732,7 @@ private fun Modifier.swipeToChangeTrack(
             } ?: return@awaitEachGesture
             val sidePx = size.width.toFloat().coerceAtLeast(1f)
             val spanPx = sidePx + gapPx
-            val threshold = maxOf(minThreshold, sidePx * 0.30f)
+            val threshold = maxOf(minThreshold, sidePx * 0.22f)
             val velocity = VelocityTracker()
             velocity.addPointerInputChange(down)
             velocity.addPointerInputChange(slopped)
