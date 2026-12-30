@@ -67,4 +67,43 @@ class ShuffleOrderTest {
         assertTrue(ShuffleOrder.songOver(song + "a", song + "b", song))
         assertFalse(ShuffleOrder.songOver(null, song + "b", song))
     }
+
+    @Test fun balancedShuffleSpreadsArtistsAlbumsAndPushesRecentsToEnd() {
+        data class Track(val id: String, val artist: String, val album: String)
+        val pool = listOf(
+            Track("1", "ArtistA", "Alb1"),
+            Track("2", "ArtistA", "Alb1"),
+            Track("3", "ArtistA", "Alb2"),
+            Track("4", "ArtistB", "Alb3"),
+            Track("5", "ArtistB", "Alb3"),
+            Track("6", "ArtistC", "Alb4"),
+            Track("7", "ArtistD", "Alb5"),
+            Track("8", "ArtistE", "Alb6"),
+            Track("9", "ArtistF", "Alb7"),
+            Track("10", "ArtistG", "Alb8"),
+        )
+        val recent = setOf(pool[8], pool[9])
+        repeat(20) { seed ->
+            val dealt = ShuffleOrder.drawBalanced(
+                songs = pool,
+                first = pool[0],
+                artistOf = { it.artist },
+                albumOf = { it.album },
+                recentSet = recent,
+                random = Random(seed),
+            )
+            assertEquals(pool[0], dealt.first())
+            assertEquals(pool.map { it.id }.sorted(), dealt.map { it.id }.sorted())
+            // Recent songs pushed to the end of the cycle.
+            assertEquals(recent, dealt.takeLast(2).toSet())
+            // Adjacent non-recent songs avoid sharing the same artist when alternatives exist.
+            val freshPart = dealt.dropLast(2)
+            for (i in 0 until freshPart.lastIndex) {
+                assertFalse(
+                    "Adjacent same artist at $i: ${freshPart[i]} -> ${freshPart[i + 1]}",
+                    freshPart[i].artist == freshPart[i + 1].artist,
+                )
+            }
+        }
+    }
 }

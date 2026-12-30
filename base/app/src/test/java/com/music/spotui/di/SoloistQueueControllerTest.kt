@@ -374,4 +374,29 @@ class SoloistQueueControllerTest {
         controller.insertUserQueued("spotify:track:end", index = 99)
         assertEquals("spotify:track:end", controller.snapshot().userQueuedUris.last())
     }
+
+    @Test
+    fun queueIsIdenticalBeforeAndAfterTogglingShuffle() {
+        val list = tracks(15, prefix = "ctx")
+        val controller = SoloistQueueController(::deterministicShuffle)
+        controller.start("spotify:playlist:qkeep", list[2], list, shuffle = false)
+
+        val queued = listOf("spotify:track:q1", "spotify:track:q2", "spotify:track:q3")
+        controller.addAllToQueue(queued, playNext = false)
+        val before = controller.snapshot().userQueuedUris
+        assertEquals(queued, before)
+
+        val onSnap = controller.toggleShuffle(true)
+        assertEquals(before, onSnap.userQueuedUris)
+        assertEquals(queued, onSnap.upcomingUris.take(queued.size))
+
+        val offSnap = controller.toggleShuffle(false)
+        assertEquals(before, offSnap.userQueuedUris)
+        assertEquals(queued, offSnap.upcomingUris.take(queued.size))
+        assertEquals(list[3], offSnap.upcomingUris[queued.size])
+
+        val onAgain = controller.toggleShuffle(true)
+        assertEquals(before, onAgain.userQueuedUris)
+        assertEquals(queued, onAgain.upcomingUris.take(queued.size))
+    }
 }
