@@ -7029,11 +7029,14 @@ object SongPlayer {
         }
     }
 
+    @Volatile private var lastClearedQueue: List<QueueItem> = emptyList()
+
     /** "Clear queue": drops the tracks the user queued (not the context's next ones). */
     fun clearQueue() {
         if (YtmWebPlayback.active) { YtmWebPlayback.clearQueued(); return }
         if (LocalPlayer.active.value) { LocalPlayer.clearQueued(); return }
         val liveQ = _queue.value
+        if (liveQ.queued.isNotEmpty()) lastClearedQueue = liveQ.queued
         _queue.value = liveQ.copy(queued = emptyList())
         if (isSoloistActiveSession()) {
             soloistQueue.clearUserQueued()
@@ -7050,6 +7053,46 @@ object SongPlayer {
             return
         }
         command { api.player.clearQueue() }
+    }
+
+    /** Restores the user-queued tracks most recently removed by [clearQueue]. */
+    fun undoClearQueue(): Boolean {
+        val saved = lastClearedQueue
+        if (saved.isEmpty()) return false
+        lastClearedQueue = emptyList()
+        val liveQ = _queue.value
+        val restoredQueued = saved + liveQ.queued
+        _queue.value = liveQ.copy(queued = restoredQueued)
+        if (isSoloistActiveSession()) {
+            val uris = saved.mapNotNull { it.uri.takeIf { u -> u.startsWith("spotify:") } }
+            if (uris.isNotEmpty()) soloistQueue.addAllToQueue(uris, playNext = true)
+            val ctxUpcoming = if (AppShuffle.isActive) {
+                liveQ.nextUp.map { it.uri }
+            } else {
+                soloistQueue.contextUpcoming(SoloistQueueController.WINDOW_DEFAULT_SIZE)
+                    .ifEmpty { liveQ.nextUp.map { it.uri } }
+            }
+            soloistQueue.markWindowPushed(ctxUpcoming.lastOrNull())
+            previewQueueOrder(liveQ.current, restoredQueued, liveQ.nextUp, holdMs = 30_000L)
+            refreshVideoPrefetchFromQueue()
+            pushSoloistUpcomingVerified(restoredQueued.map { it.uri } + ctxUpcoming)
+            return true
+        }
+        val uris = saved.mapNotNull { it.uri.takeIf { u -> u.startsWith("spotify:") } }
+        if (uris.isNotEmpty()) command { api.player.playNext(uris) }
+        return true
+    }
+
+    /** Promotes an upcoming queue row to Play Next (top of user queue). */
+    fun promoteToPlayNext(item: QueueItem) {
+        val tid = item.song.spotifyTrackId.ifBlank { trackIdOf(item.uri) }
+        if (tid.isNotBlank()) {
+            playNext(tid)
+        } else {
+            val liveQ = _queue.value
+            val nextQueued = listOf(item) + liveQ.queued.filterNot { it.uid == item.uid && it.uri == item.uri }
+            _queue.value = liveQ.copy(queued = nextQueued)
+        }
     }
 
     /**

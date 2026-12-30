@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
@@ -435,6 +436,46 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
                 )
             }
         }
+        var showClearUndo by remember { mutableStateOf(false) }
+        LaunchedEffect(showClearUndo) {
+            if (showClearUndo) {
+                kotlinx.coroutines.delay(4_500L)
+                showClearUndo = false
+            }
+        }
+        if (showClearUndo) {
+            item(key = "clear-undo", contentType = "undo") {
+                val tint = com.music.spotui.ui.immersive.player.LocalPlayerTint.current
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp, bottom = 4.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(tint.copy(alpha = 0.12f))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = "Queue cleared",
+                        style = Immersive.Subhead,
+                        color = tint.copy(alpha = 0.85f),
+                    )
+                    Text(
+                        text = "Undo",
+                        style = Immersive.Subhead,
+                        color = tint,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                SongPlayer.undoClearQueue()
+                                showClearUndo = false
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
         // Not a place a row can go: the queued rows are under it.
         if (queuedKeys.isNotEmpty()) {
             item(key = "heading-queued", contentType = "heading") {
@@ -449,7 +490,10 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
                         color = queueSecondary,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .clickable { SongPlayer.clearQueue() }
+                            .clickable {
+                                SongPlayer.clearQueue()
+                                showClearUndo = true
+                            }
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
@@ -591,12 +635,18 @@ private fun QueueEntry(row: QRow, removed: SnapshotStateList<String>, dragging: 
     val item = row.item
     // Removed past 40 % of the row, not Material's 56 dp: a slanted scroll took songs out of the queue.
     val dismiss = rememberSwipeToDismissBoxState(positionalThreshold = { it * 0.4f }, confirmValueChange = { value ->
-        if (value == SwipeToDismissBoxValue.EndToStart) {
-            removed += row.key
-            SongPlayer.removeFromQueue(item)
-            true
-        } else {
-            false
+        when (value) {
+            SwipeToDismissBoxValue.EndToStart -> {
+                removed += row.key
+                SongPlayer.removeFromQueue(item)
+                true
+            }
+            SwipeToDismissBoxValue.StartToEnd -> {
+                com.music.spotui.di.Haptics.toggle(true)
+                SongPlayer.promoteToPlayNext(item)
+                false
+            }
+            else -> false
         }
     })
     // Carried: a light veil, and the other rows faded, so the titles it passes over do not read
@@ -606,7 +656,7 @@ private fun QueueEntry(row: QRow, removed: SnapshotStateList<String>, dragging: 
     val alpha by animateFloatAsState(if (dimmed) DIMMED_ALPHA else 1f, tween(160), label = "dim")
     SwipeToDismissBox(
         state = dismiss,
-        enableDismissFromStartToEnd = false,
+        enableDismissFromStartToEnd = true,
         // No swipe while the row is carried.
         gesturesEnabled = !dragging,
         modifier = Modifier
@@ -616,15 +666,17 @@ private fun QueueEntry(row: QRow, removed: SnapshotStateList<String>, dragging: 
         backgroundContent = {
             // Drawn only while swiping: the row is transparent, so at rest this × showed
             // through behind the drag handle.
-            if (dismiss.dismissDirection != SwipeToDismissBoxValue.Settled) {
+            val dir = dismiss.dismissDirection
+            if (dir != SwipeToDismissBoxValue.Settled) {
+                val isPlayNext = dir == SwipeToDismissBoxValue.StartToEnd
                 Box(
-                    Modifier.fillMaxSize().padding(end = 4.dp),
-                    contentAlignment = Alignment.CenterEnd,
+                    Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                    contentAlignment = if (isPlayNext) Alignment.CenterStart else Alignment.CenterEnd,
                 ) {
                     Icon(
-                        Icons.Rounded.Close,
-                        contentDescription = stringResource(R.string.immersive_queue_remove),
-                        tint = com.music.spotui.ui.immersive.player.LocalPlayerTint.current.copy(alpha = 0.72f),
+                        imageVector = if (isPlayNext) Icons.Rounded.QueueMusic else Icons.Rounded.Close,
+                        contentDescription = if (isPlayNext) "Play next" else stringResource(R.string.immersive_queue_remove),
+                        tint = com.music.spotui.ui.immersive.player.LocalPlayerTint.current.copy(alpha = 0.78f),
                         modifier = Modifier.size(22.dp),
                     )
                 }
