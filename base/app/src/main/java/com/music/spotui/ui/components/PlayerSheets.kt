@@ -412,7 +412,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                             icon = when (out.kind) {
                                 AudioRoute.Kind.BLUETOOTH -> Icons.Default.Bluetooth
                                 AudioRoute.Kind.CAR -> Icons.Default.DirectionsCar
-                                AudioRoute.Kind.USB_DAC -> Icons.Default.Usb
+                                AudioRoute.Kind.USB_DAC -> Icons.Default.Headphones
                                 else -> Icons.Default.Headphones
                             },
                             title = out.name,

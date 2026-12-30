@@ -2309,7 +2309,6 @@ object SoloistEngine {
                     socketPort = null,
                     account = signedInAccount(ctx),
                     error = null,
-                    log = emptyList(),
                     requestedLossless = quality(ctx) == QUALITY_LOSSLESS,
                     bypassed = bypassedForAlternateSource,
                 )

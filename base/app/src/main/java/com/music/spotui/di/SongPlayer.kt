@@ -2741,8 +2741,9 @@ object SongPlayer {
                 .mapNotNull { store.tracks[it.spotifyTrackId]?.let(store::toLocalTrack) }
                 .ifEmpty { store.list().map(store::toLocalTrack) }
             val curTid = trackIdOf(curUri)
-            val startIdx = playableTracks.indexOfFirst { it.id == curTid }.coerceAtLeast(0)
-            val sameTrack = startIdx in playableTracks.indices && playableTracks[startIdx].id == curTid
+            val curLocalId = if (curTid.isNotBlank()) store.localIdOf(curTid) else null
+            val startIdx = if (curLocalId != null) playableTracks.indexOfFirst { it.id == curLocalId }.coerceAtLeast(0) else 0
+            val sameTrack = curLocalId != null && startIdx in playableTracks.indices && playableTracks[startIdx].id == curLocalId
             val startPosMs = if (sameTrack) getCurrentPosition().coerceAtLeast(0L) else 0L
             if (!offlineNoticeShown) {
                 offlineNoticeShown = true
