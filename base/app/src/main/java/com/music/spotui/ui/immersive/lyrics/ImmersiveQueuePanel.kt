@@ -348,6 +348,13 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
         }
     }
 
+    var showClearUndo by remember { mutableStateOf(false) }
+    LaunchedEffect(showClearUndo) {
+        if (showClearUndo) {
+            kotlinx.coroutines.delay(4_500L)
+            showClearUndo = false
+        }
+    }
     val startPad = Immersive.Gutter + contentPadding.calculateStartPadding(direction)
     LazyColumn(
         state = listState,
@@ -434,13 +441,6 @@ fun ImmersiveQueuePanel(modifier: Modifier = Modifier, contentPadding: PaddingVa
                     onClick = {},
                     modifier = queueMotion(),
                 )
-            }
-        }
-        var showClearUndo by remember { mutableStateOf(false) }
-        LaunchedEffect(showClearUndo) {
-            if (showClearUndo) {
-                kotlinx.coroutines.delay(4_500L)
-                showClearUndo = false
             }
         }
         if (showClearUndo) {

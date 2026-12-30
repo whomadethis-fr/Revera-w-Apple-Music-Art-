@@ -390,8 +390,9 @@ class SearchViewModel constructor(
             songs = (local.songs + cached.songs).distinctBy { it.spotifyTrackId.ifBlank { "${it.title}|${it.singer}" } },
             albums = (local.albums + cached.albums).distinctBy { it.spotifyId.ifBlank { "${it.name}|${it.artists}" } },
             artists = (local.artists + cached.artists).distinctBy { it.id.ifBlank { it.name } },
+            shows = (local.shows + cached.shows).distinctBy { it.id.ifBlank { it.name } },
+            episodes = (local.episodes + cached.episodes).distinctBy { it.spotifyTrackId.ifBlank { it.title } },
             playlists = (local.playlists + cached.playlists).distinctBy { it.spotifyId.ifBlank { it.name } },
-            videos = cached.videos,
             lyricMatches = (local.lyricMatches + cached.lyricMatches),
         )
     }
@@ -431,9 +432,10 @@ class SearchViewModel constructor(
                 songs = best.songs.filter { matches(it.title, it.singer, it.album) },
                 albums = best.albums.filter { matches(it.name, it.artists) },
                 artists = best.artists.filter { matches(it.name) },
+                shows = best.shows.filter { matches(it.name, it.publisher) },
+                episodes = best.episodes.filter { matches(it.title, it.singer) },
                 playlists = best.playlists.filter { matches(it.name, it.subtitle) },
-                videos = best.videos.filter { matches(it.title, it.subtitle) },
-                lyricMatches = best.lyricMatches.filter { matches(it.song.title, it.song.singer, it.matchedLine) },
+                lyricMatches = best.lyricMatches.filter { matches(it.song.title, it.song.singer, it.snippet) },
             )
         }
 

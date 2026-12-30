@@ -664,7 +664,7 @@ object SongPlayer {
                         shuffle = state.shuffle.value == true,
                     )
                     restoredQueued.forEach { qItem ->
-                        qItem.uri.takeIf { it.startsWith("spotify:") }?.let { soloistQueue.enqueue(it) }
+                        qItem.uri.takeIf { it.startsWith("spotify:") }?.let { soloistQueue.addToQueue(it, playNext = false) }
                     }
                 }
             }

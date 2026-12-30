@@ -615,7 +615,7 @@ fun SoloistSetupSheet(onDismiss: () -> Unit) {
             }
 
             // Expandable diagnostic log
-            val logLines by SoloistEngine.log.collectAsStateWithLifecycle()
+            val logLines by SoloistEngine.log.collectAsState()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

@@ -561,12 +561,12 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
     }
     // The page has the new order (or had it put back): its own rows are shown again.
     LaunchedEffect(p, reordering) { drag.settle() }
-    var highlightedScrollTrackId by remember(p.uri) { mutableStateOf<String?>(null) }
+    var highlightedScrollTrackId by remember(p.uri) { mutableStateOf<Int?>(null) }
     val pendingTargetTrackId = com.music.spotui.ui.navigation.ContextScrollTarget.pendingTrackId
     LaunchedEffect(p.uri, rows.size, pendingTargetTrackId) {
         if (pendingTargetTrackId != null && com.music.spotui.ui.navigation.ContextScrollTarget.matches(p.uri, p.type)) {
             val idx = rows.indexOfFirst {
-                it.spotifyTrackId == pendingTargetTrackId || it.id == pendingTargetTrackId
+                it.spotifyTrackId == pendingTargetTrackId || it.id.toString() == pendingTargetTrackId
             }
             if (idx >= 0) {
                 com.music.spotui.ui.navigation.ContextScrollTarget.consume()

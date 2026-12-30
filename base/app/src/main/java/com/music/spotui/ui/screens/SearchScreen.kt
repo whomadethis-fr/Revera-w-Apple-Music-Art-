@@ -262,7 +262,6 @@ fun SumUpSearchScreen(
                                         context,
                                         songs = listOf(song),
                                         contextUri = "spotify:internal:search",
-                                        contextName = "Search",
                                         alone = true,
                                     )
                                 }
