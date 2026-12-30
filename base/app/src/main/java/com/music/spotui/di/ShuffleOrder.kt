@@ -77,25 +77,24 @@ internal object ShuffleOrder {
                 val out = ArrayList<T>(group.size)
                 var lastArtist = prevSeed?.let(artistOf)?.trim()?.lowercase().orEmpty()
                 var lastAlbum = prevSeed?.let(albumOf)?.trim()?.lowercase().orEmpty()
+                val artistCounts = HashMap<String, Int>()
+                for (item in group) {
+                    val a = artistOf(item).trim().lowercase()
+                    artistCounts[a] = (artistCounts[a] ?: 0) + 1
+                }
                 while (group.isNotEmpty()) {
                     var pickedIdx = -1
-                    // Prefer different artist AND different album.
-                    if (lastArtist.isNotEmpty()) {
-                        for (i in 0 until minOf(group.size, 12)) {
-                            val a = artistOf(group[i]).trim().lowercase()
-                            val al = albumOf(group[i]).trim().lowercase()
-                            if (a != lastArtist && (lastAlbum.isEmpty() || al != lastAlbum)) {
+                    var bestScore = -1
+                    for (i in group.indices) {
+                        val a = artistOf(group[i]).trim().lowercase()
+                        val al = albumOf(group[i]).trim().lowercase()
+                        if (lastArtist.isEmpty() || a != lastArtist) {
+                            val freq = artistCounts[a] ?: 0
+                            val albumBonus = if (lastAlbum.isEmpty() || al != lastAlbum) 1000 else 0
+                            val score = albumBonus + freq * 10
+                            if (score > bestScore) {
+                                bestScore = score
                                 pickedIdx = i
-                                break
-                            }
-                        }
-                    }
-                    // Fallback: different artist only.
-                    if (pickedIdx < 0 && lastArtist.isNotEmpty()) {
-                        for (i in 0 until minOf(group.size, 12)) {
-                            if (artistOf(group[i]).trim().lowercase() != lastArtist) {
-                                pickedIdx = i
-                                break
                             }
                         }
                     }
@@ -104,6 +103,7 @@ internal object ShuffleOrder {
                     out.add(chosen)
                     lastArtist = artistOf(chosen).trim().lowercase()
                     lastAlbum = albumOf(chosen).trim().lowercase()
+                    artistCounts[lastArtist] = ((artistCounts[lastArtist] ?: 1) - 1).coerceAtLeast(0)
                 }
                 return out
             }
