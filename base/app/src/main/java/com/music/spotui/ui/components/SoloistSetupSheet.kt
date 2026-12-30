@@ -615,6 +615,7 @@ fun SoloistSetupSheet(onDismiss: () -> Unit) {
             }
 
             // Expandable diagnostic log
+            val logLines by SoloistEngine.log.collectAsStateWithLifecycle()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -622,7 +623,7 @@ fun SoloistSetupSheet(onDismiss: () -> Unit) {
             ) {
                 TextButton(onClick = { showLog = !showLog }) {
                     Text(
-                        text = if (showLog) "Hide log (${state.log.size})" else "Show log (${state.log.size})",
+                        text = if (showLog) "Hide log (${logLines.size})" else "Show log (${logLines.size})",
                         color = muted,
                     )
                 }
@@ -649,7 +650,7 @@ fun SoloistSetupSheet(onDismiss: () -> Unit) {
                 ) {
                     SelectionContainer {
                         Text(
-                            text = state.log.takeLast(80).joinToString("\n").ifEmpty { "No log output yet." },
+                            text = logLines.takeLast(80).joinToString("\n").ifEmpty { "No log output yet." },
                             color = ink.copy(alpha = 0.78f),
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,

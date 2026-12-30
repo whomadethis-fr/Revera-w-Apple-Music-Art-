@@ -2101,7 +2101,7 @@ object SongPlayer {
             appendLine("soloistQueue: hasSession=${soloistQueue.hasSession()} ctx=${sq.contextUri} idx=${sq.currentIndex}/${sq.orderedUris.size} cur=${sq.currentUri} userQueued=${sq.userQueuedUris.size} next3=${sq.upcomingUris.take(3)}")
             appendLine("engineQueue: cur=${q.current?.spotifyTrackId ?: q.current?.title} queued=${q.queued.take(3).map { it.uri }} nextUp=${q.nextUp.take(3).map { it.uri }}")
             appendLine("--- Soloist Engine Log (last 60) ---")
-            st.log.takeLast(60).forEach { appendLine(it) }
+            com.music.spotui.soloist.SoloistEngine.log.value.takeLast(60).forEach { appendLine(it) }
         }.trimEnd()
     }
 

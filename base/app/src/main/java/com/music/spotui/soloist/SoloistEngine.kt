@@ -104,7 +104,6 @@ object SoloistEngine {
         val shuffle: Boolean = false,
         val repeat: String = "off",
         val error: String? = null,
-        val log: List<String> = emptyList(),
         val requestedLossless: Boolean = true,
         val bypassed: Boolean = false,
     ) {
@@ -126,6 +125,9 @@ object SoloistEngine {
     private val lifecycleLock = Any()
     private val fifoSeq = AtomicInteger(0)
     private val playGeneration = AtomicInteger(0)
+
+    private val _log = MutableStateFlow<List<String>>(emptyList())
+    val log: StateFlow<List<String>> = _log.asStateFlow()
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
@@ -1050,7 +1052,6 @@ object SoloistEngine {
                 enabled = app?.let { isEnabled(it) } ?: false,
                 account = app?.let { signedInAccount(it) } ?: it.account,
                 bypassed = bypassedForAlternateSource,
-                log = it.log,
             )
         }
     }
@@ -2149,7 +2150,7 @@ object SoloistEngine {
     private fun say(line: String) {
         val safe = redact(line)
         Log.i(TAG, safe)
-        _state.update { it.copy(log = (it.log + safe).takeLast(250)) }
+        _log.update { (it + safe).takeLast(250) }
     }
 
     private fun killStrays() {
