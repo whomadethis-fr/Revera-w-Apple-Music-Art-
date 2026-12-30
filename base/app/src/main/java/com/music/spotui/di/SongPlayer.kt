@@ -2737,6 +2737,14 @@ object SongPlayer {
                 .distinctBy { it.spotifyTrackId }
                 .mapNotNull { store.tracks[it.spotifyTrackId]?.let(store::toLocalTrack) }
                 .ifEmpty { store.list().map(store::toLocalTrack) }
+            val curTid = trackIdOf(curUri)
+            val startIdx = playableTracks.indexOfFirst { it.id == curTid }.coerceAtLeast(0)
+            val sameTrack = startIdx in playableTracks.indices && playableTracks[startIdx].id == curTid
+            val startPosMs = if (sameTrack) getCurrentPosition().coerceAtLeast(0L) else 0L
+            if (!offlineNoticeShown) {
+                offlineNoticeShown = true
+                com.music.spotui.data.PlaybackStatusNotifier.notifyOfflineOnce(Graph.app)
+            }
             if (playableTracks.isNotEmpty()) {
                 if (com.music.spotui.soloist.SoloistEngine.isHandlingPlayback || com.music.spotui.soloist.SoloistAudio.isOutputPlaying) {
                     com.music.spotui.soloist.SoloistEngine.prepareForRemoteTransfer()
@@ -2744,18 +2752,14 @@ object SongPlayer {
                     intendPaused()
                     transport(pullBack = false) { api.player.pause() }
                 }
-                if (!offlineNoticeShown) {
-                    offlineNoticeShown = true
-                    com.music.spotui.data.PlaybackStatusNotifier.notifyOfflineOnce(Graph.app)
-                }
                 main.post {
                     LocalPlayer.play(
                         playableTracks,
-                        0,
+                        startIdx,
                         shuffle = isShuffleOn(),
                         context = if (candidates.isNotEmpty() && ctx != null) knownContextName(ctx) else "Available offline",
                         contextUri = ctx.orEmpty(),
-                        startMs = 0L,
+                        startMs = startPosMs,
                     )
                 }
             }
