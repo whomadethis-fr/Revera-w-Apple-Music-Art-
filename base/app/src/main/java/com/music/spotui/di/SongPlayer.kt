@@ -6310,11 +6310,14 @@ object SongPlayer {
         _activeDevice.value = if (resolvedDevice.isSelf) null else resolvedDevice
         if (!resolvedDevice.isSelf) {
             val targetVol = api.devices.devices.value.firstOrNull { it.id == resolvedDevice.id }?.volume
-            if (targetVol != null && targetVol >= 0) {
-                _remoteVolume.intValue = (targetVol * 100).toInt().coerceIn(0, 100)
-                remoteVolumeOf = resolvedDevice.id
-            } else {
-                remoteVolumeOf = null
+            val sameHeldDevice = remoteVolumeOf == resolvedDevice.id && SystemClock.elapsedRealtime() <= volumeHoldUntil
+            if (!sameHeldDevice) {
+                if (targetVol != null && targetVol >= 0) {
+                    _remoteVolume.intValue = (targetVol * 100).toInt().coerceIn(0, 100)
+                    remoteVolumeOf = resolvedDevice.id
+                } else {
+                    remoteVolumeOf = null
+                }
             }
         }
         MyspotiRuntime.spotify.player.remoteControl = !resolvedDevice.isSelf
@@ -6430,6 +6433,10 @@ object SongPlayer {
                             .onFailure { Log.w(TAG, "device volume failed: ${it.message}") }.getOrDefault(false)
                         if (!sent) api.player.setVolume(latest / 100.0)
                     }.onFailure { Log.w(TAG, "volume failed: ${it.message}") }
+                    volumeHoldUntil = maxOf(
+                        volumeHoldUntil,
+                        SystemClock.elapsedRealtime() + com.music.spotui.connect.ConnectSyncPolicy.VOLUME_HOLD_AFTER_SEND_MS,
+                    )
                     if (pendingVolumeTarget.get() == lastDispatchedVolume) break
                 }
             }

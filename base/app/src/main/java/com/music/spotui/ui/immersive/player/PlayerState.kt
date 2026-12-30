@@ -147,9 +147,11 @@ internal class PlayerVolume(
 
     fun release() {
         val target = dragValue
-        dragging = false
         snapJob?.cancel()
-        snapJob = scope.launch { level.snapTo(target) }
+        snapJob = scope.launch {
+            level.snapTo(target)
+            dragging = false
+        }
         if (remote) com.music.spotui.di.SongPlayer.flushRemoteVolume()
     }
 }
