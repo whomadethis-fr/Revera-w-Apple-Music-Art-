@@ -1120,6 +1120,7 @@ object SoloistEngine {
             ?: current.firstOrNull { it.local && it.id != targetId }?.id
             ?: current.firstOrNull { it.id != targetId && it.id !in staleDeviceIds }?.id
         if (!candidate.isNullOrBlank()) return candidate
+        if (current.isNotEmpty() && targetId.isNotBlank()) return targetId
         runCatching { MyspotiRuntime.spotify.devices.refresh() }
         val refreshed = MyspotiRuntime.spotify.devices.devices.value
         refreshed.forEach { bindDeviceFromConnect(it.id, it.name, it.active) }
@@ -1249,6 +1250,7 @@ object SoloistEngine {
         order: List<String>? = null,
         shuffle: Boolean? = null,
     ): Boolean {
+        val playStartWallMs = android.os.SystemClock.elapsedRealtime()
         val ctx = app ?: return false
         val generation = playGeneration.incrementAndGet()
         resumeGeneration.incrementAndGet()
@@ -1267,7 +1269,7 @@ object SoloistEngine {
 
         if (cleanedTrack != null) {
             lastManualPlayUri = cleanedTrack
-            lastManualPlayAtMs = android.os.SystemClock.elapsedRealtime()
+            lastManualPlayAtMs = playStartWallMs
             pendingSkipTargetUri = cleanedTrack
             pendingSkipUntilMs = lastManualPlayAtMs + 2_200L
         }
@@ -1283,7 +1285,9 @@ object SoloistEngine {
         resetClockAnchor()
         lastPlayUsedSingleTrackFallback = false
 
+        val devStartMs = android.os.SystemClock.elapsedRealtime()
         var soloistId = ensureConnectDeviceId(forceRefresh = false)
+        val ensureDeviceMs = android.os.SystemClock.elapsedRealtime() - devStartMs
         if (soloistId == null && socket == null) return false
         if (!MyspotiRuntime.isStarted) return false
 
@@ -1352,6 +1356,7 @@ object SoloistEngine {
             _state.value.nextUris.any { it.substringBefore('|').trim() == cleanedTrack }
         ) {
             if (skipToTrack(cleanedTrack)) {
+                diag("play_timing path=fast_skip ensureMs=$ensureDeviceMs totalMs=${android.os.SystemClock.elapsedRealtime() - playStartWallMs}")
                 return true
             }
         }
@@ -1370,9 +1375,12 @@ object SoloistEngine {
                 _state.update { it.copy(shuffle = false) }
             }
             diag("cmd_built mode=ws_direct trackUri=$cleanedTrack ctxUri=$resolvedCtxUri windowSize=${windowOrder?.size ?: 1} active=$_activeOrTrue")
+            val wsStartMs = android.os.SystemClock.elapsedRealtime()
             val wsSent = sendCommand("play", "uri" to cleanedTrack)
             diag("cmd_result attempt=ws_primary wsSent=$wsSent")
             if (wsSent && awaitWsTrackConfirmation(cleanedTrack, generation, wsSeqBefore, timeoutMs = 1_400L)) {
+                val nowWall = android.os.SystemClock.elapsedRealtime()
+                diag("play_timing path=ws_direct ensureMs=$ensureDeviceMs wsMs=${nowWall - wsStartMs} totalMs=${nowWall - playStartWallMs}")
                 lastPlayUsedSingleTrackFallback = true
                 com.music.spotui.di.NativeAudio.leaveForRemoteDevice(SoloistNames.connectName(ctx))
                 _state.update { it.copy(contextUri = resolvedCtxUri ?: cleanedTrack, nextUris = emptyList()) }
@@ -1469,7 +1477,7 @@ object SoloistEngine {
         var target = buildTarget(usingTrackFallback) ?: return false
         var activeTargetId = soloistId ?: ensureConnectDeviceId(forceRefresh = true) ?: return false
         var fromId = resolveFromDeviceId(activeTargetId)
-        val delays = longArrayOf(0L, 150L, 350L)
+        val delays = longArrayOf(0L, 100L, 250L)
         var didDeviceRefreshRetry = false
 
         for (attempt in delays.indices) {
@@ -1489,11 +1497,13 @@ object SoloistEngine {
             diag("cmd_built mode=$modeLabel from=${fromId.take(10)} to=${activeTargetId.take(10)} stdout=${stdoutDeviceId?.take(10)} ctxUri=$resolvedCtxUri track=$cleanedTrack window=${windowOrder?.size ?: 0} shuf=$commandShuffle devices=[$devicesDesc]")
 
             val seqBefore = wsEventSeq.get()
+            val postStartMs = android.os.SystemClock.elapsedRealtime()
             val result = runCatching {
                 MyspotiRuntime.spotify.http.send("POST", url, body)
             }
+            val postMs = android.os.SystemClock.elapsedRealtime() - postStartMs
             val (code, text) = result.getOrNull() ?: (-1 to (result.exceptionOrNull()?.message ?: "error"))
-            diag("cmd_result attempt=${attempt + 1} http=$code body=${text.take(140)}")
+            diag("cmd_result attempt=${attempt + 1} http=$code postMs=$postMs body=${text.take(140)}")
 
             if (code in 200..299) {
                 com.music.spotui.di.NativeAudio.leaveForRemoteDevice(SoloistNames.connectName(ctx))
@@ -1506,7 +1516,10 @@ object SoloistEngine {
                 }
                 Log.i(TAG, "Connect play accepted ($code): ${cleanedTrack ?: resolvedCtxUri} (fallback=$usingTrackFallback)")
 
-                if (awaitWsTrackConfirmation(cleanedTrack, generation, seqBefore, timeoutMs = 1_800L)) {
+                val confirmStartMs = android.os.SystemClock.elapsedRealtime()
+                if (awaitWsTrackConfirmation(cleanedTrack, generation, seqBefore, timeoutMs = 1_200L)) {
+                    val nowWall = android.os.SystemClock.elapsedRealtime()
+                    diag("play_timing path=$modeLabel ensureMs=$ensureDeviceMs postMs=$postMs confirmMs=${nowWall - confirmStartMs} totalMs=${nowWall - playStartWallMs}")
                     lastPlayUsedSingleTrackFallback = usingTrackFallback
                     if (usingTrackFallback && cleanedTrack != null) {
                         scope.launch { queueAfter(cleanedTrack, remainingQueueUris, generation) }
