@@ -50,6 +50,9 @@ object PlayerSheet {
     /** 0f when expanded, 1f when fully collapsed into the mini-player (updated during swipe-down). */
     var dismissProgress by mutableFloatStateOf(1f)
 
+    /** Draw-phase progress provider registered by ImmersivePlayerOverlay (0f open .. 1f docked). */
+    var dismissProgressProvider: () -> Float = { 1f }
+
     /** Registered by ImmersivePlayerOverlay so pulling up on the mini-player tracks the finger 1:1. */
     var openDrag: PlayerOpenDrag? = null
 }

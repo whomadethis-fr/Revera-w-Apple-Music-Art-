@@ -83,26 +83,7 @@ fun App() {
         }
     }
 
-    // Genius's explanations of the song playing, read while it starts: ready when the lyrics open.
-    val geniusLang = com.music.spotui.ui.components.readerLanguage()
-    val playingUri = com.music.spotui.di.SongPlayer.nowPlaying.value.uri
-    val playingCover = com.music.spotui.di.Graph.currentSongState.coverUri.value
-    val liveCoverPalette = com.music.spotui.ui.look.rememberArtworkColors(playingCover.takeIf { it.isNotBlank() })
-    val targetTrackAccent = remember(liveCoverPalette, playingCover) {
-        if (playingCover.isBlank()) null else com.music.spotui.ui.immersive.Immersive.accentFromPalette(liveCoverPalette.colors)
-    }
-    val animatedTrackAccent by androidx.compose.animation.animateColorAsState(
-        targetValue = targetTrackAccent ?: androidx.compose.ui.graphics.Color(0xFFFF4F7B),
-        animationSpec = androidx.compose.animation.core.tween(750),
-        label = "appTrackAccent",
-    )
-    com.music.spotui.ui.immersive.Immersive.trackAccent = if (targetTrackAccent != null) animatedTrackAccent else null
-    LaunchedEffect(playingUri) {
-        if (!playingUri.startsWith("spotify:track:")) return@LaunchedEffect
-        kotlinx.coroutines.delay(2_000) // the song's own loads first
-        val st = com.music.spotui.di.Graph.currentSongState
-        com.music.spotui.data.api.GeniusMeaning.prefetch(playingUri.substringAfterLast(':'), st.title.value, st.singer.value, geniusLang)
-    }
+    TrackAccentAndGeniusEffect()
     // A shared link to a list / artist / podcast: its page, over whatever was open.
     val pageLink by com.music.spotui.data.api.InviteLinks.page.collectAsState()
     LaunchedEffect(pageLink) {
@@ -122,14 +103,11 @@ fun App() {
     val shareTarget by com.music.spotui.ui.components.SpotifyCode.request.collectAsState()
     shareTarget?.let { t -> com.music.spotui.ui.components.SpotifyCodeSheet(t) { com.music.spotui.ui.components.SpotifyCode.request.value = null } }
 
-    val haze = com.music.spotui.ui.immersive.shell.rememberImmersiveHazeState()
-    // Liquid Glass (Settings > Display): the pages record themselves for the glass to refract.
-    // Not provided while it is off or unsupported, so nothing is recorded for no reader.
-    val glassPage = com.music.spotui.ui.immersive.shell.rememberImmersiveBackdrop()
+    // Liquid Glass (Settings > Display): only record pages when Liquid Glass is actually enabled.
+    // When off, bars & sheets use crisp translucent fills with zero offscreen page recording or blur overhead.
     val liquidGlass = com.music.spotui.ui.immersive.shell.rememberLiquidGlassActive()
-    // Without it (Android 12+), the frost blurs the same recording, which follows page and tab
-    // transitions frame by frame where Haze lagged behind.
-    val frostPage = !liquidGlass && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    val haze = if (liquidGlass) com.music.spotui.ui.immersive.shell.rememberImmersiveHazeState() else null
+    val glassPage = if (liquidGlass) com.music.spotui.ui.immersive.shell.rememberImmersiveBackdrop() else null
     // The floating chrome's fold (iOS 26): pages scroll it through immersiveChromeScroll().
     val chrome = com.music.spotui.ui.immersive.shell.rememberImmersiveChromeState()
     val overscrollFactory = com.music.spotui.ui.immersive.components.rememberImmersiveOverscrollFactory()
@@ -137,8 +115,8 @@ fun App() {
         androidx.compose.foundation.LocalOverscrollFactory provides overscrollFactory,
         com.music.spotui.ui.look.LocalReduceMotion provides com.music.spotui.ui.look.rememberReduceMotion(),
         com.music.spotui.ui.immersive.shell.LocalImmersiveHaze provides haze,
-        com.music.spotui.ui.immersive.shell.LocalImmersiveBackdrop provides if (liquidGlass) glassPage else null,
-        com.music.spotui.ui.immersive.shell.LocalImmersiveFrostPage provides if (frostPage) glassPage else null,
+        com.music.spotui.ui.immersive.shell.LocalImmersiveBackdrop provides glassPage,
+        com.music.spotui.ui.immersive.shell.LocalImmersiveFrostPage provides null,
         com.music.spotui.ui.immersive.shell.LocalImmersiveChrome provides chrome,
     ) {
     androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
@@ -386,3 +364,27 @@ private fun UpdateDialog(
         }
     }
 }
+
+@Composable
+private fun TrackAccentAndGeniusEffect() {
+    val geniusLang = com.music.spotui.ui.components.readerLanguage()
+    val playingUri = com.music.spotui.di.SongPlayer.nowPlaying.value.uri
+    val playingCover = com.music.spotui.di.Graph.currentSongState.coverUri.value
+    val liveCoverPalette = com.music.spotui.ui.look.rememberArtworkColors(playingCover.takeIf { it.isNotBlank() })
+    val targetTrackAccent = remember(liveCoverPalette, playingCover) {
+        if (playingCover.isBlank()) null else com.music.spotui.ui.immersive.Immersive.accentFromPalette(liveCoverPalette.colors)
+    }
+    val animatedTrackAccent by androidx.compose.animation.animateColorAsState(
+        targetValue = targetTrackAccent ?: androidx.compose.ui.graphics.Color(0xFFFF4F7B),
+        animationSpec = androidx.compose.animation.core.tween(750),
+        label = "appTrackAccent",
+    )
+    com.music.spotui.ui.immersive.Immersive.trackAccent = if (targetTrackAccent != null) animatedTrackAccent else null
+    LaunchedEffect(playingUri) {
+        if (!playingUri.startsWith("spotify:track:")) return@LaunchedEffect
+        kotlinx.coroutines.delay(2_000)
+        val st = com.music.spotui.di.Graph.currentSongState
+        com.music.spotui.data.api.GeniusMeaning.prefetch(playingUri.substringAfterLast(':'), st.title.value, st.singer.value, geniusLang)
+    }
+}
+

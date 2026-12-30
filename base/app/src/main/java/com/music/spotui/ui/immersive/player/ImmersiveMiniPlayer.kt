@@ -225,7 +225,7 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
                         .onGloballyPositioned { PlayerSheet.miniArtBounds = it.boundsInWindow() }
                         .graphicsLayer {
                             // Hide while the expanded player's artwork is airborne so it docks cleanly into this slot.
-                            alpha = if (PlayerSheet.dismissProgress < 0.985f) 0f else 1f
+                            alpha = if (PlayerSheet.dismissProgressProvider() < 0.985f) 0f else 1f
                         }
                         .clip(RoundedCornerShape(ART_CORNER))
                         .background(Color.Black.copy(alpha = if (isLight) 0.08f else 0.18f)),

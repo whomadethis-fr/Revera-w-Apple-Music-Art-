@@ -190,15 +190,17 @@ fun ImmersivePlayerOverlay(navController: NavController) {
         }
     }
 
-    // Keep PlayerSheet.dismissProgress continuously synced during springs & drags so the
-    // mini-player hides its 40dp cover while the flying artwork is airborne and reveals it on dock.
-    LaunchedEffect(shown, primed) {
-        if (!shown || !primed) {
+    // Expose draw-phase progress directly to ImmersiveMiniPlayer without per-frame state writes.
+    androidx.compose.runtime.DisposableEffect(shown, primed) {
+        if (shown && primed) {
+            PlayerSheet.dismissProgressProvider = dismissProgressProvider
+        } else {
+            PlayerSheet.dismissProgressProvider = { 1f }
             PlayerSheet.dismissProgress = 1f
-            return@LaunchedEffect
         }
-        snapshotFlow { dismissProgressProvider() }.distinctUntilChanged().collect { p ->
-            PlayerSheet.dismissProgress = p
+        onDispose {
+            PlayerSheet.dismissProgressProvider = { 1f }
+            PlayerSheet.dismissProgress = 1f
         }
     }
 
