@@ -180,10 +180,36 @@ object AppShuffle {
         }
     }
 
-    /** Myspoti's order may play [contextUri] now (works on Spotify Web, NativeAudio, and Soloist). */
+    /** Myspoti's order may play [contextUri] now (works on Spotify Web, NativeAudio, Soloist, and Connect). */
     private fun usable(contextUri: String): Boolean =
-        AppShufflePref.on && contextUri.isNotBlank() && contextUri !in imposed && !SmartShuffle.matchesContext(contextUri) &&
-            SongPlayer.activeDevice.value == null
+        AppShufflePref.on && contextUri.isNotBlank() && contextUri !in imposed && !SmartShuffle.matchesContext(contextUri)
+
+    private fun recentTrackUris(): Set<String> {
+        val out = HashSet<String>(history)
+        runCatching {
+            val recents = com.music.spotui.data.preferences.getRecentItems(Graph.app)
+            for (r in recents) {
+                if (r.type == "song" && r.key.isNotBlank()) {
+                    out += if (r.key.startsWith(TRACK)) r.key else "$TRACK${r.key}"
+                }
+            }
+        }
+        return out
+    }
+
+    private fun dealBalanced(
+        uris: List<String>,
+        songs: Map<String, SongsModel>,
+        first: String?,
+        previous: List<String>?,
+    ): List<String> = ShuffleOrder.drawBalanced(
+        songs = uris,
+        first = first,
+        artistOf = { songs[it]?.singer.orEmpty() },
+        albumOf = { songs[it]?.album.orEmpty() },
+        recentSet = recentTrackUris(),
+        previous = previous,
+    )
 
     /** A list Myspoti reads in full: a playlist, an album, Liked Songs. */
     private fun dealable(contextUri: String): Boolean =
@@ -242,9 +268,12 @@ object AppShuffle {
         tracks: List<SongsModel>,
         plainOrder: List<String>? = null,
     ): Boolean {
-        if (!AppShufflePref.on || SongPlayer.activeDevice.value != null) return false
-        val songs = LinkedHashMap<String, SongsModel>(tracks.size * 2 + 1)
-        for (t in tracks) {
+        if (!AppShufflePref.on) return false
+        val effectiveTracks = if (!com.music.spotui.data.offline.OfflineStore.online.value) {
+            tracks.filter { com.music.spotui.data.offline.OfflineStore.isPlayableOffline(it) }.ifEmpty { tracks }
+        } else tracks
+        val songs = LinkedHashMap<String, SongsModel>(effectiveTracks.size * 2 + 1)
+        for (t in effectiveTracks) {
             val uri = trackUriOf(t) ?: continue
             songs.putIfAbsent(uri, t)
         }
@@ -253,7 +282,7 @@ object AppShuffle {
         val ctx = contextUri?.takeIf { it.isNotBlank() } ?: SYNTHETIC_CTX
         if (ctx != SYNTHETIC_CTX && (ctx in imposed || SmartShuffle.matchesContext(ctx))) return false
 
-        val dealt = ShuffleOrder.drawFresh(uris, first = null, previous = lastDealtOrder)
+        val dealt = dealBalanced(uris, songs, first = null, previous = lastDealtOrder)
         val idxMap = indexMapOf(dealt)
         val fullSongs = dealt.mapNotNull(songs::get)
         synchronized(this) {
@@ -592,7 +621,6 @@ object AppShuffle {
      */
     fun toggle(on: Boolean): Boolean {
         if (!AppShufflePref.on) return false
-        if (SongPlayer.activeDevice.value != null) return false
         val np = SongPlayer.nowPlaying.value
         val ctx = np.contextUri
         val curQueue = SongPlayer.engineQueue.value
@@ -676,7 +704,7 @@ object AppShuffle {
         val canDealContext = ctx.isNotBlank() && dealable(ctx)
         val preserved = if (ctx.isNotBlank()) SongPlayer.preservedSongsFor(ctx) else emptyList()
         val hasLiveQueue = curQueue.nextUp.isNotEmpty() || preserved.size >= 2
-        val usableNow = if (ctx.isNotBlank()) usable(ctx) else (AppShufflePref.on && SongPlayer.activeDevice.value == null)
+        val usableNow = if (ctx.isNotBlank()) usable(ctx) else AppShufflePref.on
         if (!usableNow || (!canDealContext && !hasLiveQueue) || !np.uri.startsWith(TRACK)) return false
 
         val g = gen.incrementAndGet()
@@ -696,8 +724,11 @@ object AppShuffle {
         }
 
         fun installShuffledDeck(tracks: List<SongsModel>, mergeWithExisting: Boolean = false) {
-            val songs = LinkedHashMap<String, SongsModel>(tracks.size * 2 + 1)
-            for (t in tracks) {
+            val effectiveTracks = if (!com.music.spotui.data.offline.OfflineStore.online.value) {
+                tracks.filter { com.music.spotui.data.offline.OfflineStore.isPlayableOffline(it) }.ifEmpty { tracks }
+            } else tracks
+            val songs = LinkedHashMap<String, SongsModel>(effectiveTracks.size * 2 + 1)
+            for (t in effectiveTracks) {
                 val u = trackUriOf(t) ?: continue
                 songs.putIfAbsent(u, t)
             }
@@ -717,7 +748,7 @@ object AppShuffle {
                     dealt = refreshed
                     nextAt = refreshedAt.coerceIn(0, (refreshed.size - 1).coerceAtLeast(0))
                 } else {
-                    dealt = ShuffleOrder.drawFresh(uris, anchor, previous = prevShuffle)
+                    dealt = dealBalanced(uris, songs, anchor, previous = prevShuffle)
                     nextAt = 0
                     history.clear()
                     history.add(dealt.first())
@@ -742,6 +773,7 @@ object AppShuffle {
                 lastDealtOrder = dealt
                 savedUnshuffledCtx = effectiveCtx
                 savedUnshuffledTracks = tracks
+                persistStateLocked()
             }
             val liveQ = SongPlayer.engineQueue.value
             val upcoming = upcomingItemsAfterIndex(dealt, songs, nextAt)
@@ -1519,6 +1551,70 @@ object AppShuffle {
         dispatchingTargetUri = null
         dispatchingUntilMs = 0L
         pushedWindowTailUri = null
+        clearPersistedPrefsAsync()
+    }
+
+    private fun shufflePrefs() =
+        Graph.app.getSharedPreferences("myspoti_app_shuffle", android.content.Context.MODE_PRIVATE)
+
+    private fun clearPersistedPrefsAsync() {
+        runCatching { shufflePrefs().edit().clear().apply() }
+    }
+
+    internal fun persistStateLocked() {
+        val ctx = list ?: return
+        if (order.isEmpty()) return
+        val orderCopy = order.toList()
+        val plainCopy = plain?.toList()
+        val atCopy = at
+        val smartCopy = smartOwned
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                shufflePrefs().edit()
+                    .putString("list", ctx)
+                    .putInt("at", atCopy)
+                    .putBoolean("smart", smartCopy)
+                    .putString("order", orderCopy.joinToString("\n"))
+                    .putString("plain", plainCopy?.joinToString("\n").orEmpty())
+                    .apply()
+            }
+        }
+    }
+
+    internal fun restorePersistedIfNeeded(contextUri: String, currentUri: String, songs: List<SongsModel>): Boolean {
+        val p = runCatching { shufflePrefs() }.getOrNull() ?: return false
+        val savedCtx = p.getString("list", null)?.takeIf { it.isNotBlank() } ?: return false
+        if (contextUri.isNotBlank() && savedCtx != contextUri && canonicalContextUri(savedCtx) != canonicalContextUri(contextUri)) {
+            return false
+        }
+        val savedOrder = p.getString("order", null)?.split('\n')?.filter { it.startsWith(TRACK) }.orEmpty()
+        if (savedOrder.size < 2 || currentUri !in savedOrder) return false
+        val savedPlain = p.getString("plain", null)?.split('\n')?.filter { it.startsWith(TRACK) }?.takeIf { it.isNotEmpty() }
+        val byUri = HashMap<String, SongsModel>(songs.size * 2 + 1)
+        for (s in songs) {
+            trackUriOf(s)?.let { u -> byUri.putIfAbsent(u, s) }
+        }
+        synchronized(this) {
+            if (list != null && order.isNotEmpty()) return false
+            list = savedCtx
+            smartOwned = p.getBoolean("smart", false)
+            installAliasesLocked(savedCtx, savedOrder)
+            order = savedOrder
+            orderIndex = indexMapOf(savedOrder)
+            orderedSongsCache = savedOrder.mapNotNull(byUri::get)
+            at = orderIndex[currentUri] ?: p.getInt("at", 0).coerceIn(0, savedOrder.lastIndex)
+            songsByUri = byUri
+            history.clear()
+            history.add(currentUri)
+            plain = savedPlain
+            plainSet = savedPlain?.toHashSet() ?: emptySet()
+            orderLoadedInEngine = false
+            pendingShuffleOn = false
+            pendingUnshuffle = null
+            landed = true
+            lastDealtOrder = savedOrder
+        }
+        return true
     }
 
     private fun trackUriOf(song: SongsModel): String? =

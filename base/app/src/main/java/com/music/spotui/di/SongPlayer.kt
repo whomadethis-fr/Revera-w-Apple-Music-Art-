@@ -654,6 +654,9 @@ object SongPlayer {
                         ?: s.url.takeIf { it.startsWith("spotify:") }
                 }
                 if (restoredUris.isNotEmpty()) {
+                    if (state.shuffle.value == true) {
+                        AppShuffle.restorePersistedIfNeeded(contextUri, uri, rest + listOfNotNull(prevSong))
+                    }
                     soloistQueue.selectOrSwitch(
                         contextUri.ifBlank { null },
                         uri,

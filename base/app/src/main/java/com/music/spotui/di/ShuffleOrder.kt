@@ -44,6 +44,93 @@ internal object ShuffleOrder {
     }
 
     /**
+     * Balanced shuffle:
+     * - Every song appears once before any repeats.
+     * - [first] (if present) stays at index 0.
+     * - Songs in [recentSet] are pushed toward the end of the cycle.
+     * - Consecutive songs avoid sharing the same artist (and secondarily the same album)
+     *   whenever alternatives exist.
+     */
+    fun <T> drawBalanced(
+        songs: List<T>,
+        first: T?,
+        artistOf: (T) -> String,
+        albumOf: (T) -> String,
+        recentSet: Set<T> = emptySet(),
+        previous: List<T>? = null,
+        random: Random? = null,
+    ): List<T> {
+        if (songs.size <= 1) return songs
+        val rng = random ?: Random(System.nanoTime() xor (songs.size.toLong() shl 16) xor (previous?.hashCode()?.toLong() ?: 0L))
+
+        fun buildOnce(): List<T> {
+            val pool = songs.toMutableList()
+            val head: T? = if (first != null) {
+                val idx = pool.indexOf(first)
+                if (idx >= 0) pool.removeAt(idx) else null
+            } else null
+
+            val fresh = pool.filter { it !in recentSet }.shuffled(rng).toMutableList()
+            val recent = pool.filter { it in recentSet }.shuffled(rng).toMutableList()
+
+            fun spreadGroup(group: MutableList<T>, prevSeed: T?): List<T> {
+                val out = ArrayList<T>(group.size)
+                var lastArtist = prevSeed?.let(artistOf)?.trim()?.lowercase().orEmpty()
+                var lastAlbum = prevSeed?.let(albumOf)?.trim()?.lowercase().orEmpty()
+                while (group.isNotEmpty()) {
+                    var pickedIdx = -1
+                    // Prefer different artist AND different album.
+                    if (lastArtist.isNotEmpty()) {
+                        for (i in 0 until minOf(group.size, 12)) {
+                            val a = artistOf(group[i]).trim().lowercase()
+                            val al = albumOf(group[i]).trim().lowercase()
+                            if (a != lastArtist && (lastAlbum.isEmpty() || al != lastAlbum)) {
+                                pickedIdx = i
+                                break
+                            }
+                        }
+                    }
+                    // Fallback: different artist only.
+                    if (pickedIdx < 0 && lastArtist.isNotEmpty()) {
+                        for (i in 0 until minOf(group.size, 12)) {
+                            if (artistOf(group[i]).trim().lowercase() != lastArtist) {
+                                pickedIdx = i
+                                break
+                            }
+                        }
+                    }
+                    if (pickedIdx < 0) pickedIdx = 0
+                    val chosen = group.removeAt(pickedIdx)
+                    out.add(chosen)
+                    lastArtist = artistOf(chosen).trim().lowercase()
+                    lastAlbum = albumOf(chosen).trim().lowercase()
+                }
+                return out
+            }
+
+            val result = ArrayList<T>(songs.size)
+            if (head != null) result.add(head)
+            val spreadFresh = spreadGroup(fresh, head)
+            result.addAll(spreadFresh)
+            val spreadRecent = spreadGroup(recent, result.lastOrNull())
+            result.addAll(spreadRecent)
+            return result
+        }
+
+        var candidate = buildOnce()
+        val distinctCount = songs.distinct().size
+        val canDiffer = if (first != null) distinctCount >= 3 else distinctCount >= 2
+        if (!canDiffer) return candidate
+        repeat(6) {
+            val sameAsPrev = previous != null && candidate == previous
+            val sameAsOrig = candidate == songs
+            if (!sameAsPrev && !sameAsOrig) return candidate
+            candidate = buildOnce()
+        }
+        return candidate
+    }
+
+    /**
      * Shuffles [items] into a fresh permutation whose keys differ from [previousKeys] (and from
      * the unshuffled key sequence) whenever at least 2 distinct items exist.
      */
