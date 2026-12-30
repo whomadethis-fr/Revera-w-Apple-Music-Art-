@@ -70,6 +70,20 @@ object SoloistAudio {
 
     @Volatile private var appContext: Context? = null
     @Volatile private var track: AudioTrack? = null
+    @Volatile private var preferredOutputDevice: AudioDeviceInfo? = null
+
+    fun setPreferredOutputDevice(device: AudioDeviceInfo?): Boolean = synchronized(gate) {
+        preferredOutputDevice = device
+        val t = track?.takeIf { runCatching { it.state == AudioTrack.STATE_INITIALIZED }.getOrDefault(false) }
+            ?: return@synchronized false
+        runCatching { t.setPreferredDevice(device) }.getOrDefault(false)
+    }
+
+    fun currentRoutedDeviceId(): Int? = synchronized(gate) {
+        val t = track?.takeIf { runCatching { it.state == AudioTrack.STATE_INITIALIZED }.getOrDefault(false) }
+            ?: return@synchronized preferredOutputDevice?.id
+        runCatching { t.routedDevice?.id ?: preferredOutputDevice?.id }.getOrNull()
+    }
     @Volatile private var configuredRate = 0
     @Volatile private var configuredChannels = 0
     @Volatile private var configuredEncoding = AudioFormat.ENCODING_PCM_16BIT
@@ -684,6 +698,7 @@ object SoloistAudio {
         val spd = com.music.spotui.data.preferences.EqualizerPref.speed
         val pit = com.music.spotui.data.preferences.EqualizerPref.pitch
         if (spd != 1f || pit != 1f) applyPlaybackParamsIfChangedLocked(ready, spd, pit)
+        preferredOutputDevice?.let { pref -> runCatching { ready.setPreferredDevice(pref) } }
         track = ready
         if (!stopped) {
             armPrefillLocked(ready, rate)

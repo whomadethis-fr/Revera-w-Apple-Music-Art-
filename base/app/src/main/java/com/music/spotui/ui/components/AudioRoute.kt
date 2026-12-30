@@ -85,6 +85,67 @@ data class AudioRoute(val kind: Kind, val name: String) {
             if (!shown) openBluetooth(context)
         }
 
+        data class OutputEndpoint(val id: Int, val kind: Kind, val name: String, val isActive: Boolean)
+
+        fun availableOutputs(context: Context): List<OutputEndpoint> = runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            val routedId = com.music.spotui.soloist.SoloistAudio.currentRoutedDeviceId()
+            val curKind = current(context).kind
+            val inCarMode = isCarMode(context)
+            fun nameOf(device: AudioDeviceInfo): String {
+                val raw = runCatching { device.productName?.toString().orEmpty().trim() }.getOrDefault("")
+                val lower = raw.lowercase()
+                return if (raw.isEmpty() || lower == "..." || lower == "unknown" || lower.contains("searching")) "" else raw
+            }
+            val seen = LinkedHashMap<String, OutputEndpoint>()
+            for (dev in outs) {
+                val label = nameOf(dev)
+                val kind = when (dev.type) {
+                    AudioDeviceInfo.TYPE_USB_DEVICE,
+                    AudioDeviceInfo.TYPE_USB_HEADSET,
+                    AudioDeviceInfo.TYPE_USB_ACCESSORY -> if (inCarMode || looksLikeCarAudio(label)) Kind.CAR else Kind.USB_DAC
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    AudioDeviceInfo.TYPE_BLE_HEADSET,
+                    AudioDeviceInfo.TYPE_BLE_SPEAKER -> if (inCarMode || looksLikeCarAudio(label)) Kind.CAR else Kind.BLUETOOTH
+                    AudioDeviceInfo.TYPE_AUX_LINE,
+                    AudioDeviceInfo.TYPE_BUS -> if (inCarMode || dev.type == AudioDeviceInfo.TYPE_BUS || looksLikeCarAudio(label)) Kind.CAR else continue
+                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET -> if (inCarMode) Kind.CAR else Kind.WIRED
+                    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> Kind.SPEAKER
+                    else -> continue
+                }
+                val fallback = when (kind) {
+                    Kind.SPEAKER -> "Phone Speaker"
+                    Kind.BLUETOOTH -> "Bluetooth Audio"
+                    Kind.WIRED -> "Wired Headphones"
+                    Kind.USB_DAC -> "USB Audio"
+                    Kind.CAR -> "Car Audio"
+                }
+                val display = label.ifBlank { fallback }
+                val active = if (routedId != null) dev.id == routedId else kind == curKind
+                val key = "${kind.name}:$display"
+                val prev = seen[key]
+                if (prev == null || (active && !prev.isActive)) {
+                    seen[key] = OutputEndpoint(dev.id, kind, display, active)
+                }
+            }
+            seen.values.toList()
+        }.getOrDefault(emptyList())
+
+        /**
+         * Routes Soloist's [android.media.AudioTrack] directly to a connected [AudioDeviceInfo] via
+         * [android.media.AudioTrack.setPreferredDevice]. Returns false if Soloist has no active
+         * AudioTrack or Android rejects the preferred device (in which case callers can open the
+         * system output switcher).
+         */
+        fun selectLocalOutput(context: Context, endpointId: Int): Boolean = runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val dev = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.id == endpointId }
+                ?: return@runCatching false
+            com.music.spotui.soloist.SoloistAudio.setPreferredOutputDevice(dev)
+        }.getOrDefault(false)
+
         fun openBluetooth(context: Context) {
             runCatching {
                 context.startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)

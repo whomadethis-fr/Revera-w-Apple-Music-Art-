@@ -404,6 +404,33 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                     )
                 }
 
+                // Connected local outputs (Speaker, Bluetooth, Wired, USB DAC) for direct AudioTrack switching
+                val localOutputs = remember(route) { AudioRoute.availableOutputs(context) }
+                if (localOutputs.size > 1) {
+                    localOutputs.filter { it.kind != AudioRoute.Kind.SPEAKER && it.kind != route.kind }.forEach { out ->
+                        BitChordOutputCard(
+                            icon = when (out.kind) {
+                                AudioRoute.Kind.BLUETOOTH -> Icons.Default.Bluetooth
+                                AudioRoute.Kind.CAR -> Icons.Default.DirectionsCar
+                                AudioRoute.Kind.USB_DAC -> Icons.Default.Usb
+                                else -> Icons.Default.Headphones
+                            },
+                            title = out.name,
+                            subtitle = if (out.isActive && remote == null && casting == null) stringResource(R.string.audio_output_playing_here) else null,
+                            active = out.isActive && remote == null && casting == null,
+                            ink = ink,
+                            onClick = {
+                                if (casting != null) com.music.spotui.cast.CastPlayback.stop(back = true)
+                                if (remote != null) self?.let { SongPlayer.transferTo(it) }
+                                if (!AudioRoute.selectLocalOutput(context, out.id)) {
+                                    AudioRoute.pickOutput(context)
+                                }
+                                onDismiss()
+                            },
+                        )
+                    }
+                }
+
                 // Spotify Connect devices
                 list.filter { !it.isSelf }.forEach { d ->
                     val active = d.isActive && casting == null
