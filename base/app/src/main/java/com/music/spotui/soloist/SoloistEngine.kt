@@ -844,9 +844,8 @@ object SoloistEngine {
                 val nearEnd = cur.playing && cur.durationMs > 0L &&
                     audiblePositionMs(cur.positionMs) >= cur.durationMs - nearEndThreshold
                 val intervalMs = when {
-                    nearEnd -> 250L
-                    com.music.spotui.di.AppForeground.inForeground -> 5_000L
-                    else -> 12_000L
+                    nearEnd && repeatNow -> 1_000L
+                    else -> 30_000L
                 }
                 delay(intervalMs)
                 if (_state.value.playing || SoloistAudio.isOutputPlaying) {
@@ -1742,7 +1741,6 @@ object SoloistEngine {
                 scope.launch {
                     delay(200L)
                     requestQueueSync()
-                    requestStateSync()
                 }
                 return@withLock true
             }
@@ -2003,7 +2001,6 @@ object SoloistEngine {
         app?.let { armSkipFlag(it) }
         resetClockAnchor()
         val sent = sendCommand("skip_next")
-        if (sent) scope.launch { delay(90L); requestStateSync() }
         return sent
     }
     fun previous(forcePreviousTrack: Boolean = false, expectedTargetUri: String? = null): Boolean {
@@ -2760,7 +2757,6 @@ object SoloistEngine {
                     if (!isManual && !prevUri.isNullOrBlank() && !uri.isNullOrBlank() && prevUri != uri) {
                         com.music.spotui.di.SongPlayer.onSoloistTrackChanged(prevUri, uri)
                     }
-                    scope.launch { delay(220L); requestStateSync() }
                 }
             }
             "playback_changed" -> {
