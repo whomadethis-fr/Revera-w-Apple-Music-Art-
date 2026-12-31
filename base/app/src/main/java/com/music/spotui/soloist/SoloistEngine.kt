@@ -1764,8 +1764,8 @@ object SoloistEngine {
         lastManualPlayAtMs = now
         pendingSkipTargetUri = cleaned
         pendingSkipUntilMs = now + 2_200L
-        SoloistAudio.prepareForTrackStart()
-        app?.let { armSkipFlag(it) }
+        SoloistAudio.prepareForTrackStart(flushStaleBuffer = true)
+        app?.let { armSkipFlag(it, forceInstant = true) }
         resetClockAnchor()
         val soloistId = ensureConnectDeviceId(forceRefresh = false) ?: return false
         if (!MyspotiRuntime.isStarted) return false
@@ -2635,16 +2635,18 @@ object SoloistEngine {
                 val parsedNext = parsed.nextUris
                 val posMs = parsed.positionMs
                 val durMs = parsed.item.durationMs ?: clockModel.knownDuration(uri)
+                val nowWall = android.os.SystemClock.elapsedRealtime()
+                val recentPlayOrResume = (nowWall - lastManualPlayAtMs) < 1_200L ||
+                    (nowWall - lastResumeCommandAtMs) < 1_200L
                 if (bypassedForAlternateSource && rawStatus == "playing") {
                     pause()
                     SoloistAudio.stopAndSilence()
-                } else if (!bypassedForAlternateSource && rawStatus == "paused") {
+                } else if (!bypassedForAlternateSource && rawStatus == "paused" && !recentPlayOrResume) {
                     SoloistAudio.pauseFromEngine()
                 }
                 if (!_state.value.loggedIn) {
                     onSignedIn(ctx, signedInAccount(ctx) ?: "Spotify")
                 }
-                val nowWall = android.os.SystemClock.elapsedRealtime()
                 val expectedTarget = pendingSkipTargetUri
                 val staleTrackInState = uri != null &&
                     !SoloistEventParser.shouldAcceptTrackChanged(uri, expectedTarget, pendingSkipUntilMs, nowWall)
@@ -2666,7 +2668,7 @@ object SoloistEngine {
                     pendingSkipTargetUri = null
                     pendingSkipUntilMs = 0L
                 }
-                val prevTrackUri = _state.value.trackUri
+                val prevTrackUri = _state.value.confirmedTrackUri ?: _state.value.trackUri
                 val trackSwitched = uri != null && uri != prevTrackUri
                 if (!uri.isNullOrBlank() && durMs != null && durMs > 0L) {
                     clockModel.syncKnownDuration(uri, durMs)
@@ -2697,6 +2699,12 @@ object SoloistEngine {
                 }
                 if (posMs != null && !bypassedForAlternateSource) {
                     anchorFromDecoder(posMs, durationMs = durMs, trackUri = uri, forceSnap = trackSwitched)
+                }
+                if (!bypassedForAlternateSource && trackSwitched && !prevTrackUri.isNullOrBlank() && !uri.isNullOrBlank()) {
+                    val isManual = wasManuallyPlayedRecently(uri)
+                    if (!isManual) {
+                        com.music.spotui.di.SongPlayer.onSoloistTrackChanged(prevTrackUri, uri)
+                    }
                 }
                 if (active) com.music.spotui.di.NativeAudio.leaveForRemoteDevice(SoloistNames.connectName(ctx))
             }
@@ -2758,10 +2766,13 @@ object SoloistEngine {
                 val rawStatus = event.optString("status", _state.value.status)
                 val status = if (bypassedForAlternateSource) "paused" else rawStatus
                 val posMs = SoloistEventParser.parsePositionMs(event)
+                val nowWall = android.os.SystemClock.elapsedRealtime()
+                val recentPlayOrResume = (nowWall - lastManualPlayAtMs) < 1_200L ||
+                    (nowWall - lastResumeCommandAtMs) < 1_200L
                 if (bypassedForAlternateSource && rawStatus == "playing") {
                     pause()
                     SoloistAudio.stopAndSilence()
-                } else if (!bypassedForAlternateSource && (rawStatus == "paused" || rawStatus == "stopped")) {
+                } else if (!bypassedForAlternateSource && (rawStatus == "paused" || rawStatus == "stopped") && !recentPlayOrResume) {
                     SoloistAudio.pauseFromEngine()
                     maybeRunDeferredQualityRestart(ctx)
                 }
