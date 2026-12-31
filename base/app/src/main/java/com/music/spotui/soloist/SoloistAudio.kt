@@ -76,7 +76,51 @@ object SoloistAudio {
         preferredOutputDevice = device
         val t = track?.takeIf { runCatching { it.state == AudioTrack.STATE_INITIALIZED }.getOrDefault(false) }
             ?: return@synchronized false
-        runCatching { t.setPreferredDevice(device) }.getOrDefault(false)
+        val ok = runCatching { t.setPreferredDevice(device) }.getOrDefault(false)
+        if (ok) applyBitPerfectMixerIfUsb(device, configuredRate, configuredChannels, configuredEncoding)
+        ok
+    }
+
+    private fun applyBitPerfectMixerIfUsb(device: AudioDeviceInfo?, rate: Int, channels: Int, encoding: Int) {
+        if (android.os.Build.VERSION.SDK_INT < 34 || rate <= 0 || channels <= 0) return
+        val ctx = appContext ?: return
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        val isUsb = device != null && (
+            device.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                device.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                device.type == AudioDeviceInfo.TYPE_USB_ACCESSORY
+            )
+        if (!isUsb || device == null) {
+            runCatching { am.clearPreferredMixerAttributes(attrs, device ?: return) }
+            return
+        }
+        runCatching {
+            val channelMask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
+            val fmt = AudioFormat.Builder()
+                .setSampleRate(rate)
+                .setChannelMask(channelMask)
+                .setEncoding(encoding)
+                .build()
+            val supported = am.getSupportedMixerAttributes(device)
+            val best = supported.firstOrNull {
+                it.mixerBehavior == android.media.AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
+                    it.format.sampleRate == rate
+            } ?: supported.firstOrNull {
+                it.mixerBehavior == android.media.AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
+            }
+            if (best != null) {
+                am.setPreferredMixerAttributes(attrs, device, best)
+            } else {
+                val req = android.media.AudioMixerAttributes.Builder(fmt)
+                    .setMixerBehavior(android.media.AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT)
+                    .build()
+                am.setPreferredMixerAttributes(attrs, device, req)
+            }
+        }
     }
 
     fun currentRoutedDeviceId(): Int? = synchronized(gate) {
@@ -553,28 +597,32 @@ object SoloistAudio {
                     }
                 }
                 'F' -> {
-                    Log.d(TAG, "flush")
+                    val nowMs = SystemClock.elapsedRealtime()
+                    val alreadyFlushed = (nowMs - flushedAt) in 0L..150L && writtenFrames.get() == 0L
+                    Log.d(TAG, if (alreadyFlushed) "flush (dedup)" else "flush")
                     discardUntil = 0L
                     aheadMs = 0
-                    flushedAt = SystemClock.elapsedRealtime()
-                    cancelPrefillTimeout()
-                    synchronized(gate) {
-                        fadeGen++
-                        writtenFrames.set(0L)
-                        headWrapHigh.set(0L)
-                        lastRawHead.set(0L)
-                        track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }?.let { t ->
-                            runCatching {
-                                val wasPlaying = !stopped || t.playState == AudioTrack.PLAYSTATE_PLAYING
-                                if (t.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                                    t.setVolume(0f)
-                                    t.pause()
-                                }
-                                t.flush()
-                                if (wasPlaying && !stopped) {
-                                    armPrefillLocked(t, configuredRate)
-                                } else {
-                                    awaitingPrefill = false
+                    flushedAt = nowMs
+                    if (!alreadyFlushed) {
+                        cancelPrefillTimeout()
+                        synchronized(gate) {
+                            fadeGen++
+                            writtenFrames.set(0L)
+                            headWrapHigh.set(0L)
+                            lastRawHead.set(0L)
+                            track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }?.let { t ->
+                                runCatching {
+                                    val wasPlaying = !stopped || t.playState == AudioTrack.PLAYSTATE_PLAYING
+                                    if (t.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                                        t.setVolume(0f)
+                                        t.pause()
+                                    }
+                                    t.flush()
+                                    if (wasPlaying && !stopped) {
+                                        armPrefillLocked(t, configuredRate)
+                                    } else {
+                                        awaitingPrefill = false
+                                    }
                                 }
                             }
                         }

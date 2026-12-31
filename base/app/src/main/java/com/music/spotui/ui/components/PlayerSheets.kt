@@ -149,13 +149,7 @@ fun activeDeviceLabel(): String {
 fun activeDeviceIcon(): ImageVector {
     if (com.music.spotui.cast.CastPlayback.device.value != null) return Icons.Default.Cast
     SongPlayer.activeDevice.value?.let { return deviceIcon(it.type) }
-    return when (rememberAudioRoute().kind) {
-        AudioRoute.Kind.SPEAKER -> Icons.Default.Smartphone
-        AudioRoute.Kind.BLUETOOTH -> Icons.Default.Bluetooth
-        AudioRoute.Kind.WIRED -> Icons.Default.Headphones
-        AudioRoute.Kind.USB_DAC -> Icons.Default.Headphones
-        AudioRoute.Kind.CAR -> Icons.Default.DirectionsCar
-    }
+    return rememberAudioRoute().iconKind.toVector()
 }
 
 /**
@@ -364,6 +358,10 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                 )
 
+                // Connected local outputs (Speaker, Earbuds, Headphones, Car, USB DAC, Bluetooth Speakers)
+                val localOutputs = remember(route) { AudioRoute.availableOutputs(context) }
+                val primaryNonSpeaker = localOutputs.firstOrNull { it.kind != AudioRoute.Kind.SPEAKER }
+
                 // Phone speaker card (tappable + rename pencil)
                 val connectSelfHint = self?.name?.takeIf { it.isNotBlank() }?.let { "Spotify Connect · $it" }
                 BitChordOutputCard(
@@ -377,16 +375,16 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                         when {
                             casting != null -> com.music.spotui.cast.CastPlayback.stop(back = true)
                             remote != null -> self?.let { SongPlayer.transferTo(it) }
-                            headphones -> AudioRoute.pickOutput(context)
+                            headphones -> AudioRoute.selectSpeakerOutput(context)
                         }
                         if (!speakerActive) onDismiss()
                     },
                 )
 
-                // Connected headphones / Bluetooth / USB DAC card (tappable + rename pencil)
+                // Connected headphones / earbuds / Bluetooth / USB DAC / Car card (tappable + rename pencil)
                 if (route.kind != AudioRoute.Kind.SPEAKER) {
                     BitChordOutputCard(
-                        icon = Icons.Default.Headphones,
+                        icon = route.iconKind.toVector(),
                         title = hpName,
                         subtitle = if (headphones) stringResource(R.string.audio_output_playing_here)
                             else if (route.kind == AudioRoute.Kind.BLUETOOTH) stringResource(R.string.label_bluetooth) else null,
@@ -397,38 +395,32 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                             when {
                                 casting != null -> com.music.spotui.cast.CastPlayback.stop(back = true)
                                 remote != null -> self?.let { SongPlayer.transferTo(it) }
-                                else -> AudioRoute.pickOutput(context)
+                                else -> primaryNonSpeaker?.let { AudioRoute.selectLocalOutput(context, it.id) }
                             }
                             if (!headphones) onDismiss()
                         },
                     )
                 }
 
-                // Connected local outputs (Speaker, Bluetooth, Wired, USB DAC) for direct AudioTrack switching
-                val localOutputs = remember(route) { AudioRoute.availableOutputs(context) }
+                // Any additional connected outputs (e.g. second Bluetooth device, USB DAC, wired) for direct in-app switching
                 if (localOutputs.size > 1) {
-                    localOutputs.filter { it.kind != AudioRoute.Kind.SPEAKER && it.kind != route.kind }.forEach { out ->
-                        BitChordOutputCard(
-                            icon = when (out.kind) {
-                                AudioRoute.Kind.BLUETOOTH -> Icons.Default.Bluetooth
-                                AudioRoute.Kind.CAR -> Icons.Default.DirectionsCar
-                                AudioRoute.Kind.USB_DAC -> Icons.Default.Headphones
-                                else -> Icons.Default.Headphones
-                            },
-                            title = out.name,
-                            subtitle = if (out.isActive && remote == null && casting == null) stringResource(R.string.audio_output_playing_here) else null,
-                            active = out.isActive && remote == null && casting == null,
-                            ink = ink,
-                            onClick = {
-                                if (casting != null) com.music.spotui.cast.CastPlayback.stop(back = true)
-                                if (remote != null) self?.let { SongPlayer.transferTo(it) }
-                                if (!AudioRoute.selectLocalOutput(context, out.id)) {
-                                    AudioRoute.pickOutput(context)
-                                }
-                                onDismiss()
-                            },
-                        )
-                    }
+                    localOutputs
+                        .filter { it.kind != AudioRoute.Kind.SPEAKER && it.id != primaryNonSpeaker?.id }
+                        .forEach { out ->
+                            BitChordOutputCard(
+                                icon = out.iconKind.toVector(),
+                                title = out.name,
+                                subtitle = if (out.isActive && remote == null && casting == null) stringResource(R.string.audio_output_playing_here) else null,
+                                active = out.isActive && remote == null && casting == null,
+                                ink = ink,
+                                onClick = {
+                                    if (casting != null) com.music.spotui.cast.CastPlayback.stop(back = true)
+                                    if (remote != null) self?.let { SongPlayer.transferTo(it) }
+                                    AudioRoute.selectLocalOutput(context, out.id)
+                                    onDismiss()
+                                },
+                            )
+                        }
                 }
 
                 // Spotify Connect devices
@@ -540,17 +532,19 @@ fun DevicesSheet(onDismiss: () -> Unit) {
             Spacer(Modifier.height(4.dp))
             val list = devices
             val self = list.firstOrNull { it.isSelf }
+            val localOutputs = remember(route) { AudioRoute.availableOutputs(context) }
+            val primaryNonSpeaker = localOutputs.firstOrNull { it.kind != AudioRoute.Kind.SPEAKER }
             if (remote != null || headphones) DeviceRow(Icons.Default.Smartphone, speakerName, self?.name?.takeIf { it.isNotBlank() }?.let { "Spotify Connect · $it" }) {
-                if (remote != null) self?.let { SongPlayer.transferTo(it) } else AudioRoute.pickOutput(context)
+                if (remote != null) self?.let { SongPlayer.transferTo(it) } else AudioRoute.selectSpeakerOutput(context)
                 onDismiss()
             }
             if (remote != null && route.kind != AudioRoute.Kind.SPEAKER || headphones) DeviceRow(
-                Icons.Default.Headphones,
+                route.iconKind.toVector(),
                 hpName,
                 if (route.kind == AudioRoute.Kind.BLUETOOTH) stringResource(R.string.label_bluetooth) else null,
                 current = headphones,
             ) {
-                if (remote != null) self?.let { SongPlayer.transferTo(it) } else AudioRoute.pickOutput(context)
+                if (remote != null) self?.let { SongPlayer.transferTo(it) } else primaryNonSpeaker?.let { AudioRoute.selectLocalOutput(context, it.id) }
                 onDismiss()
             }
             list.filter { !it.isSelf && !it.isActive }.forEach { d ->

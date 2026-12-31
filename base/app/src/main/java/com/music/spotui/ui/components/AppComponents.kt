@@ -341,11 +341,7 @@ fun MiniPlayer() {
                                 }
                                 if (routeLabel != null) {
                                     Icon(
-                                        imageVector = when (route.kind) {
-                                            AudioRoute.Kind.CAR -> Icons.Filled.DirectionsCar
-                                            AudioRoute.Kind.BLUETOOTH -> Icons.Filled.BluetoothAudio
-                                            else -> Icons.Filled.Headphones
-                                        },
+                                        imageVector = route.iconKind.toVector(),
                                         contentDescription = stringResource(R.string.playing_on),
                                         tint = Color.White.copy(alpha = 0.55f),
                                         modifier = Modifier.padding(start = 6.dp).size(12.dp),
