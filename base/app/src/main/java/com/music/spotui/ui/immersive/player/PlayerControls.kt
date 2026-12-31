@@ -697,53 +697,7 @@ private fun ScrubTimesWithQuality(
                 .padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                PlaybackQualityBadge(state = state)
-                if (singleSongRepeat) {
-                    val isOnce = state.repeatMode == ImmersiveRepeat.ONCE
-                    val repeatTint = LocalPlayerTint.current.copy(alpha = 0.92f)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(LocalPlayerTint.current.copy(alpha = 0.16f))
-                            .then(
-                                if (onCycleRepeat != null) {
-                                    Modifier.clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                    ) {
-                                        Haptics.toggle(true)
-                                        onCycleRepeat()
-                                    }
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isOnce) RepeatIcons.once else Icons.Rounded.RepeatOne,
-                            contentDescription = stringResource(
-                                if (isOnce) R.string.immersive_player_repeat_once else R.string.immersive_player_repeat_one,
-                            ),
-                            tint = repeatTint,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = stringResource(if (isOnce) R.string.repeat_once else R.string.repeat_one),
-                            color = repeatTint,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
+            PlaybackQualityBadge(state = state)
         }
         Text(
             text = "-" + formatTime(remainingMs),

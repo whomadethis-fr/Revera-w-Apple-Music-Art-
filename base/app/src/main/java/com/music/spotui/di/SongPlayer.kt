@@ -2004,6 +2004,7 @@ object SongPlayer {
                 if (soloistReadyNow) {
                     val soloistIdx = if (sent != null) 0 else idx
                     val wasActiveBeforePlay = com.music.spotui.soloist.SoloistEngine.state.value.active
+                    val isAutoRedirect = (SystemClock.elapsedRealtime() - lastAutoRedirectAtMs) < 500L
                     val playedOk = com.music.spotui.soloist.SoloistEngine.play(
                         contextUri = ctx,
                         trackUri = itemUri,
@@ -2011,6 +2012,7 @@ object SongPlayer {
                         positionMs = positionMs,
                         order = sent,
                         shuffle = effectiveShuffle,
+                        isAutomaticTransition = isAutoRedirect,
                     )
                     if (playedOk) {
                         if (sent == null && !AppShuffle.isActiveFor(ctx) && !ctx.isNullOrBlank() &&

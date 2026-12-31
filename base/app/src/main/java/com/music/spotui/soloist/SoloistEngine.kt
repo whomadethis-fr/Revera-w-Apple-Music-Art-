@@ -1249,6 +1249,7 @@ object SoloistEngine {
         positionMs: Long? = null,
         order: List<String>? = null,
         shuffle: Boolean? = null,
+        isAutomaticTransition: Boolean = false,
     ): Boolean {
         val playStartWallMs = android.os.SystemClock.elapsedRealtime()
         val ctx = app ?: return false
@@ -1260,11 +1261,17 @@ object SoloistEngine {
         pausedAtMs = -1L
         pausedTrack = null
         lastSetQueueSignature = ""
-        SoloistAudio.prepareForTrackStart(flushStaleBuffer = true)
+        val targetAlbumInOrder = contextUri?.startsWith("spotify:album:") == true &&
+            shuffle != true &&
+            !com.music.spotui.di.SongPlayer.isShuffleOn()
+        val keepCrossfade = isAutomaticTransition &&
+            !targetAlbumInOrder &&
+            com.music.spotui.di.SongPlayer.effectiveCrossfadeSeconds() > 0
+        SoloistAudio.prepareForTrackStart(flushStaleBuffer = !keepCrossfade)
         val seekMs = (positionMs ?: 0L).coerceAtLeast(0L)
         val cleanedTrack = trackUri?.substringBefore('|')?.trim()?.takeIf { it.isNotEmpty() }
 
-        diag("play_req ctx=$contextUri track=$cleanedTrack idx=$index posMs=$seekMs orderSize=${order?.size ?: 0} shuffle=$shuffle active=${_state.value.active} ws=${socket != null}")
+        diag("play_req ctx=$contextUri track=$cleanedTrack idx=$index posMs=$seekMs orderSize=${order?.size ?: 0} shuffle=$shuffle auto=$isAutomaticTransition active=${_state.value.active} ws=${socket != null}")
 
         if (cleanedTrack != null) {
             lastManualPlayUri = cleanedTrack
@@ -1272,15 +1279,12 @@ object SoloistEngine {
             pendingSkipTargetUri = cleanedTrack
             pendingSkipUntilMs = lastManualPlayAtMs + 2_200L
         }
-        val targetAlbumInOrder = contextUri?.startsWith("spotify:album:") == true &&
-            shuffle != true &&
-            !com.music.spotui.di.SongPlayer.isShuffleOn()
         syncCrossfadeConfig(
             seconds = if (targetAlbumInOrder) 0 else com.music.spotui.data.preferences.CrossfadePref.seconds,
             autoMixOn = com.music.spotui.automix.AutoMix.on && !targetAlbumInOrder,
             context = ctx,
         )
-        armSkipFlag(ctx, forceInstant = true)
+        armSkipFlag(ctx, forceInstant = !keepCrossfade)
         resetClockAnchor()
         lastPlayUsedSingleTrackFallback = false
 
