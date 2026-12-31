@@ -25,14 +25,26 @@ private fun sans(weight: Int) = Font(
     ),
 )
 
-private val ownSans = FontFamily(sans(400), sans(500), sans(600), sans(700), sans(800), sans(900))
+private val ownSans = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold),
+)
+private val ownDisplay = FontFamily(
+    Font(R.font.inter_display_semibold, FontWeight.Normal),
+    Font(R.font.inter_display_semibold, FontWeight.Medium),
+    Font(R.font.inter_display_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_display_bold, FontWeight.Bold),
+    Font(R.font.inter_display_bold, FontWeight.ExtraBold),
+)
 private val classicAppleSerif = FontFamily(
     Font(R.font.instrument_serif, FontWeight.Normal),
     Font(R.font.instrument_serif, FontWeight.Bold),
 )
 
-private fun resolveClassicFont(choice: com.music.spotui.data.preferences.ReveraFont): FontFamily = when (choice) {
-    com.music.spotui.data.preferences.ReveraFont.DEFAULT -> ownSans
+private fun resolveClassicFont(choice: com.music.spotui.data.preferences.ReveraFont, defaultFamily: FontFamily): FontFamily = when (choice) {
+    com.music.spotui.data.preferences.ReveraFont.DEFAULT -> defaultFamily
     com.music.spotui.data.preferences.ReveraFont.SYSTEM -> FontFamily.Default
     com.music.spotui.data.preferences.ReveraFont.APPLE_SERIF -> classicAppleSerif
     com.music.spotui.data.preferences.ReveraFont.CLEAN_SANS -> FontFamily.SansSerif
@@ -41,25 +53,33 @@ private fun resolveClassicFont(choice: com.music.spotui.data.preferences.ReveraF
 }
 
 /** The app's body font, read live from TypographyPref. */
-val AppSans: FontFamily get() = resolveClassicFont(com.music.spotui.data.preferences.TypographyPref.bodyFont)
+val AppSans: FontFamily get() = resolveClassicFont(com.music.spotui.data.preferences.TypographyPref.bodyFont, ownSans)
 /** The app's header font, read live from TypographyPref. */
-val AppHeaderFont: FontFamily get() = resolveClassicFont(com.music.spotui.data.preferences.TypographyPref.headerFont)
+val AppHeaderFont: FontFamily get() = resolveClassicFont(com.music.spotui.data.preferences.TypographyPref.headerFont, ownDisplay)
 
 // Kept as an alias so existing references (Theme.kt etc.) don't break.
 val Montserrat: FontFamily get() = AppSans
 
 private fun typography(header: FontFamily, body: FontFamily): Typography {
-    val base = TextStyle(fontFamily = body)
+    val base = TextStyle(fontFamily = body, fontSize = 16.sp, lineHeight = 21.sp)
+    val caption = TextStyle(fontFamily = body, fontSize = 13.sp, lineHeight = 17.sp)
     val title = TextStyle(fontFamily = header, fontWeight = FontWeight.Bold)
     return Typography(
-        displayLarge = title, displayMedium = title, displaySmall = title,
-        headlineLarge = title, headlineMedium = title, headlineSmall = title,
-        titleLarge = title,
-        titleMedium = base.copy(fontWeight = FontWeight.Bold),
-        titleSmall = base.copy(fontWeight = FontWeight.Bold),
-        bodyLarge = base.copy(fontSize = 16.sp, lineHeight = 24.sp),
-        bodyMedium = base, bodySmall = base,
-        labelLarge = base, labelMedium = base, labelSmall = base,
+        displayLarge = title.copy(fontSize = 34.sp, lineHeight = 40.sp),
+        displayMedium = title.copy(fontSize = 28.sp, lineHeight = 34.sp),
+        displaySmall = title.copy(fontSize = 24.sp, lineHeight = 30.sp),
+        headlineLarge = title.copy(fontSize = 34.sp, lineHeight = 40.sp),
+        headlineMedium = title.copy(fontSize = 22.sp, lineHeight = 28.sp),
+        headlineSmall = title.copy(fontSize = 20.sp, lineHeight = 25.sp),
+        titleLarge = title.copy(fontSize = 22.sp, lineHeight = 28.sp),
+        titleMedium = base.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+        titleSmall = caption.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+        bodyLarge = base,
+        bodyMedium = base.copy(fontSize = 15.sp, lineHeight = 20.sp),
+        bodySmall = caption,
+        labelLarge = base.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+        labelMedium = caption.copy(fontWeight = FontWeight.Medium),
+        labelSmall = caption.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium),
     )
 }
 

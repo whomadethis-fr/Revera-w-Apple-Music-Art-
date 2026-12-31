@@ -101,13 +101,13 @@ object Immersive {
     ) {
         private val base = TextStyle(fontFamily = sans, color = ink)
         private val shown = TextStyle(fontFamily = display, color = ink)
-        val largeTitle = shown.copy(fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold)
+        val largeTitle = shown.copy(fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold)
         val title = shown.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
         val headline = shown.copy(fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
         val body = base.copy(fontSize = 16.sp, lineHeight = 21.sp)
         val bodyStrong = body.copy(fontWeight = FontWeight.SemiBold)
         val subhead = base.copy(fontSize = 14.sp, lineHeight = 19.sp, color = muted)
-        val caption = base.copy(fontSize = 12.sp, lineHeight = 16.sp, color = muted)
+        val caption = base.copy(fontSize = 13.sp, lineHeight = 17.sp, color = muted)
         val lyric = shown.copy(fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold)
     }
     @Volatile private var type: Type? = null

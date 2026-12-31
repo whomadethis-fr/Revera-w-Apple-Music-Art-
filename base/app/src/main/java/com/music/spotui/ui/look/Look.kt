@@ -38,10 +38,19 @@ private fun inter(weight: Int, opticalSize: Float) = Font(
     ),
 )
 
-private val weights = listOf(400, 500, 600, 700, 800)
-
-private val interText = FontFamily(weights.map { inter(it, 14f) })
-private val interDisplay = FontFamily(weights.map { inter(it, 32f) })
+private val interText = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold),
+)
+private val interDisplay = FontFamily(
+    Font(R.font.inter_display_semibold, FontWeight.Normal),
+    Font(R.font.inter_display_semibold, FontWeight.Medium),
+    Font(R.font.inter_display_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_display_bold, FontWeight.Bold),
+    Font(R.font.inter_display_bold, FontWeight.ExtraBold),
+)
 private val appleSerifFamily = FontFamily(
     Font(R.font.instrument_serif, FontWeight.Normal),
     Font(R.font.instrument_serif, FontWeight.Medium),
