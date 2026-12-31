@@ -123,7 +123,7 @@ fun ImmersiveHomeScreen(navController: NavController) {
     }
 
     val homeTitle = stringResource(R.string.navigationbar_musicappitems_home_title)
-    val title = feed?.greeting?.takeIf { it.isNotBlank() } ?: homeTitle
+    val title = homeTitle
     var showProfile by remember { mutableStateOf(false) }
     if (showProfile) {
         ImmersiveProfileSheet(
@@ -152,18 +152,54 @@ fun ImmersiveHomeScreen(navController: NavController) {
         val all = feed?.sections.orEmpty().withoutPodcastShows().withoutNewReleases(newReleasesHeading)
         if (hideDj && feed?.provider == "spotify") all.withoutDj() else all
     }
-    // Only the untitled section the web home starts with is a shortcut grid; a titled lead
-    // section is a carousel like any other.
     val speedDial = sections.firstOrNull { it.speedDial }
     val gridSection = sections.firstOrNull()?.takeIf { it.title.isBlank() && !it.speedDial }
-    val carousels = sections.filter { it !== gridSection && it !== speedDial }
+    val rawCarousels = sections.filter { it !== gridSection && it !== speedDial }
     fun seeAll(section: HomeSection): (() -> Unit)? = section.browseId?.let { id ->
         { navController.navigate(com.music.spotui.ui.navigation.ytmBrowseRoute(id, section.browseParams, section.title)) }
     }
-    // Liked Songs leads the shortcuts when Spotify's grid does not carry it.
+
+    // Identify Top Picks for You (from user's Made For / Top Picks / lead carousel) and deduplicate
+    // its items from all subsequent rows.
+    val topPicksSection = remember(rawCarousels) {
+        rawCarousels.firstOrNull {
+            it.title.contains("top picks", ignoreCase = true) ||
+                it.title.contains("made for", ignoreCase = true) ||
+                it.title.contains("picked for", ignoreCase = true)
+        } ?: rawCarousels.firstOrNull { it.items.none { item -> item is HomeItem.Artist } }
+            ?: rawCarousels.firstOrNull()
+    }
+    val topPickKeys = remember(topPicksSection) {
+        topPicksSection?.items.orEmpty().mapTo(HashSet()) {
+            it.contextUri().ifEmpty { "${it::class.simpleName}:${it.name}" }
+        }
+    }
+    fun HomeSection.dedupedAgainstTopPicks(): HomeSection = copy(
+        items = items.filter { item ->
+            val k = item.contextUri().ifEmpty { "${item::class.simpleName}:${item.name}" }
+            k !in topPickKeys
+        },
+    )
+
+    val recentlyPlayedSection = remember(rawCarousels, topPickKeys) {
+        rawCarousels.firstOrNull { s ->
+            s !== topPicksSection && (
+                s.title.contains("recently played", ignoreCase = true) ||
+                    s.title.contains("jump back in", ignoreCase = true)
+                )
+        }?.dedupedAgainstTopPicks()?.takeIf { it.items.isNotEmpty() }
+    }
+    val remainingCarousels = remember(rawCarousels, topPicksSection, recentlyPlayedSection, topPickKeys) {
+        rawCarousels
+            .filter { it !== topPicksSection && it !== recentlyPlayedSection }
+            .map { it.dedupedAgainstTopPicks() }
+            .filter { it.items.isNotEmpty() }
+    }
+
     val likedName = stringResource(R.string.collection_liked_songs_title)
-    val shortcuts = remember(gridSection, sections, facet, likedName, feed?.provider) { homeShortcuts(gridSection?.items, sections.isEmpty(), facet, likedName, includeLiked = feed?.provider == "spotify") }
-    // The shortcuts at the top load in the background, ready before a tap.
+    val shortcuts = remember(gridSection, sections, facet, likedName, feed?.provider) {
+        homeShortcuts(gridSection?.items, sections.isEmpty(), facet, likedName, includeLiked = feed?.provider == "spotify")
+    }
     LaunchedEffect(shortcuts) { prefetchHomeShortcuts(shortcuts) }
 
     LaunchedEffect(listState, feed?.continuation, loadingMore, moreError, refreshing) {
@@ -171,13 +207,16 @@ fun ImmersiveHomeScreen(navController: NavController) {
         androidx.compose.runtime.snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index to listState.layoutInfo.totalItemsCount }
             .collect { (last, count) -> if (last != null && count > 0 && last >= count - 3) homeViewModel.loadMore() }
     }
-    Box(Modifier.fillMaxSize().background(Immersive.PageFill)) {
+    val homeBg = if (!Immersive.isLight && !com.music.spotui.data.preferences.WallpaperPref.active) {
+        androidx.compose.ui.graphics.Color.Black
+    } else {
+        Immersive.PageFill
+    }
+    Box(Modifier.fillMaxSize().background(homeBg)) {
         com.music.spotui.ui.immersive.components.HoldPullToRefreshBox(isRefreshing = refreshing, onRefresh = homeViewModel::refresh) {
         LazyColumn(
             state = listState,
             flingBehavior = com.music.spotui.ui.immersive.motion.rememberKineticFlingBehavior(),
-            // The greeting is the floating header's own title, so the feed starts right under it
-            // (it used to be a large title under an empty bar row: the gap at the top of Home).
             contentPadding = PaddingValues(top = immersiveHeaderContentPadding(), bottom = Immersive.BottomChrome),
             modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),
         ) {
@@ -203,23 +242,29 @@ fun ImmersiveHomeScreen(navController: NavController) {
                             Box(arrivingRow()) { ImmersiveYtmShortcuts(navController, section, playingContext, onMenu, seeAll(section)) }
                         }
                     }
-                    shortcuts?.let { tiles ->
-                        item(key = "home:shortcuts", contentType = "shortcuts") {
-                            // The feed fades in over its placeholder (see immersiveFeedSkeleton).
-                            Box(arrivingRow()) {
-                                ShortcutGrid(navController, tiles, playingContext, onMenu = onMenu)
+                    topPicksSection?.let { section ->
+                        if (section.items.isNotEmpty()) {
+                            item(key = "home:top-picks", contentType = "top_picks") {
+                                Box(arrivingRow()) {
+                                    TopPicksSection(navController, section, playingContext, onMenu, seeAll(section))
+                                }
                             }
                         }
                     }
-                    carousels.forEachIndexed { index, section ->
-                        val hero = index == 0 && section.items.none { it is HomeItem.Artist }
+                    recentlyPlayedSection?.let { section ->
+                        item(key = "home:recently-played", contentType = "recently_played") {
+                            Box(arrivingRow()) {
+                                RecentlyPlayedSection(navController, section, playingContext, onMenu, seeAll(section))
+                            }
+                        }
+                    }
+                    remainingCarousels.forEachIndexed { index, section ->
                         item(
                             key = "home:section:$index:${section.title}",
-                            contentType = if (feed.provider == "ytmusic") "ytm_list" else if (hero) "hero" else "shelf",
+                            contentType = if (feed.provider == "ytmusic") "ytm_list" else "shelf",
                         ) {
                             Box(arrivingRow()) {
                                 if (feed.provider == "ytmusic") ImmersiveYtmListSection(navController, section, playingContext, onMenu, seeAll(section))
-                                else if (hero) HeroSection(navController, section, playingContext, onMenu, seeAll(section))
                                 else ShelfSection(navController, section, playingContext, onMenu, seeAll(section))
                             }
                         }
@@ -336,6 +381,148 @@ internal fun HomeItem.cardSubtitle(): String = when (this) {
     is HomeItem.Playlist -> subtitle
     is HomeItem.Artist -> stringResource(R.string.artist_subtitle)
     is HomeItem.Show -> subtitle
+}
+
+/** "Top Picks for You": 268x340 tall cards, full-size art on top, centered reason (when known), title & subtitle below. */
+@Composable
+private fun TopPicksSection(
+    navController: NavController,
+    section: HomeSection,
+    playingContext: State<String>,
+    onMenu: (HomeItem) -> Unit,
+    onSeeAll: (() -> Unit)?,
+) {
+    Column(Modifier.padding(bottom = 26.dp)) {
+        SectionHeader(
+            title = section.title.ifBlank { "Top Picks for You" },
+            onSeeAll = onSeeAll ?: {},
+            subtitle = null,
+        )
+        val keys = remember(section.items) { homeItemKeys(section.items) }
+        val reasonLine = section.subtitle.trim()
+        ImmersiveShelfRow {
+            items(section.items.size, key = { keys[it] }, contentType = { "top_pick_card" }) { i ->
+                val item = section.items[i]
+                val hint = remember(item) { { prefetchHomeItem(item) } }
+                val ctx = LocalContext.current
+                val bottomTint = remember(item.imageUrl) {
+                    val pal = com.music.spotui.di.Palette.cachedSecond(item.imageUrl)
+                    if (pal != null) {
+                        androidx.compose.ui.graphics.lerp(pal, androidx.compose.ui.graphics.Color(0xFF141418), 0.58f)
+                    } else {
+                        androidx.compose.ui.graphics.Color(0xFF1C1C22)
+                    }
+                }
+                val playing = item.isPlayingIn(playingContext.value)
+                Column(
+                    modifier = Modifier
+                        .width(268.dp)
+                        .height(340.dp)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                        .background(bottomTint)
+                        .pressHint(hint)
+                        .immersiveClickable(
+                            onClick = { onHomeItemClick(navController, item) },
+                            onLongClick = { onMenu(item) },
+                        ),
+                ) {
+                    ImmersiveCover(
+                        url = item.imageUrl,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        shape = androidx.compose.ui.graphics.RectangleShape,
+                        border = false,
+                        decodeSize = 268.dp,
+                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        if (reasonLine.isNotEmpty()) {
+                            Text(
+                                text = reasonLine,
+                                style = Immersive.Caption.copy(color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.76f)),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                        }
+                        Text(
+                            text = item.name,
+                            style = Immersive.BodyStrong.copy(
+                                color = if (playing) Immersive.Accent else androidx.compose.ui.graphics.Color.White,
+                            ),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val sub = item.cardSubtitle().trim()
+                        if (sub.isNotEmpty()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = sub,
+                                style = Immersive.Caption.copy(color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.74f)),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** "Recently Played": 140dp square tiles with names. */
+@Composable
+private fun RecentlyPlayedSection(
+    navController: NavController,
+    section: HomeSection,
+    playingContext: State<String>,
+    onMenu: (HomeItem) -> Unit,
+    onSeeAll: (() -> Unit)?,
+) {
+    val keys = remember(section.items) { homeItemKeys(section.items) }
+    ImmersiveShelf(title = section.title, onSeeAll = onSeeAll ?: {}, subtitle = null) {
+        items(section.items.size, key = { keys[it] }, contentType = { "recent_tile" }) { i ->
+            val item = section.items[i]
+            val hint = remember(item) { { prefetchHomeItem(item) } }
+            val playing = item.isPlayingIn(playingContext.value)
+            Column(
+                modifier = Modifier
+                    .width(140.dp)
+                    .pressHint(hint)
+                    .immersiveClickable(
+                        onClick = { onHomeItemClick(navController, item) },
+                        onLongClick = { onMenu(item) },
+                    ),
+            ) {
+                ImmersiveCover(
+                    url = item.imageUrl,
+                    modifier = Modifier.size(140.dp),
+                    shape = if (item is HomeItem.Artist) CircleShape else Immersive.CoverMedium,
+                    border = false,
+                    decodeSize = 140.dp,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = item.name,
+                    style = Immersive.Subhead.copy(
+                        color = if (playing) Immersive.Accent else Immersive.Text,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }
 
 /** The lead carousel: big artwork cards with the caption over a scrim, the next one peeking in. */
