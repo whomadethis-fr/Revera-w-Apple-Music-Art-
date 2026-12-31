@@ -184,12 +184,15 @@ fun ImmersiveTopBar(
                 {
                     if (onBack != null) {
                         val backSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                        val contrastBacking = if (Immersive.isLight) Color.White.copy(alpha = 0.35f) else Color.Black.copy(alpha = 0.28f)
                         Box(
                             modifier = Modifier
                                 .padding(start = Immersive.Gutter)
                                 // Taps around the disc count too, out to the screen edge and the bar's height.
                                 .wideClickable(horizontal = Immersive.Gutter, vertical = 12.dp, interactionSource = backSource, onClick = onBack)
                                 .size(controlSize)
+                                .clip(CircleShape)
+                                .background(contrastBacking)
                                 .immersiveGlassSurface(CircleShape, hazeState, interactionSource = backSource),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -204,9 +207,12 @@ fun ImmersiveTopBar(
                 },
                 {
                     if (actions != null) {
+                        val contrastBacking = if (Immersive.isLight) Color.White.copy(alpha = 0.35f) else Color.Black.copy(alpha = 0.28f)
                         Row(
                             modifier = Modifier
                                 .padding(end = Immersive.Gutter)
+                                .clip(CircleShape)
+                                .background(contrastBacking)
                                 .immersiveGlassSurface(CircleShape, hazeState)
                                 // Keep the right edge fixed while a new action opens room to its left.
                                 .animateContentSize(

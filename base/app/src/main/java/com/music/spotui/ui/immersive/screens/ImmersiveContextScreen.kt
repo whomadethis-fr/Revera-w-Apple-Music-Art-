@@ -521,6 +521,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                 onAskRemoveDownloads = { askRemoveDownloads = true },
                 onToggleSmart = ::toggleSmart,
                 onToggleMoving = { moving = !moving },
+                onOpenSort = if (findable && all.isNotEmpty()) ({ sortMenu = true }) else null,
             )
         },
     ) { albumMenu = false }
@@ -547,6 +548,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                 onAskRemoveDownloads = { askRemoveDownloads = true },
                 onToggleSmart = ::toggleSmart,
                 onToggleMoving = { moving = !moving },
+                onOpenSort = if (findable && all.isNotEmpty()) ({ sortMenu = true }) else null,
             )
         },
     )
@@ -671,9 +673,10 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
             }
             if (!about.isNullOrBlank()) item(key = "about", contentType = "about") {
                 AboutSection(
-                    title = stringResource(if (p.type == "album") R.string.about_album else R.string.about_playlist),
+                    title = if (p.type == "album") "" else stringResource(R.string.about_playlist),
                     text = about,
                     pal = pal,
+                    fadeBg = pageColor,
                 )
             }
             // Someone else's collaborative playlist this account was never invited to.
@@ -712,6 +715,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                             song = song,
                             playing = song.id == currentSongId && playing,
                             current = isHighlighted,
+                            modifier = if (numbered) Modifier.heightIn(min = 52.dp) else Modifier,
                             onClick = {
                                 dismissKeyboard()
                                 tapper.tap(song) { if (SmartShuffle.on.value == p.uri) vm.playSmart(p, song) else vm.play(p, song, sort) }
@@ -811,14 +815,13 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
         }
         FastScrollbar(listState, Modifier.align(Alignment.CenterEnd))
 
-        // Search, sort and the page's menu live in the bar, as the header is the sleeve's.
+        // Search and the page's menu live in the bar; Sort lives inside the More menu.
         val hasMenu = p.type == "playlist" || p.type == "album" || (onSpotify && isLiked)
         ImmersiveTopBar(
-            // On a tinted page the large title is enough: the bar is only its floating controls.
-            title = if (tinted) "" else p.name,
-            listState = listState,
+            title = p.name,
+            collapse = com.music.spotui.ui.immersive.shell.rememberTopBarCollapse(listState, 220.dp),
             onBack = { navController.navigateUp() },
-            scrim = if (tinted) pal.background else null,
+            scrim = null,
             actions = if (findable || hasMenu) {
                 {
                     if (reordering) ImmersiveBarAction(
@@ -832,12 +835,6 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                         contentDescription = stringResource(R.string.immersive_detail_find),
                         onClick = { finding = !finding },
                         tint = if (finding) pal.accent else Immersive.Text,
-                    )
-                    if (findable && all.isNotEmpty()) ImmersiveBarAction(
-                        icon = Icons.AutoMirrored.Rounded.Sort,
-                        contentDescription = stringResource(R.string.filter_and_sort_sort_section_title),
-                        onClick = { sortMenu = true },
-                        tint = if (sort.isCustom) Immersive.Text else pal.accent,
                     )
                     if (hasMenu) ImmersiveBarAction(
                         icon = Icons.Rounded.MoreHoriz,
@@ -878,6 +875,7 @@ private fun ContextExtraMenuEntries(
     onAskRemoveDownloads: () -> Unit,
     onToggleSmart: () -> Unit,
     onToggleMoving: () -> Unit,
+    onOpenSort: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     if (canDownload) {
@@ -911,6 +909,12 @@ private fun ContextExtraMenuEntries(
             com.music.spotui.ui.components.SpotifyCode.show(
                 com.music.spotui.ui.components.ShareTarget(p.uri, p.name, p.ownerName, p.coverUri),
             )
+        }
+    }
+    if (onOpenSort != null) {
+        OptionRow(Icons.AutoMirrored.Rounded.Sort, stringResource(R.string.filter_and_sort_sort_section_title)) {
+            onClose()
+            onOpenSort()
         }
     }
 }
@@ -968,7 +972,8 @@ private fun ContextHeader(
     scrollOffset: () -> Float = { 0f },
 ) {
     val isAlbum = p.type == "album"
-    val coverShape = RoundedCornerShape(22.dp)
+    val effectiveSleeve = if (isAlbum) 240.dp else sleeve
+    val coverShape = RoundedCornerShape(14.dp)
     // An album with Apple's tall moving cover opens full screen when Full-screen motion covers is on;
     // when off, Apple's square 1:1 motion cover plays inside the rounded square sleeve.
     val window = com.music.spotui.ui.components.windowSize()
@@ -981,7 +986,7 @@ private fun ContextHeader(
             allowWhenFullscreen = window.large || window.shortAndWide,
         ) else null
     val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
-    val parallaxRefPx = with(LocalDensity.current) { sleeve.toPx().coerceAtLeast(1f) }
+    val parallaxRefPx = with(LocalDensity.current) { effectiveSleeve.toPx().coerceAtLeast(1f) }
     // Coordinated artwork-into-album-page expansion so opening an album feels visually connected.
     val artExpand = remember(p.uri) { androidx.compose.animation.core.Animatable(if (reduceMotion) 1f else 0.91f) }
     LaunchedEffect(p.uri, reduceMotion) {
@@ -1025,7 +1030,7 @@ private fun ContextHeader(
             ) {
                 Box(
                     Modifier
-                        .size(sleeve)
+                        .size(effectiveSleeve)
                         .graphicsLayer {
                             val scrollPx = scrollOffset().coerceAtLeast(0f)
                             val progress = (scrollPx / parallaxRefPx).coerceIn(0f, 1f)
@@ -1075,14 +1080,40 @@ private fun ContextHeader(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
         Spacer(Modifier.height(if (motion != null) 4.dp else 20.dp))
-        Text(
-            text = p.name,
-            style = Immersive.LargeTitle.copy(fontSize = 28.sp, lineHeight = 34.sp),
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
+        val isExplicit = p.explicit || (isAlbum && p.tracks.any { it.explicit })
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
             modifier = Modifier.padding(horizontal = HeaderGutter),
-        )
+        ) {
+            Text(
+                text = p.name,
+                style = Immersive.LargeTitle.copy(fontSize = 23.sp, lineHeight = 28.sp),
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (isExplicit) {
+                Spacer(Modifier.width(7.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (Immersive.isLight) Color.Black.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.22f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "E",
+                        style = Immersive.Caption.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Immersive.Text,
+                        ),
+                    )
+                }
+            }
+        }
         if (members.size > 1) {
             Spacer(Modifier.height(8.dp))
             Row(
@@ -1244,16 +1275,15 @@ private fun DetailActionRow(
     onToggleSaved: () -> Unit,
 ) {
     val isLight = Immersive.isLight
-    val disc = Modifier.size(54.dp).clip(CircleShape)
-        .background(if (isLight) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.08f))
-        .border(1.dp, if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.12f), CircleShape)
+    val disc = Modifier.size(46.dp).clip(CircleShape)
+        .background(if (isLight) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.10f))
+        .border(1.dp, if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.14f), CircleShape)
     val discIdleTint = if (isLight) Color(0xFF111114) else Color.White
     val playPillBg = if (isLight) Color(0xFF111114) else Color.White
     val playPillFg = if (isLight) Color.White else Color.Black
     Row(
-        // At most phone-wide: on a large window the Play pill ran across the whole page.
-        modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(horizontal = HeaderGutter),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = HeaderGutter),
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(disc.immersiveClickable(onClick = onShuffle), contentAlignment = Alignment.Center) {
@@ -1261,22 +1291,22 @@ private fun DetailActionRow(
                 if (smart) Icons.Rounded.AutoAwesome else Icons.Rounded.Shuffle,
                 contentDescription = stringResource(R.string.immersive_shell_shuffle),
                 tint = if (shuffled || smart) accent else discIdleTint,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(22.dp),
             )
         }
         Row(
-            Modifier.weight(1f).height(54.dp).clip(CircleShape).background(playPillBg).immersiveClickable(onClick = onPlay),
+            Modifier.width(180.dp).height(46.dp).clip(CircleShape).background(playPillBg).immersiveClickable(onClick = onPlay),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = null, tint = playPillFg, modifier = Modifier.size(26.dp),
+                contentDescription = null, tint = playPillFg, modifier = Modifier.size(24.dp),
             )
             Spacer(Modifier.width(6.dp))
             Text(
                 stringResource(if (playing) R.string.immersive_detail_pause else R.string.immersive_shell_play),
-                style = Immersive.BodyStrong.copy(color = playPillFg, fontSize = 18.sp),
+                style = Immersive.BodyStrong.copy(color = playPillFg, fontSize = 17.sp),
             )
         }
         // A spacer where there is nothing to save, so Play keeps the middle.
@@ -1296,21 +1326,23 @@ private fun DetailActionRow(
  * link in the cover's accent. Links in a playlist's description stay links.
  */
 @Composable
-private fun AboutSection(title: String, text: String, pal: ContextVisualPalette) {
+private fun AboutSection(
+    title: String,
+    text: String,
+    pal: ContextVisualPalette,
+    fadeBg: Color = Immersive.Page,
+) {
     var expanded by remember(text) { mutableStateOf(false) }
     var clipped by remember(text) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp)) {
-        Text(
-            text = title,
-            style = Immersive.Headline.copy(fontSize = 18.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold),
-            modifier = Modifier.padding(start = Immersive.Gutter, end = Immersive.Gutter, top = 2.dp, bottom = 6.dp),
-        )
-        Text(
-            text = com.music.spotui.ui.components.rememberLinkedText(text, pal.accent),
-            style = Immersive.Subhead.copy(fontSize = 15.sp, lineHeight = 21.sp, color = pal.secondary),
-            maxLines = if (expanded) Int.MAX_VALUE else 2,
-            overflow = TextOverflow.Ellipsis,
-            onTextLayout = { result -> if (!expanded) clipped = result.hasVisualOverflow },
+        if (title.isNotBlank()) {
+            Text(
+                text = title,
+                style = Immersive.Headline.copy(fontSize = 18.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold),
+                modifier = Modifier.padding(start = Immersive.Gutter, end = Immersive.Gutter, top = 2.dp, bottom = 6.dp),
+            )
+        }
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .animateContentSize(
@@ -1320,15 +1352,40 @@ private fun AboutSection(title: String, text: String, pal: ContextVisualPalette)
                 )
                 .padding(horizontal = Immersive.Gutter)
                 .let { m -> if (clipped || expanded) m.clickable { expanded = !expanded } else m },
-        )
-        if (clipped || expanded) {
+        ) {
             Text(
-                text = stringResource(if (expanded) R.string.album_bio_less else R.string.album_bio_more),
-                style = Immersive.Subhead.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = pal.accent),
-                modifier = Modifier
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = Immersive.Gutter, vertical = 4.dp),
+                text = com.music.spotui.ui.components.rememberLinkedText(text, pal.accent),
+                style = Immersive.Subhead.copy(fontSize = 14.sp, lineHeight = 20.sp, color = pal.secondary),
+                maxLines = if (expanded) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Clip,
+                onTextLayout = { result -> if (!expanded) clipped = result.hasVisualOverflow },
+                modifier = Modifier.fillMaxWidth(),
             )
+            if (!expanded && clipped) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .background(
+                            Brush.horizontalGradient(
+                                0f to fadeBg.copy(alpha = 0f),
+                                0.35f to fadeBg.copy(alpha = 0.92f),
+                                1f to fadeBg,
+                            ),
+                        )
+                        .padding(start = 24.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.album_bio_more),
+                        style = Immersive.Subhead.copy(
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Immersive.Text,
+                        ),
+                    )
+                }
+            }
         }
     }
 }
