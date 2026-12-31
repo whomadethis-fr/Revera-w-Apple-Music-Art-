@@ -1838,7 +1838,7 @@ object SoloistEngine {
     // ------------------------------------------------------------- WebSocket commands
 
     private val wsCommandLock = Any()
-    private val actionSeq = AtomicLong(0L)
+    private val actionSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
     private fun sendCommand(name: String, vararg fields: Pair<String, Any>): Boolean {
         val msg = JSONObject().put("type", "command").put("command", name)
