@@ -368,6 +368,14 @@ fun SoloistSetupSheet(onDismiss: () -> Unit) {
                             fontSize = 12.sp,
                         )
                     }
+                    if (!app.myspoti.power.BatteryExemption.isExempt(context)) {
+                        OutlinedButton(
+                            onClick = { app.myspoti.power.BatteryExemption.request(context) },
+                            modifier = Modifier.padding(top = 2.dp),
+                        ) {
+                            Text("Allow unrestricted battery", fontSize = 12.sp)
+                        }
+                    }
                     Row(
                         modifier = Modifier.padding(top = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

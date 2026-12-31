@@ -175,6 +175,36 @@ object SoloistAudio {
     private val hwTimestamp = AudioTimestamp()
     private var delayedPauseFlush: Runnable? = null
     private var prefillTimeoutRunnable: Runnable? = null
+    @Volatile private var playbackWakeLock: android.os.PowerManager.WakeLock? = null
+    @Volatile private var playbackWifiLock: android.net.wifi.WifiManager.WifiLock? = null
+
+    private fun acquirePlaybackLocks() {
+        val ctx = appContext ?: return
+        runCatching {
+            if (playbackWakeLock == null) {
+                val pm = ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                playbackWakeLock = pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "revera:soloist_audio")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            playbackWakeLock?.takeIf { !it.isHeld }?.acquire(4 * 60 * 60 * 1000L)
+        }
+        runCatching {
+            if (playbackWifiLock == null) {
+                val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+                @Suppress("DEPRECATION")
+                playbackWifiLock = wm?.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "revera:soloist_wifi")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            playbackWifiLock?.takeIf { !it.isHeld }?.acquire()
+        }
+    }
+
+    private fun releasePlaybackLocks() {
+        runCatching { playbackWakeLock?.takeIf { it.isHeld }?.release() }
+        runCatching { playbackWifiLock?.takeIf { it.isHeld }?.release() }
+    }
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -315,6 +345,7 @@ object SoloistAudio {
         }
         abandonAudioFocus()
         unregisterNoisy()
+        releasePlaybackLocks()
     }
 
     /**
@@ -785,6 +816,7 @@ object SoloistAudio {
     private fun startTrackWithFadeLocked(t: AudioTrack) {
         awaitingPrefill = false
         cancelPrefillTimeout()
+        acquirePlaybackLocks()
         val spd = com.music.spotui.data.preferences.EqualizerPref.speed
         val pit = com.music.spotui.data.preferences.EqualizerPref.pitch
         applyPlaybackParamsIfChangedLocked(t, spd, pit)
@@ -918,10 +950,13 @@ object SoloistAudio {
         }
     }
 
-    /** Re-applies output gain and playback params after an audio route change (e.g. Bluetooth). */
+    /** Re-applies output gain, preferred device, and playback params after an audio route change without recreating AudioTrack. */
     fun onRouteChanged() {
         synchronized(gate) {
             val t = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED } ?: return
+            preferredOutputDevice?.let { pref -> runCatching { t.setPreferredDevice(pref) } }
+            val routed = runCatching { t.routedDevice }.getOrNull() ?: preferredOutputDevice
+            applyBitPerfectMixerIfUsb(routed, configuredRate, configuredChannels, configuredEncoding)
             if (!stopped && !userPaused) {
                 runCatching { t.setVolume((currentGain * duckFactor).coerceIn(0f, 1f)) }
                 val spd = com.music.spotui.data.preferences.EqualizerPref.speed

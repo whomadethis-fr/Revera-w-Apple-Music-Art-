@@ -1194,11 +1194,12 @@ object SoloistEngine {
         seqBaseline: Int,
         timeoutMs: Long = 2_200L,
     ): Boolean {
+        val expectedActionSeq = actionSeq.get()
         val startWall = android.os.SystemClock.elapsedRealtime()
         val deadline = startWall + timeoutMs
         var nextSyncAt = startWall + 90L
         while (true) {
-            if (playGeneration.get() != generation) return false
+            if (playGeneration.get() != generation || actionSeq.get() != expectedActionSeq) return false
             val st = _state.value
             val confirmedUri = st.confirmedTrackUri
             val seqMoved = wsEventSeq.get() > seqBaseline
@@ -1252,6 +1253,7 @@ object SoloistEngine {
         val playStartWallMs = android.os.SystemClock.elapsedRealtime()
         val ctx = app ?: return false
         val generation = playGeneration.incrementAndGet()
+        actionSeq.incrementAndGet()
         resumeGeneration.incrementAndGet()
         resumeWatchdogJob?.cancel()
         clearPausedSeekState()
@@ -1759,6 +1761,7 @@ object SoloistEngine {
     /** Jumps directly to a queued or upcoming item via Spotify Connect `skip_next` on Soloist. */
     suspend fun skipToTrack(uri: String, uid: String? = null): Boolean {
         val cleaned = uri.substringBefore('|').trim().takeIf { it.isNotEmpty() } ?: return false
+        actionSeq.incrementAndGet()
         val now = android.os.SystemClock.elapsedRealtime()
         lastManualPlayUri = cleaned
         lastManualPlayAtMs = now
@@ -1834,10 +1837,13 @@ object SoloistEngine {
 
     // ------------------------------------------------------------- WebSocket commands
 
+    private val wsCommandLock = Any()
+    private val actionSeq = AtomicLong(0L)
+
     private fun sendCommand(name: String, vararg fields: Pair<String, Any>): Boolean {
         val msg = JSONObject().put("type", "command").put("command", name)
         fields.forEach { (k, v) -> msg.put(k, v) }
-        val sent = socket?.send(msg.toString()) ?: false
+        val sent = synchronized(wsCommandLock) { socket?.send(msg.toString()) ?: false }
         if (!sent) Log.w(TAG, "command not sent (no socket): $name")
         return sent
     }
@@ -1986,6 +1992,7 @@ object SoloistEngine {
         return sent
     }
     fun next(expectedTargetUri: String? = null): Boolean {
+        actionSeq.incrementAndGet()
         pausedAtMs = -1L
         pausedTrack = null
         resumeGeneration.incrementAndGet()
@@ -2001,6 +2008,7 @@ object SoloistEngine {
         return sent
     }
     fun previous(forcePreviousTrack: Boolean = false, expectedTargetUri: String? = null): Boolean {
+        actionSeq.incrementAndGet()
         pausedAtMs = -1L
         pausedTrack = null
         resumeGeneration.incrementAndGet()
