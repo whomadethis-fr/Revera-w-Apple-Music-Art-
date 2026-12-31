@@ -2968,7 +2968,13 @@ object SongPlayer {
         }
 
         // 3. Managed SoloistQueueController (Liked Songs, sorted playlists, promoted contexts, user queues).
+        // When native/Connect shuffle is active without AppShuffle and no user-queued tracks are waiting,
+        // accept the engine's shuffled transition so crossfades are never aborted by a false drift redirect.
         if (soloistQueue.hasSession()) {
+            if (isShuffleOn() && !AppShuffle.isActive && handQueuedHead == null) {
+                soloistQueue.syncCurrentUri(toUri)
+                return false
+            }
             when (val res = soloistQueue.onAutomaticTransition(fromUri = fromUri, toUri = toUri, repeatMode = _repeatMode.value)) {
                 is SoloistQueueController.AutoTransitionResult.Drifted -> {
                     val expectedNext = res.expectedNextUri
