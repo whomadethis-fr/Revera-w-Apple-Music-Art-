@@ -2195,12 +2195,16 @@ object SongPlayer {
                     val s = com.music.spotui.soloist.SoloistEngine.state.value
                     val curUri = s.confirmedTrackUri ?: s.trackUri.orEmpty()
                     if (curUri.isNotBlank() && com.music.spotui.soloist.SoloistEngine.isHandlingPlayback) {
-                        val fetchedDur = trackMetaCache[curUri]?.durationMs?.toLong()?.takeIf { it > 0L }
+                        val resolvedCurrent = trackMetaCache[curUri]
+                        val fetchedDur = resolvedCurrent?.durationMs?.toLong()?.takeIf { it > 0L }
                         if (fetchedDur != null && (durationMs <= 0L || kotlin.math.abs(durationMs - fetchedDur) > 3_000L)) {
                             durationMs = fetchedDur
                             com.music.spotui.soloist.SoloistEngine.syncKnownDuration(curUri, fetchedDur)
                         }
-                        syncSoloistOwnedQueue(curUri, _queue.value.current, s.nextUris)
+                        syncSoloistOwnedQueue(curUri, resolvedCurrent ?: _queue.value.current, s.nextUris)
+                        if (resolvedCurrent != null) {
+                            onSoloistState(s)
+                        }
                     }
                 }
             }
@@ -2598,6 +2602,7 @@ object SongPlayer {
                 pushNotification(song, liked)
                 saveLastTrack(song, uri, liked, effectiveCtx, knownContextName(effectiveCtx), queue = spotifyQueueOf(id))
             } else {
+                prefetchMissingQueueMeta(listOf(uri))
                 state.updatePlayingState(playing)
                 pushNotification(null, state.likeState.value)
             }
