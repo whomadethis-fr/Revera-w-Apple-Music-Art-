@@ -2203,7 +2203,7 @@ object SongPlayer {
                         }
                         syncSoloistOwnedQueue(curUri, resolvedCurrent ?: _queue.value.current, s.nextUris)
                         if (resolvedCurrent != null) {
-                            onSoloistState(s)
+                            applySoloistState(s)
                         }
                     }
                 }
