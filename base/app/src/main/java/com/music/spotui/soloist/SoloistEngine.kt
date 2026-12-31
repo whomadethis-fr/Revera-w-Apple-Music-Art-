@@ -1258,9 +1258,7 @@ object SoloistEngine {
         pausedAtMs = -1L
         pausedTrack = null
         lastSetQueueSignature = ""
-        val flushNow = com.music.spotui.di.SongPlayer.effectiveCrossfadeSeconds() == 0 ||
-            (contextUri?.startsWith("spotify:album:") == true && shuffle != true)
-        SoloistAudio.prepareForTrackStart(flushStaleBuffer = flushNow)
+        SoloistAudio.prepareForTrackStart(flushStaleBuffer = true)
         val seekMs = (positionMs ?: 0L).coerceAtLeast(0L)
         val cleanedTrack = trackUri?.substringBefore('|')?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -1280,7 +1278,7 @@ object SoloistEngine {
             autoMixOn = com.music.spotui.automix.AutoMix.on && !targetAlbumInOrder,
             context = ctx,
         )
-        armSkipFlag(ctx, forceInstant = targetAlbumInOrder)
+        armSkipFlag(ctx, forceInstant = true)
         resetClockAnchor()
         lastPlayUsedSingleTrackFallback = false
 
@@ -1996,9 +1994,8 @@ object SoloistEngine {
         pendingSkipTargetUri = cleanedTarget
         pendingSkipUntilMs = if (cleanedTarget != null) android.os.SystemClock.elapsedRealtime() + 2_200L else 0L
         clearPausedSeekState()
-        val flushNow = com.music.spotui.di.SongPlayer.effectiveCrossfadeSeconds() == 0
-        SoloistAudio.prepareForTrackStart(flushStaleBuffer = flushNow)
-        app?.let { armSkipFlag(it) }
+        SoloistAudio.prepareForTrackStart(flushStaleBuffer = true)
+        app?.let { armSkipFlag(it, forceInstant = true) }
         resetClockAnchor()
         val sent = sendCommand("skip_next")
         return sent
@@ -2015,9 +2012,8 @@ object SoloistEngine {
         val trackBefore = _state.value.confirmedTrackUri ?: _state.value.trackUri
         val decoderPosBefore = _state.value.positionMs
         val genBefore = playGeneration.get()
-        val flushNow = com.music.spotui.di.SongPlayer.effectiveCrossfadeSeconds() == 0
-        SoloistAudio.prepareForTrackStart(flushStaleBuffer = flushNow)
-        app?.let { armSkipFlag(it) }
+        SoloistAudio.prepareForTrackStart(flushStaleBuffer = true)
+        app?.let { armSkipFlag(it, forceInstant = true) }
         resetClockAnchor()
         val sent = sendCommand("skip_prev")
         if (sent) {

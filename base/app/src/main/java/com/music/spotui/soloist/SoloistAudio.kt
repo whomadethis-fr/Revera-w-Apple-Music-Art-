@@ -53,8 +53,8 @@ object SoloistAudio {
     private const val TAG = "SoloistAudio"
     private const val CHANGE_CORK_MS = 1_600L
     private const val FLUSH_AFTER_PAUSE_MS = 750L
-    private const val PREFILL_MS = 32L
-    private const val PREFILL_MAX_WAIT_MS = 80L
+    private const val PREFILL_MS = 16L
+    private const val PREFILL_MAX_WAIT_MS = 40L
 
     private val gate = Any()
     private val tsLock = Any()
