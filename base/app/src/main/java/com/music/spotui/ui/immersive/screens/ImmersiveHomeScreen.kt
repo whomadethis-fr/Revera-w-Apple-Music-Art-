@@ -396,7 +396,7 @@ private fun TopPicksSection(
         SectionHeader(
             title = section.title.ifBlank { "Top Picks for You" },
             onSeeAll = onSeeAll ?: {},
-            subtitle = null,
+            subtitle = "",
         )
         val keys = remember(section.items) { homeItemKeys(section.items) }
         val reasonLine = section.subtitle.trim()
@@ -489,7 +489,7 @@ private fun RecentlyPlayedSection(
     onSeeAll: (() -> Unit)?,
 ) {
     val keys = remember(section.items) { homeItemKeys(section.items) }
-    ImmersiveShelf(title = section.title, onSeeAll = onSeeAll ?: {}, subtitle = null) {
+    ImmersiveShelf(title = section.title, onSeeAll = onSeeAll ?: {}, subtitle = "") {
         items(section.items.size, key = { keys[it] }, contentType = { "recent_tile" }) { i ->
             val item = section.items[i]
             val hint = remember(item) { { prefetchHomeItem(item) } }
