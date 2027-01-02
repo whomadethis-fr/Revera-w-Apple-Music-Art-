@@ -276,6 +276,23 @@ object SearchRanker {
                     )
                 }
         }.getOrDefault(emptyList())
+        val cachedPlayedSongs = runCatching {
+            com.music.spotui.soloist.SoloistSongCache.warmEntries(120)
+                .filter { it.title.isNotBlank() && it.trackId.isNotBlank() }
+                .map { e ->
+                    SongsModel(
+                        id = e.trackId.hashCode() and 0x7fffffff,
+                        title = e.title,
+                        album = e.album,
+                        singer = e.artist,
+                        coverUri = e.coverUrl,
+                        url = e.trackUri.ifBlank { "spotify:track:${e.trackId}" },
+                        spotifyTrackId = e.trackId,
+                        durationMs = e.durationMs.toInt(),
+                        albumId = e.albumId,
+                    )
+                }
+        }.getOrDefault(emptyList())
         val albums = runCatching { Api.HomeCache.albums?.toList().orEmpty() }.getOrDefault(emptyList())
         val artists = runCatching { Api.HomeCache.artists?.toList().orEmpty() }.getOrDefault(emptyList())
         val playlists = runCatching {
@@ -287,7 +304,7 @@ object SearchRanker {
 
         return filterLibraryResults(
             rawQuery = rawQuery,
-            songs = (likedSongs + offlineSongs),
+            songs = (likedSongs + offlineSongs + cachedPlayedSongs),
             albums = albums,
             artists = artists,
             playlists = playlists,
@@ -311,7 +328,12 @@ object SearchRanker {
             val combined = normalize(fields.joinToString(" "))
             if (combined.isBlank()) return false
             if (combined.contains(q)) return true
-            return tokens.all { combined.contains(it) }
+            if (tokens.all { combined.contains(it) }) return true
+            val words = combined.split(' ').filter { it.isNotEmpty() }
+            if (q.length >= 3 && !q.contains(' ') && matchesInitials(q, words)) return true
+            return tokens.all { tok ->
+                combined.contains(tok) || words.any { w -> fuzzyWordMatch(tok, w) }
+            }
         }
 
         val dedupedSongs = songs.distinctBy {
@@ -542,6 +564,7 @@ object SearchRanker {
         val t = normalize(rawTitle)
         if (t.isEmpty()) return 0
         val stripped = stripEditionSuffix(t)
+        val words = t.split(' ').filter { it.isNotEmpty() }
         return when {
             t == q -> 1000
             stripped == q -> 950
@@ -549,8 +572,57 @@ object SearchRanker {
             stripped.startsWith(q) -> 800
             q.length >= 3 && t.contains(q) -> 600
             allWordsPresent(q, t) -> 520
+            allWordPrefixesPresent(q, words) -> 480
+            q.length >= 3 && !q.contains(' ') && matchesInitials(q, words) -> 440
+            q.length >= 4 && words.any { fuzzyWordMatch(q, it) } -> 340
             else -> 120
         }
+    }
+
+    private fun allWordPrefixesPresent(q: String, words: List<String>): Boolean {
+        val qWords = q.split(' ').filter { it.length >= 2 }
+        if (qWords.isEmpty() || words.isEmpty()) return false
+        return qWords.all { qw -> words.any { w -> w.startsWith(qw) || (qw.length >= 4 && fuzzyWordMatch(qw, w)) } }
+    }
+
+    private fun matchesInitials(q: String, words: List<String>): Boolean {
+        if (words.size < q.length) return false
+        var wi = 0
+        for (ch in q) {
+            while (wi < words.size && words[wi].firstOrNull() != ch) wi++
+            if (wi >= words.size) return false
+            wi++
+        }
+        return true
+    }
+
+    private fun fuzzyWordMatch(queryWord: String, candidateWord: String): Boolean {
+        if (candidateWord.startsWith(queryWord)) return true
+        if (queryWord.length < 4 || candidateWord.length < 3) return false
+        val maxDist = if (queryWord.length >= 7) 2 else 1
+        if (kotlin.math.abs(queryWord.length - candidateWord.length) > maxDist) return false
+        return boundedEditDistance(queryWord, candidateWord, maxDist) <= maxDist
+    }
+
+    private fun boundedEditDistance(a: String, b: String, limit: Int): Int {
+        val n = a.length
+        val m = b.length
+        if (kotlin.math.abs(n - m) > limit) return limit + 1
+        var prev = IntArray(m + 1) { it }
+        var curr = IntArray(m + 1)
+        for (i in 1..n) {
+            curr[0] = i
+            var rowMin = curr[0]
+            val ai = a[i - 1]
+            for (j in 1..m) {
+                val cost = if (ai == b[j - 1]) 0 else 1
+                curr[j] = minOf(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+                if (curr[j] < rowMin) rowMin = curr[j]
+            }
+            if (rowMin > limit) return limit + 1
+            val tmp = prev; prev = curr; curr = tmp
+        }
+        return prev[m]
     }
 
     private fun allWordsPresent(q: String, text: String): Boolean {

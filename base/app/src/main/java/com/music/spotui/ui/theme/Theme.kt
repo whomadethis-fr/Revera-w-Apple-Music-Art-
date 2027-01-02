@@ -116,10 +116,9 @@ fun SpotuiTheme(
     }
     val view = LocalView.current
     if (!view.isInEditMode) {
-        SideEffect {
-            val window = (view.context as Activity).window
-            // The screen mode: 120 Hz when asked for (and the phone is not hot), 60 with the saver or the heat.
-            // Set only when it changes: each change lays the window out again.
+        androidx.compose.runtime.LaunchedEffect(policy.displayRefreshCap, policy.preferHighRefresh, view.display?.displayId) {
+            val activity = view.context as? Activity ?: return@LaunchedEffect
+            val window = activity.window
             val display = view.display
             val modeId = if (display == null) 0 else {
                 val m = display.mode
@@ -133,6 +132,9 @@ fun SpotuiTheme(
             if (attrs.preferredRefreshRate != policy.displayRefreshCap || attrs.preferredDisplayModeId != modeId) {
                 window.attributes = attrs.apply { preferredRefreshRate = policy.displayRefreshCap; preferredDisplayModeId = modeId }
             }
+        }
+        SideEffect {
+            val window = (view.context as Activity).window
             // Dark system icons on Immersive Light Mode pages; white icons on dark mode and full-screen Now Playing.
             val lightBars = immersiveLight && !playerOpen
             window.statusBarColor = Color.Transparent.toArgb()

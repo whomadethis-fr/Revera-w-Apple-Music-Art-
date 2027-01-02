@@ -220,14 +220,42 @@ object SoloistAudio {
         private fun isOutputSink(devices: Array<out AudioDeviceInfo>): Boolean =
             devices.any { it.isSink }
 
+        private fun isExternalRoute(d: AudioDeviceInfo): Boolean = d.isSink && (
+            d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                d.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                d.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                d.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                d.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                d.type == AudioDeviceInfo.TYPE_USB_ACCESSORY ||
+                d.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                d.type == AudioDeviceInfo.TYPE_BUS ||
+                d.type == AudioDeviceInfo.TYPE_AUX_LINE
+            )
+
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-            if (!isOutputSink(addedDevices) || track == null) return
-            SoloistEngine.onAudioRouteChanged()
+            if (!isOutputSink(addedDevices)) return
+            if (addedDevices.any(::isExternalRoute)) {
+                synchronized(gate) {
+                    preferredOutputDevice = null
+                    track?.takeIf { runCatching { it.state == AudioTrack.STATE_INITIALIZED }.getOrDefault(false) }
+                        ?.let { t -> runCatching { t.setPreferredDevice(null) } }
+                }
+            }
+            if (track != null) SoloistEngine.onAudioRouteChanged()
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-            if (!isOutputSink(removedDevices) || track == null) return
-            SoloistEngine.onAudioRouteChanged()
+            if (!isOutputSink(removedDevices)) return
+            val prefId = preferredOutputDevice?.id
+            if (prefId != null && removedDevices.any { it.id == prefId }) {
+                synchronized(gate) {
+                    preferredOutputDevice = null
+                    track?.takeIf { runCatching { it.state == AudioTrack.STATE_INITIALIZED }.getOrDefault(false) }
+                        ?.let { t -> runCatching { t.setPreferredDevice(null) } }
+                }
+            }
+            if (track != null) SoloistEngine.onAudioRouteChanged()
         }
     }
 

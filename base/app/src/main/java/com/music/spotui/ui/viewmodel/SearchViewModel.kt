@@ -252,7 +252,7 @@ class SearchViewModel constructor(
         }
         suggestionJob?.cancel()
         suggestionJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(110)
+            delay(55)
             val got = runCatching { MyspotiRuntime.api.search.suggestions(trimmed, 6) }.getOrDefault(emptyList())
                 .filter { !it.equals(trimmed, ignoreCase = true) }
                 .distinctBy { it.lowercase() }
@@ -330,7 +330,7 @@ class SearchViewModel constructor(
         }
 
         searchJob = viewModelScope.launch(Dispatchers.IO) {
-            if (!immediate) delay(65) // Crisp debounce: instant feel without firing on every keystroke
+            if (!immediate) delay(30) // Ultra-crisp debounce without firing on every keystroke
             var lastCatalog: SearchResults? = null
             var lastRanked: RankedSearchResults? = null
             repository.searchEverything(trimmed).collect { result ->
@@ -369,8 +369,30 @@ class SearchViewModel constructor(
                         val snap = _rankedState.value
                         val hasPreviewForQuery = snap.hasInstantPreview && snap.query.trim().lowercase() == norm
                         if (!hasPreviewForQuery) {
-                            _results.value = result
-                            _songs.value = Response.Error(result.error)
+                            val local = withContext(Dispatchers.Default) {
+                                runCatching { SearchRanker.searchLocalLibrary(trimmed) }.getOrNull()
+                            }
+                            val hasLocal = local != null && (
+                                local.songs.isNotEmpty() || local.albums.isNotEmpty() ||
+                                    local.artists.isNotEmpty() || local.playlists.isNotEmpty()
+                                )
+                            if (hasLocal && local != null) {
+                                val rankedLocal = withContext(Dispatchers.Default) { SearchRanker.rank(trimmed, local) }
+                                if (this@SearchViewModel.query.trim().lowercase() == norm) {
+                                    _rankedState.value = RankedSearchSnapshot(
+                                        query = this@SearchViewModel.query,
+                                        rawCatalog = local,
+                                        effective = local,
+                                        ranked = rankedLocal,
+                                        hasInstantPreview = true,
+                                    )
+                                    _results.value = Response.Success(local)
+                                    _songs.value = Response.Success(local.songs)
+                                }
+                            } else {
+                                _results.value = result
+                                _songs.value = Response.Error(result.error)
+                            }
                         }
                     }
                 }

@@ -42,10 +42,10 @@ data class EnergyPolicy(
                 allowCanvas = !limited && canvasEnabled,
                 videoMaxHeight = if (limited) 480 else 1080,
                 allowBackgroundLookups = !saver,
-                progressFps = if (limited) 20 else 30,
-                lyricsFps = if (limited) 30 else if (smoothDisplay) 120 else 60,
-                displayRefreshCap = if (limited) 60f else 0f,
-                preferHighRefresh = smoothDisplay && !limited,
+                progressFps = if (saver) 20 else 30,
+                lyricsFps = if (saver) 30 else if (smoothDisplay) 120 else 60,
+                displayRefreshCap = if (saver) 60f else 0f,
+                preferHighRefresh = smoothDisplay && !saver,
                 thermalLimited = thermalLimited,
             )
         }
