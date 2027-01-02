@@ -489,8 +489,6 @@ object SoloistSongCache {
 
     fun get(trackUriOrId: String): SoloistSongCacheCore.Entry? = store()?.get(trackUriOrId)
 
-    fun warmEntries(limit: Int = 120): List<SoloistSongCacheCore.Entry> = store()?.warmEntries(limit).orEmpty()
-
     fun isTrackCached(context: Context, trackUriOrId: String): Boolean {
         init(context)
         val tracked = store()?.isTrackedCached(trackUriOrId) == true
