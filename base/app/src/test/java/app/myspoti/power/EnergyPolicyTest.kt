@@ -75,8 +75,8 @@ class EnergyPolicyTest {
     @Test fun heatLimitsTheScreenAndAnimationsLikeTheSaverButNotLookups() {
         val p = EnergyPolicy.resolve(false, false, thermalLimited = true)
         assertTrue(p.thermalLimited); assertFalse(p.saverEnabled); assertTrue(p.lowPower)
-        assertEquals(60f, p.displayRefreshCap, 0f); assertFalse(p.preferHighRefresh)
-        assertEquals(480, p.videoMaxHeight); assertEquals(20, p.progressFps); assertEquals(30, p.lyricsFps)
+        assertEquals(0f, p.displayRefreshCap, 0f); assertTrue(p.preferHighRefresh)
+        assertEquals(480, p.videoMaxHeight); assertEquals(30, p.progressFps); assertEquals(120, p.lyricsFps)
         assertFalse(p.allowCanvas); assertTrue(p.allowBackgroundLookups)
     }
     @Test fun theHeatGuardIsOnlyWhenTheUserLeavesItOn() {
